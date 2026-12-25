@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 //! Authoritative deterministic terrain. Independent of Android UI and frame cadence.
 
+mod snapshot;
+pub use snapshot::SnapshotError;
+
 pub const WADE_MAX: u8 = 4;
 pub const MAX_WATER: u8 = 120;
 pub const ENGINE_REVISION: &str = "1d0e71641841c39c2efc0eaaed67ca17fe3d1433";

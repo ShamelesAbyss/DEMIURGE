@@ -7,13 +7,14 @@ The target is native Android gameplay on the EIDOLITH Vulkan renderer.
 
 This repository tracks the separately restarted source, not a restoration of the
 original cloud checkout. The original signed First Life APK is not included.
-This milestone is a Rust simulation library and tested atlas-ID projection,
+This milestone is a Rust simulation library, tested atlas-ID projection, and
+a validated portable terrain snapshot,
 not an executable game or an Android release. No renderer fallback is supplied.
 
 EIDOLITH is pinned to
 [INFINITUM v0.3.0](https://github.com/ShamelesAbyss/EIDOLITH/tree/1d0e71641841c39c2efc0eaaed67ca17fe3d1433).
 The private game owns the water depth; the engine receives projected atlas IDs.
-The next runtime work is save/replay, real ecology and an Android Vulkan host.
+The next runtime work is real ecology, atomic host saves, and an Android Vulkan host.
 Existing save compatibility has not been established.
 
 With Rust 1.100.1:
