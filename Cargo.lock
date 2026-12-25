@@ -5,3 +5,7 @@ version = 4
 [[package]]
 name = "demiurge-core"
 version = "0.1.0"
+
+[[package]]
+name = "demiurge-lumen-host"
+version = "0.1.0"

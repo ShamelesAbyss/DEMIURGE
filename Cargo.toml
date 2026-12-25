@@ -1,0 +1,3 @@
+[workspace]
+members = ["core", "crates/lumen_host"]
+resolver = "3"
