@@ -11,3 +11,8 @@
 *.pem
 .env
 local.properties
+*.pfx
+*.key
+*.pk8
+.env.*
+/signing/

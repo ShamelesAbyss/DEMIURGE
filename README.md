@@ -9,7 +9,9 @@ and Android ARM64 first.
 **Current milestone:** Vulkan foundation. The Rust core has tested seeded
 terrain, water editing, atlas-ID projection and portable terrain snapshots.
 The Rust Android bridge layer adds bounded pan, focal zoom and a procedural
-single-tile atlas. These are source milestones, not a playable release.
+single-tile atlas. The [Android host](android/tools/README.md) builds and
+passes [static APK checks](docs/M1_BUILD_EVIDENCE.md). Android rendering
+and gameplay are not yet verified; there is no playable release.
 
 ## Verify Rust
 

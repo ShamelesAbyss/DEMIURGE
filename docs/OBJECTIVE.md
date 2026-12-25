@@ -69,3 +69,27 @@ a submission limit, not the maximum simulation map size.
 
 Keep headless tests green while moving through end-to-end gates. Static
 inspection is not presentation proof. No uncaptured device performance claims.
+
+## Production content targets
+
+- **Procedural library:** deep/shallow ocean, sand, plains, forest, hills,
+  mountains, snow and lava with distinct code-generated tiles. Generate trees,
+  bushes, ores, campfires, tents, houses, docks, watchtowers and castles. Add
+  idle/walk sprites for humans, elves, orcs, dwarves, wolves, sheep and bears;
+  use original silhouettes and motifs. Generate a 5×7 or 8×8 bitmap typeface
+  and icons. Tint banners and territory in shaders.
+- **World physics:** 256² and 512² candidate simulation sizes, with bounded
+  viewport windows. Use layered coherent elevation/moisture/temperature.
+  Fire consumes available fuel and leaves ash; lava flows, ignites fuel and
+  cools against water; heat evaporates water, rain replenishes moisture and
+  vegetation regrows. Keep CPU rules deterministic and camera-independent.
+- **People and societies:** age, health, hunger, heritable traits, inventory,
+  kingdom, and roles such as farmer, woodcutter, miner, soldier and leader.
+  Consume real wood, stone and gold for village growth; visualize territory.
+  Alliances, wars and settlement changes should follow actual units and resources.
+- **Player controls:** pan/pinch and desktop drag/scroll/WASD; tile, circle and
+  scattered brushes; raise/lower, water, sand, soil, mountains and lava; spawn
+  people and wildlife; rain, fire, lightning, meteors, tornadoes and fictional
+  blast effects. Distinguish gestures from painting and confirm world-scale
+  destructive edits. Give world observers clear pause/speed controls and a
+  compact procedural toolbar plus unit/kingdom inspector.
