@@ -1,0 +1,13 @@
+/target/
+/core/target/
+/upstream/
+/toolchain/
+/local-build/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+local.properties
