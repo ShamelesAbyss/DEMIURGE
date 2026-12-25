@@ -61,7 +61,8 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_com_shamelessabyss_demiurge_DemiurgeActivity_create(JNIEnv*, jclass) {
     std::unique_ptr<Host> host(new (std::nothrow) Host());
     if (!host) return 0;
-    std::unique_ptr<std::uint8_t[]> rgba(new (std::nothrow) std::uint8_t[kAtlasBytes]);
+    // Rust's slice contract requires initialized bytes, even though it replaces them.
+    std::unique_ptr<std::uint8_t[]> rgba(new (std::nothrow) std::uint8_t[kAtlasBytes]{});
     if (!rgba || !dm_make_marker_atlas(rgba.get(), kAtlasBytes) ||
         !host->renderer.uploadTerrainAtlas(kAtlasWidth, kAtlasHeight, rgba.get(), kAtlasBytes)) {
         return 0;
