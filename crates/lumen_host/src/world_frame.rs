@@ -7,6 +7,12 @@ use crate::{
     world_camera::{WORLD_SIDE, WorldCamera, WorldViewport},
 };
 
+use demiurge_core::{
+    biome_field::Biome,
+    brush_mask::{Brush, Tile},
+    terrain_edits::{EditError, EditReceipt, TerrainEdits},
+};
+
 pub const DEFAULT_WORLD_SEED: u64 = 4507;
 const MAX_CELLS: usize = MAX_VIEW_SIDE as usize * MAX_VIEW_SIDE as usize;
 const FULL_LIGHT: u8 = 15;
@@ -53,10 +59,11 @@ pub struct WorldFrame<'a> {
     pub data_revision: u64,
 }
 
-/// An isolated immutable seed viewed through a mutable camera, with
+/// A seeded terrain with bounded player edits and a mutable camera, with
 /// preallocated host buffers. Construct outside the frame hot path.
 pub struct WorldView {
-    seed: u64,
+    terrain_state: TerrainEdits,
+    composited_edit_revision: u64,
     camera: WorldCamera,
     window: Option<Window>,
     terrain: Box<[i16]>,
@@ -73,7 +80,8 @@ impl Default for WorldView {
 impl WorldView {
     pub fn new(seed: u64) -> Self {
         Self {
-            seed,
+            terrain_state: TerrainEdits::new(seed),
+            composited_edit_revision: 0,
             camera: WorldCamera::default(),
             window: None,
             terrain: vec![0; MAX_CELLS].into_boxed_slice(),
@@ -98,6 +106,11 @@ impl WorldView {
             .zoom_at(factor, anchor_x, anchor_y, width, height)
     }
 
+    pub fn paint(&mut self, tile: Tile, brush: Brush, biome: Biome) -> Result<EditReceipt, EditError> {
+        let cells = brush.tiles(tile).map_err(|_| EditError::OutOfBounds)?;
+        self.terrain_state.paint(cells.map(|t| (t.x, t.y)), biome)
+    }
+
     pub fn frame(&mut self, width: i32, height: i32) -> Option<WorldFrame<'_>> {
         let viewport = self.camera.viewport(width, height)?;
         self.frame_for_viewport(viewport)
@@ -106,19 +119,25 @@ impl WorldView {
     fn frame_for_viewport(&mut self, viewport: WorldViewport) -> Option<WorldFrame<'_>> {
         let key = Window::from_viewport(&viewport);
         let count = key.count()?;
-        if self.window != Some(key) {
+        let edit_revision = self.terrain_state.revision();
+        if self.window != Some(key) || self.composited_edit_revision != edit_revision {
             let next_revision = self.data_revision.checked_add(1)?;
-            if !climate_view::project(
-                self.seed,
-                key.x,
-                key.y,
-                key.cols,
-                key.rows,
-                &mut self.terrain[..count],
-            ) {
-                return None;
+            if self.terrain_state.edit_count() == 0 {
+                if !climate_view::project(
+                    self.terrain_state.seed(), key.x, key.y, key.cols, key.rows,
+                    &mut self.terrain[..count],
+                ) {
+                    return None;
+                }
+            } else {
+                for (i, slot) in self.terrain[..count].iter_mut().enumerate() {
+                    let x = key.x + (i % usize::from(key.cols)) as u16;
+                    let y = key.y + (i / usize::from(key.cols)) as u16;
+                    *slot = climate_view::atlas_id(self.terrain_state.biome_at(x, y)?);
+                }
             }
             self.window = Some(key);
+            self.composited_edit_revision = edit_revision;
             self.data_revision = next_revision;
         }
         Some(WorldFrame {
@@ -144,6 +163,32 @@ mod tests {
             origin_y: oy,
             tile_pitch: 12.0,
         }
+    }
+
+    #[test]
+    fn painted_tile_refreshes_cached_window_without_camera_motion() {
+        use demiurge_core::brush_mask::BrushMode;
+        let mut world = WorldView::default();
+        let v = viewport(240, 240, 5, 5, 0.0, 0.0);
+        let before = world.frame_for_viewport(v).unwrap();
+        let initial = before.terrain_ids.to_vec();
+        let revision = before.data_revision;
+        let tool = Brush::new(BrushMode::Single, 0).unwrap();
+        let paint = if initial[12] == climate_view::atlas_id(Biome::Lava) {
+            Biome::Grass
+        } else {
+            Biome::Lava
+        };
+        let tile = Tile { x: 242, y: 242 };
+        let receipt = world.paint(tile, tool, paint).unwrap();
+        assert_eq!(receipt.changed, 1);
+        let after = world.frame_for_viewport(v).unwrap();
+        assert!(after.data_revision > revision);
+        assert_eq!(after.terrain_ids[12], climate_view::atlas_id(paint));
+        assert_eq!(after.terrain_ids.iter().zip(initial).filter(|(a,b)| **a != *b).count(), 1);
+        let after_revision = after.data_revision;
+        assert_eq!(world.paint(tile, tool, paint).unwrap().changed, 0);
+        assert_eq!(world.frame_for_viewport(v).unwrap().data_revision, after_revision);
     }
 
     #[test]

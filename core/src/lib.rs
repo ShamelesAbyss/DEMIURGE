@@ -2,6 +2,8 @@
 //! Authoritative deterministic terrain. Independent of Android UI and frame cadence.
 
 pub mod biome_field;
+pub mod brush_mask;
+pub mod terrain_edits;
 mod snapshot;
 pub use snapshot::SnapshotError;
 
