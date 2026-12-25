@@ -1,6 +1,9 @@
 //! Rust-side camera and synthesized texture data for EIDOLITH's Android LUMEN host.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod climate_view;
+pub mod terrain_atlas;
+
 const ATLAS_WIDTH: usize = 448;
 const ATLAS_HEIGHT: usize = 420;
 const STRIDE: usize = 28;

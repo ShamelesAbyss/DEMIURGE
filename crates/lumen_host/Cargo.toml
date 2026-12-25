@@ -7,3 +7,6 @@ publish = false
 [lib]
 name = "demiurge_lumen_host"
 crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+demiurge-core = { path = "../../core" }

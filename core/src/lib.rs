@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Authoritative deterministic terrain. Independent of Android UI and frame cadence.
 
+pub mod biome_field;
 mod snapshot;
 pub use snapshot::SnapshotError;
 

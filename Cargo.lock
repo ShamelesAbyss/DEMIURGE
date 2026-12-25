@@ -9,3 +9,6 @@ version = "0.1.0"
 [[package]]
 name = "demiurge-lumen-host"
 version = "0.1.0"
+dependencies = [
+ "demiurge-core",
+]
