@@ -1,6 +1,8 @@
 package com.shamelessabyss.demiurge;
 
 import android.app.Activity;
+import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -33,6 +35,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native void pan(long host, float dx, float dy);
     private static native void zoom(long host, float factor, float anchorX, float anchorY);
     private static native long[] proof(long host);
+    private static native String backendStatus(long host);
 
     private SurfaceView view;
     private Choreographer choreographer;
@@ -42,7 +45,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean resumed;
     private boolean focused;
     private boolean attached;
-    private boolean paused;
+    private int attachedWidth;
+    private int attachedHeight;
+    private boolean surfaceSyncPending;
+    private long surfaceSyncAtMs;
+    private long surfaceSyncDeadlineMs;
+    private long attachNotBeforeMs;
     private boolean posted;
     private boolean submitNeeded;
     private boolean proofPending;
@@ -63,12 +71,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         super.onCreate(savedState);
         choreographer = Choreographer.getInstance();
         view = new SurfaceView(this);
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Keep the same Android surface through visibility-only Home/return.
+            view.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
+        }
         view.setContentDescription("DEMIURGE world surface");
         host = create();
-        if (host != 0) {
-            pause(host, true);
-            paused = true;
-        } else {
+        if (host == 0) {
             view.setContentDescription("DEMIURGE: native renderer unavailable");
             Log.e(TAG, "Native host creation failed; no renderer fallback");
         }
@@ -125,38 +134,62 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         return view.getHeight() > 0 ? (float) height / view.getHeight() : 1f;
     }
 
+    private boolean foreground() {
+        return host != 0 && resumed && focused;
+    }
+
     private boolean drawable() {
-        return host != 0 && resumed && focused && !paused && attached;
+        return foreground() && attached && !surfaceSyncPending && width > 0 && height > 0;
     }
 
     private void updateActivityGate() {
+        // On the pinned renderer, native unpause regenerates the swapchain even when
+        // Android kept its existing surface. Just stop posting frames while inactive.
         if (host == 0) return;
-        boolean shouldPause = !resumed || !focused;
-        if (shouldPause != paused) {
-            pause(host, shouldPause);
-            paused = shouldPause;
-        }
-        if (shouldPause) {
+        if (!foreground()) {
             cancelFrames();
-            view.setContentDescription("DEMIURGE world surface paused");
-        } else if (ensureAttached()) {
-            requestDraw();
+            view.setContentDescription("DEMIURGE world surface inactive");
+            return;
         }
+        scheduleSurfaceSync();
     }
 
-    private boolean ensureAttached() {
-        if (host == 0 || !resumed || !focused || paused || width <= 0 || height <= 0) {
-            return false;
+    private void scheduleSurfaceSync() {
+        if (!foreground() || width <= 0 || height <= 0) return;
+        if (attached && attachedWidth == width && attachedHeight == height) {
+            surfaceSyncPending = false;
+            requestDraw();
+            return;
         }
-        if (attached) return true;
-        Surface surface = view.getHolder().getSurface();
+        if (!surfaceSyncPending) {
+            long now = SystemClock.uptimeMillis();
+            surfaceSyncAtMs = Math.max(now, attachNotBeforeMs);
+            surfaceSyncDeadlineMs = now + REQUEST_TIMEOUT_MS;
+            surfaceSyncPending = true;
+        }
+        postFrame();
+    }
+
+    private boolean syncSurface() {
+        SurfaceHolder holder = view.getHolder();
+        Surface surface = holder.getSurface();
         if (surface == null || !surface.isValid()) return false;
-        attached = attach(host, surface, width, height);
-        if (!attached) {
-            view.setContentDescription("DEMIURGE: Vulkan surface unavailable");
-            Log.e(TAG, "EIDOLITH surface attach was rejected");
+        Rect frame = holder.getSurfaceFrame();
+        int currentWidth = frame.width();
+        int currentHeight = frame.height();
+        if (currentWidth <= 0 || currentHeight <= 0) return false;
+        boolean configured;
+        if (attached) {
+            configured = (attachedWidth == currentWidth && attachedHeight == currentHeight)
+                    || resize(host, currentWidth, currentHeight);
+        } else {
+            configured = attach(host, surface, currentWidth, currentHeight);
         }
-        return attached;
+        if (!configured) return false;
+        attached = true;
+        attachedWidth = width = currentWidth;
+        attachedHeight = height = currentHeight;
+        return true;
     }
 
     @Override
@@ -177,6 +210,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     @Override
     protected void onPause() {
         resumed = false;
+        // A retained surface can prove a new present without changing generation.
+        reportedEpoch = -1;
+        reportedGeneration = -1;
         updateActivityGate();
         super.onPause();
     }
@@ -186,7 +222,6 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         cancelFrames();
         if (view != null) view.getHolder().removeCallback(this);
         if (host != 0) {
-            if (attached) detach(host);
             long oldHost = host;
             attached = false;
             host = 0;
@@ -202,31 +237,30 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
-        boolean sizeChanged = width != w || height != h;
         width = w;
         height = h;
-        if (host == 0) return;
         if (width <= 0 || height <= 0) {
             cancelFrames();
-            if (attached) detach(host);
-            attached = false;
             return;
         }
-        if (attached && sizeChanged && !resize(host, width, height)) {
-            detach(host);
-            attached = false;
-        }
-        if (ensureAttached()) requestDraw();
+        scheduleSurfaceSync();
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         cancelFrames();
-        if (host != 0 && attached) detach(host);
+        if (host != 0 && attached) {
+            detach(host);
+            // detach() has a bounded acknowledgement wait. Don't enqueue a new
+            // attachment in this callback or the immediately following UI event.
+            attachNotBeforeMs = SystemClock.uptimeMillis() + RETRY_DELAY_MS;
+        }
         attached = false;
+        attachedWidth = 0;
+        attachedHeight = 0;
         width = 0;
         height = 0;
-        view.setContentDescription("DEMIURGE world surface unavailable");
+        if (host != 0) view.setContentDescription("DEMIURGE world surface unavailable");
     }
 
     private void requestDraw() {
@@ -253,12 +287,32 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         posted = false;
         submitNeeded = false;
         proofPending = false;
+        surfaceSyncPending = false;
     }
 
     private void onFrame() {
         posted = false;
-        if (!drawable() || !proofPending) return;
+        if (!foreground()) return;
         long now = SystemClock.uptimeMillis();
+        if (surfaceSyncPending) {
+            if (now >= surfaceSyncDeadlineMs) {
+                surfaceSyncPending = false;
+                proofPending = false;
+                submitNeeded = false;
+                view.setContentDescription("DEMIURGE: Vulkan surface unavailable");
+                Log.w(TAG, "Vulkan surface setup timed out; backend=" + backendStatus(host));
+                return;
+            }
+            if (now >= surfaceSyncAtMs && syncSurface()) {
+                surfaceSyncPending = false;
+                requestDraw();
+                return;
+            }
+            if (now >= surfaceSyncAtMs) surfaceSyncAtMs = now + RETRY_DELAY_MS;
+            postFrame();
+            return;
+        }
+        if (!drawable() || !proofPending) return;
         long[] p = proof(host);
         if (submitNeeded) {
             // draw() reports existing native proof, not whether this request was presented.
@@ -279,7 +333,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             return;
         } else if (now >= deadlineMs) {
             view.setContentDescription("DEMIURGE: Vulkan present not confirmed");
-            Log.w(TAG, "No fresh EIDOLITH present proof before retry deadline");
+            Log.w(TAG, "No fresh EIDOLITH present proof before retry deadline; backend="
+                    + backendStatus(host));
             proofPending = false;
             return;
         } else if (now >= retryAtMs) {

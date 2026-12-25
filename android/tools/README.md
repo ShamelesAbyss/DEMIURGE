@@ -1,6 +1,6 @@
-# ARM64 Android Vulkan foundation build
+# ARM64 Android Vulkan terrain-view build
 
-This packages the native foundation as an **unsigned** APK. It does not
+This packages the native terrain view as an **unsigned** APK. It does not
 test Android startup or Vulkan presentation. It never signs, publishes,
 downloads credentials, or invokes a device.
 
@@ -31,7 +31,8 @@ bash android/tools/build-arm64.sh
 The optional environment variables `EIDOLITH_ROOT`, `ANDROID_NDK_ROOT`,
 `ANDROID_BUILD_TOOLS`, and `DEMIURGE_ANDROID_JAR` can select unpacked tools
 outside the default SDK. `DEMIURGE_ANDROID_OUT` chooses the output
-directory. An Eclipse compiler jar (`DEMIURGE_ECJ_JAR`) is an optional
+directory. The output is `Demiurge-world-view-arm64-unsigned.apk`
+(version `0.1.1-world`, code 2). An Eclipse compiler jar (`DEMIURGE_ECJ_JAR`) is an optional
 Java compiler substitute for a standalone JRE; standard builds use javac.
 
 The script checks the engine commit and clean state, compiles the Rust
@@ -39,7 +40,7 @@ static library, and links that with the platform JNI bridge and original
 EIDOLITH Direct Vulkan renderer. The renderer's checked-in SPIR-V headers
 are the compiled forms of its upstream GLSL 450 shaders; the build uses
 them directly at the pinned revision and does not compile shaders on the
-phone. No pre-made texture, image or font is packaged. The marker atlas
+phone. No pre-made texture, image or font is packaged. The terrain atlas
 is synthesized in Rust at runtime. EIDOLITH's Apache 2.0 license and source
 revision are recorded as APK `META-INF` entries.
 

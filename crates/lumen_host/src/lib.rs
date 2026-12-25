@@ -3,6 +3,9 @@
 
 pub mod climate_view;
 pub mod terrain_atlas;
+pub mod world_camera;
+pub mod world_frame;
+mod world_ffi;
 
 const ATLAS_WIDTH: usize = 448;
 const ATLAS_HEIGHT: usize = 420;

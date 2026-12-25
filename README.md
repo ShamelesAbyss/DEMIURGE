@@ -6,12 +6,12 @@ The new game is tracked here. The [development objective](docs/OBJECTIVE.md)
 sets the scope: Rust simulation, EIDOLITH Vulkan, code-generated visuals,
 and Android ARM64 first.
 
-**Current milestone:** Vulkan foundation. The Rust core has tested seeded
-terrain, water editing, atlas-ID projection and portable terrain snapshots.
-The Rust Android bridge layer adds bounded pan, focal zoom and a procedural
-single-tile atlas. The [Android host](android/tools/README.md) builds and
-passes [static APK checks](docs/M1_BUILD_EVIDENCE.md). Android rendering
-and gameplay are not yet verified; there is no playable release.
+**Current milestone:** native terrain view. The Android host submits a bounded
+window of the seeded 512×512 climate map and nine Rust-generated terrain
+textures through EIDOLITH LUMEN. It builds for ARM64, but the terrain view and
+its foreground fix still need Android device verification. The earlier
+[Vulkan smoke](docs/M1_ANDROID_RESULT.md) proved visible pixels and drag,
+and caught a black-screen return from Home. No playable release yet.
 
 ## Verify Rust
 
