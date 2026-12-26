@@ -29,8 +29,8 @@ public class TestStore {
    long initial=s.load(record);
    dispatchUntilResult();
    check(result.state==TerrainStore.State.LOADED && !result.writeBlocked);
-   check(TerrainStore.MAX_PAYLOAD_BYTES==97100);
-   check(s.save(initial,new byte[97100],staleError));
+   check(TerrainStore.MAX_PAYLOAD_BYTES==98116);
+   check(s.save(initial,new byte[98116],staleError));
    check(AtomicFile.entered.await(5,TimeUnit.SECONDS));
    result=null;
    long recreated=s.load(record);

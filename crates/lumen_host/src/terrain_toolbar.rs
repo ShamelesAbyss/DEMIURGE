@@ -3,13 +3,14 @@
 pub const TOOLBAR_MAX_QUADS: usize = 752;
 use demiurge_core::sim_clock::SimRate;
 
-pub const TOOL_COUNT: u8 = 10;
+pub const TOOL_COUNT: u8 = 11;
 pub const ACTION_TIME: u8 = 7;
 pub const TOOL_STEP: u8 = 4;
 pub const TOOL_GRAZER: u8 = 5;
 pub const TOOL_PROWLER: u8 = 6;
 pub const TOOL_RAIN: u8 = 8;
 pub const TOOL_IGNITE: u8 = 9;
+pub const TOOL_CAMP: u8 = 10;
 const COUNT: usize = TOOL_COUNT as usize;
 const EDGE: [f32; 4] = [0.31, 0.30, 0.39, 1.0];
 const PANEL: [f32; 4] = [0.062, 0.075, 0.10, 1.0];
@@ -18,13 +19,13 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
     [1.00, 0.75, 0.40, 1.0], [0.94, 0.82, 0.54, 1.0],
     [0.87, 0.60, 0.87, 1.0], [0.51, 0.81, 0.85, 1.0],
-    [0.54, 0.84, 1.00, 1.0], [1.00, 0.66, 0.32, 1.0],
+    [0.54, 0.84, 1.00, 1.0], [1.00, 0.66, 0.32, 1.0], [0.87, 0.71, 0.52, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
@@ -41,6 +42,9 @@ const ICONS: [[u16; 9]; COUNT] = [
     [0b000010000, 0b000011000, 0b000111000,    // flame with an open core
      0b010111010, 0b011111110, 0b111101111,
      0b111000111, 0b011000110, 0b001111100],
+    [0b000010000, 0b000111000, 0b001111100,    // pitched canvas tent
+     0b011111110, 0b111101111, 0b011000110,
+     0b011000110, 0b011000110, 0b110000011],
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -58,15 +62,18 @@ struct Layout { panel: Rect, buttons: [Rect; COUNT], bw: i32, bh: i32 }
 fn layout(w: i32, h: i32) -> Option<Layout> {
     if !(128..=65_536).contains(&w) || !(110..=65_536).contains(&h) { return None; }
     let short = w.min(h);
-    let edge = (short/30).clamp(5,28);
-    let pad = (short/78).clamp(4,15);
-    let gap = (short/88).clamp(3,14);
+    // Six 48px-wide hit targets fit a 320px phone with the tight margins.
+    let (edge, pad, gap) = if w < 360 { (4, 3, 3) } else {
+        ((short/30).clamp(5,28), (short/78).clamp(4,15), (short/88).clamp(3,14))
+    };
     // Preserve finger-sized targets on compact phones. Extremely small test
     // surfaces still get clipping-free icon-only tools.
-    let rows = if w < 600 { 2 } else { 1 };
-    let count = if rows == 1 { COUNT as i32 } else { 5 };
+    let inner_width = (w-2*edge).min(940) - 2*pad;
+    let wide_bw = (inner_width-(COUNT as i32-1)*gap) / COUNT as i32;
+    let rows = if w >= 600 && wide_bw >= 48 { 1 } else { 2 };
+    let count = if rows == 1 { COUNT as i32 } else { 6 };
     let gaps = (count-1)*gap;
-    let bw = ((w-2*edge).min(940) - 2*pad - gaps) / count;
+    let bw = (inner_width - gaps) / count;
     let bh = (short*11/100).clamp(49,117).min((h-edge-2*pad-(rows-1)*gap)/rows);
     let pw = 2*pad + count*bw + gaps;
     let x0 = (w-pw)/2;
@@ -122,7 +129,7 @@ impl Writer<'_> {
 
 fn letter(c:u8)->[u16;7] {
     match c {
-        b'A'=>[14,17,17,31,17,17,17], b'E'=>[31,16,16,30,16,16,31],
+        b'A'=>[14,17,17,31,17,17,17], b'C'=>[14,17,16,16,16,17,14], b'E'=>[31,16,16,30,16,16,31],
         b'F'=>[31,16,16,30,16,16,16], b'L'=>[16,16,16,16,16,16,31],
         b'N'=>[17,25,25,21,19,19,17], b'O'=>[14,17,17,17,17,17,14],
         b'P'=>[30,17,17,30,16,16,16], b'R'=>[30,17,17,30,20,18,17],
@@ -171,6 +178,14 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
             }
         }
     }
+}
+
+pub(crate) fn quad_count(width:i32,height:i32,selected:u8,rate:Option<SimRate>)->usize {
+    let Some(l)=layout(width,height) else {return 0};
+    if selected>=TOOL_COUNT || selected==ACTION_TIME {return 0;}
+    let mut size=Writer {out:None,count:0};
+    emit(&l,selected,rate,&mut size);
+    if size.count>TOOLBAR_MAX_QUADS {0} else {size.count}
 }
 
 /// Returns zero and leaves the destination untouched on invalid or short input.
@@ -291,13 +306,33 @@ mod tests {
     }
 
     #[test]
-    fn weather_toolbar_remains_bounded_in_every_clock_mode() {
+    fn camp_has_a_distinct_roomy_target_and_procedural_art() {
+        let i=usize::from(TOOL_CAMP);
+        assert_eq!(NAMES[i], b"CAMP");
+        assert!(ICONS[..i].iter().all(|icon| *icon != ICONS[i]));
+        for (w,h) in [(320,640),(599,1200),(600,110),(600,600),(640,640),(1076,2340),(2076,2152)] {
+            let l=layout(w,h).unwrap();
+            let b=l.buttons[i];
+            assert!(b.x1-b.x0>=48 && b.y1-b.y0>=48);
+            assert_eq!(hit(w,h,(b.x0+b.x1) as f32/2.,(b.y0+b.y1) as f32/2.),
+                Some(Some(TOOL_CAMP)));
+            let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+            let n=compose(w,h,TOOL_CAMP,Some(SimRate::Paused),&mut quads);
+            assert!(quads[..n].iter().any(|q|q[..4]==border(b)&&q[8..12]==AMBER));
+            assert!(quads[..n].iter().any(|q|q[8..12]==COLORS[i]
+                && q[0]>=b.x0 as f32 && q[2]<=b.x1 as f32
+                && q[1]>=b.y0 as f32 && q[3]<=b.y1 as f32));
+        }
+    }
+
+    #[test]
+    fn toolbar_remains_bounded_in_every_clock_mode() {
         for (w,h) in [(128,110),(320,640),(599,1200),(600,1200),(1080,2340),(2076,2152)] {
             for rate in [None,Some(SimRate::Paused),Some(SimRate::X1),
                 Some(SimRate::X2),Some(SimRate::X5),Some(SimRate::Fast)] {
                 let l=layout(w,h).unwrap();
                 let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
-                let n=compose(w,h,TOOL_IGNITE,rate,&mut quads);
+                let n=compose(w,h,TOOL_CAMP,rate,&mut quads);
                 assert!((1..=TOOLBAR_MAX_QUADS).contains(&n));
                 assert!(quads[..n].iter().all(|q|q[0]>=l.panel.x0 as f32 && q[2]<=l.panel.x1 as f32
                     && q[1]>=l.panel.y0 as f32 && q[3]<=l.panel.y1 as f32));

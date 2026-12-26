@@ -88,9 +88,17 @@ mapfile -d '' -t classes < <(find "$STAGE/classes" -type f -name '*.class' -prin
     --min-api "$MIN_SDK" --lib "$ANDROID_JAR" --output "$STAGE/dex" "${classes[@]}"
 need_file "$STAGE/dex/classes.dex"
 
-"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
+debug_args=()
+case "${DEMIURGE_TEST_DEBUGGABLE:-0}" in
+    0) ;;
+    1) debug_args+=(--debug-mode) ;;
+    *) fail 'DEMIURGE_TEST_DEBUGGABLE must be 0 or 1' ;;
+esac
+[[ "${DEMIURGE_TEST_ISOLATED_LAUNCHER:-0}" == 0 ]] ||
+    fail 'this retired switch is only supported at the isolated-trial source revision'
+"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 12 --version-name 0.1.11-lumen-service \
+    --version-code 16 --version-name 0.1.15-first-world \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
