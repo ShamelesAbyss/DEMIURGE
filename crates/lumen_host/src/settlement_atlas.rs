@@ -56,35 +56,44 @@ fn shifted(pixel: Rgba, value: i16) -> Rgba {
 
 fn camp() -> Sprite {
     let mut sprite = [[EMPTY; TILE]; TILE];
-    // Salt-blue wool stretched over an ash frame; overlap the right slope
-    // with a separate orange cooking fire to keep the two elements readable.
+    // Warm canvas front and russet side. Keep two broad planes readable at
+    // map scale; stitched folds are shading, not a busy noise outline.
     for (y, row) in sprite.iter_mut().enumerate().take(21).skip(5) {
         let rise = y - 5;
         let left = 10 - rise * 8 / 15;
         let right = 11 + rise * 7 / 15;
         for (x, pixel) in row.iter_mut().enumerate().take(right + 1).skip(left) {
-            *pixel = if x == left || x == right || y == 20 {
-                rgb(21, 31, 34)
+            let feed = ((x * 31 + y * 17) % 7) as i16 - 3;
+            *pixel = if y == 20 {
+                rgb(47, 36, 31)
+            } else if x == left {
+                rgb(66, 44, 37)
+            } else if x == right {
+                rgb(61, 39, 34)
             } else if y >= 13 && (9..=11 + (y - 13) / 3).contains(&x) {
-                // The dark opening is offset slightly from the ridge.
-                rgb(36, 37, 39)
-            } else if x == 10 || x == left + 1 {
-                rgb(135, 185, 174)
+                if x == 9 { rgb(135, 88, 53) } else { rgb(41, 34, 34) }
+            } else if x == left + 1 {
+                shifted(rgb(229, 188, 119), feed)
+            } else if x == 10 {
+                shifted(rgb(209, 151, 85), feed)
             } else if x < 10 {
-                shifted(rgb(77, 135, 135), ((x * 31 + y * 17) % 9) as i16 - 4)
+                let fold = if (x + rise / 3) % 5 == 1 { -13 } else { 0 };
+                shifted(rgb(190, 134, 73), feed + fold)
             } else {
-                shifted(rgb(55, 91, 102), ((x * 17 + y * 29) % 11) as i16 - 5)
+                let fold = if (x + rise / 2) % 5 == 1 { -9 } else { 0 };
+                shifted(rgb(133, 75, 53), feed + fold)
             };
         }
     }
+    // Keep contact at row 20. A two-tone ember core stays separate from the canvas.
     for (x, y, color) in [
-        (10, 3, rgb(42, 31, 26)), (10, 4, rgb(148, 112, 72)),
-        (2, 20, rgb(111, 83, 53)), (17, 20, rgb(118, 87, 50)),
-        (19, 20, rgb(90, 57, 37)), (20, 20, rgb(130, 79, 41)),
-        (21, 20, rgb(90, 57, 37)), (19, 19, rgb(198, 77, 39)),
-        (20, 19, rgb(242, 153, 64)), (21, 19, rgb(185, 65, 38)),
-        (20, 18, rgb(255, 215, 124)), (20, 17, rgb(240, 137, 59)),
-        (21, 18, rgb(228, 103, 40)), (21, 16, rgb(145, 73, 51)),
+        (10, 3, rgb(51, 39, 33)), (10, 4, rgb(173, 133, 77)),
+        (2, 20, rgb(133, 100, 62)), (17, 20, rgb(105, 78, 54)),
+        (19, 20, rgb(86, 65, 49)), (20, 20, rgb(149, 94, 56)),
+        (21, 20, rgb(79, 56, 44)), (19, 19, rgb(207, 82, 40)),
+        (20, 19, rgb(246, 151, 61)), (21, 19, rgb(200, 74, 38)),
+        (20, 18, rgb(255, 215, 124)), (20, 17, rgb(245, 132, 58)),
+        (21, 18, rgb(241, 111, 49)), (21, 16, rgb(153, 89, 63)),
     ] {
         sprite[y][x] = color;
     }
@@ -93,45 +102,56 @@ fn camp() -> Sprite {
 
 fn timber_shelter() -> Sprite {
     let mut sprite = [[EMPTY; TILE]; TILE];
-    // Dovetailed wood courses with a narrow dark entrance and two gables.
+    // Squared timber wall, offset door and a small warm shutter. Pair side
+    // shadows with wide light wood courses, so the building reads as solid.
     for (y, row) in sprite.iter_mut().enumerate().take(21).skip(9) {
         for (x, pixel) in row.iter_mut().enumerate().take(20).skip(4) {
-            let grain = ((x * 13 + y * 19 + x * y) % 11) as i16 - 5;
+            let grain = ((x * 13 + y * 19 + x * y) % 9) as i16 - 4;
             *pixel = if y == 20 || x == 4 || x == 19 {
-                rgb(42, 32, 31)
-            } else if (10..=13).contains(&x) && y >= 14 {
-                if x == 10 { rgb(101, 69, 49) } else { rgb(48, 35, 33) }
-            } else if (16..=17).contains(&x) && (13..=15).contains(&y) {
-                rgb(224, 164, 82)
-            } else if x >= 15 {
-                shifted(rgb(110, 72, 47), grain)
-            } else if y % 3 == 0 {
-                shifted(rgb(107, 71, 47), grain)
+                rgb(47, 35, 31)
+            } else if (8..=11).contains(&x) && y >= 14 {
+                if x == 8 { rgb(143, 96, 59) } else { rgb(43, 35, 33) }
+            } else if (15..=17).contains(&x) && (13..=15).contains(&y) {
+                match (x,y) {
+                    (16,14) => rgb(224, 164, 82),
+                    (15,14) | (16,15) => rgb(178, 109, 58),
+                    (17,14) => rgb(99, 62, 41),
+                    _ => rgb(69, 47, 37),
+                }
+            } else if x >= 14 {
+                shifted(rgb(100, 68, 50), grain - if y % 3 == 1 { 12 } else { 0 })
+            } else if y % 3 == 1 {
+                shifted(rgb(95, 66, 46), grain)
             } else {
-                shifted(rgb(155, 110, 67), grain)
+                shifted(rgb(170, 121, 76), grain + if y % 3 == 2 { 10 } else { 0 })
             };
         }
     }
-    // Staggered evergreen shingles; gold sun-edge only on the front gable.
+    // One generous evergreen roof with a mossy sun edge, a deep side plane
+    // and staggered shingle seams. The bevel is narrow and never fills alpha.
     for (y, row) in sprite.iter_mut().enumerate().take(13).skip(3) {
         let rise = y - 3;
         let left = 9 - rise * 7 / 9;
         let right = 14 + rise * 7 / 9;
         for (x, pixel) in row.iter_mut().enumerate().take(right + 1).skip(left) {
-            let shade = ((x * 17 + y * 23) % 13) as i16 - 6;
-            *pixel = if x == left || x == right || y == 12 {
-                rgb(26, 39, 34)
-            } else if x == left + 1 || (y == 4 && x <= 13) {
-                rgb(161, 161, 95)
-            } else if x < 13 && y % 3 != 0 {
-                shifted(rgb(90, 113, 73), shade)
+            let grain = ((x * 17 + y * 23) % 9) as i16 - 4;
+            *pixel = if y == 12 {
+                rgb(28, 43, 40)
+            } else if x == left || x == right {
+                rgb(30, 51, 43)
+            } else if x == left + 1 || y == 4 && x < 13 {
+                shifted(rgb(153, 163, 89), grain)
+            } else if x < 13 {
+                let seam = if y % 3 == 2 || (x + y / 3 * 2) % 5 == 1 { -10 } else { 0 };
+                shifted(rgb(95, 123, 74), grain + seam)
             } else {
-                shifted(rgb(57, 76, 59), shade)
+                let seam = if y % 3 == 2 { -10 } else { 0 };
+                shifted(rgb(53, 83, 59), grain + seam)
             };
         }
     }
-    sprite[2][14] = rgb(53, 42, 33);
-    sprite[1][14] = rgb(146, 122, 86);
+    sprite[2][14] = rgb(66, 48, 35);
+    sprite[1][14] = rgb(156, 120, 78);
     sprite
 }
 
@@ -207,6 +227,22 @@ mod tests {
         }
         assert_eq!(camp[18][20], rgb(255, 215, 124));
         assert_eq!(shelter[14][16], rgb(224, 164, 82));
+    }
+
+    #[test]
+    fn previous_alpha_footprints_are_preserved_exactly() {
+        let masks = |sprite: Sprite| sprite.map(|row| row.into_iter().enumerate()
+            .fold(0u32, |bits,(x,p)| bits | (u32::from(p[3] == 255) << x)));
+        assert_eq!(masks(camp()), [
+            0,0,0,0x400,0x400,0xc00,0xc00,0xe00,0x1e00,0x1f00,0x3f00,
+            0x3f80,0x7f80,0x7fc0,0xffc0,0xffe0,0x21ffe0,0x11fff0,0x33fff0,
+            0x3bfff8,0x3ffffc,0,0,0
+        ]);
+        assert_eq!(masks(timber_shelter()), [
+            0,0x4000,0x4000,0x7e00,0x7e00,0xff00,0x1ff80,0x3ffc0,0x3ffc0,
+            0xffff0,0xffff0,0x1ffff8,0x3ffffc,0xffff0,0xffff0,0xffff0,0xffff0,
+            0xffff0,0xffff0,0xffff0,0xffff0,0,0,0
+        ]);
     }
 
     #[test]
