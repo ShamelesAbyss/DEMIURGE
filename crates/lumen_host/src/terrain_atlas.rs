@@ -158,9 +158,9 @@ pub(crate) fn field(x: usize, y: usize, period: usize, seed: u32) -> i32 {
 // camera scale. The north-west edges catch light; foliage and notches never
 // introduce new world geometry. Coordinates wrap on the startup texture.
 const FOREST_CROWNS: [[(usize,usize,i32);3];4] = [
-    [(2,5,5),(12,17,6),(18,7,5)],
+    [(6,6,5),(13,16,7),(18,7,5)],
     [(6,8,5),(16,15,6),(19,5,4)],
-    [(5,16,6),(14,7,5),(20,19,4)],
+    [(6,16,6),(14,7,5),(18,18,4)],
     [(7,6,5),(16,10,6),(9,18,5)],
 ];
 
@@ -177,10 +177,19 @@ fn forest_color(x: usize,y: usize,depth: i32,grain: i32,crowns: &[(usize,usize,i
             light=-(dx+2*dy);
         }
     }
-    if best < -7 { return soil; }
-    if best < 2 { return blend(soil,[25,66,49],113); }
-    let tree=blend([27,78,54],[99,148,87],97+light*7+best/4+(crisp-114)/8);
-    if best<9 && light>4 { blend(tree,[132,169,87],68) } else { tree }
+    let crown = if best < -7 { soil }
+        else if best < 2 { blend(soil,[28,70,53],75) }
+        else {
+            let tree=blend([30,80,57],[92,139,84],98+light*6+best/4+(crisp-114)/8);
+            if best<9 && light>4 { blend(tree,[117,154,91],53) } else { tree }
+        };
+    // Quiet, still leafy edge fill: don't let the same bright crown shape
+    // recur on every shared perimeter. Never replace the exact seam strips.
+    let edge=x.min(y).min(23-x).min(23-y);
+    let litter=field(x,y,8,1553);
+    let understory=blend([44,88,59],[65,118,75],(litter+depth)/2);
+    blend(understory,crown,[112,133,164,204,237,255][edge.min(5)])
+
 }
 
 fn forest_variant(x: usize,y: usize,v: usize) -> Color {
