@@ -109,11 +109,10 @@ public:
         return result;
     }
 
-    void installResident(demiurge::resident::World replacement) {
+    bool installTyped(demiurge::resident::World replacement, demiurge::resident::RevisionGate& cache) {
         // Called only on the native world owner after outgoing packet borrows
         // are consumed. RendererHost (and its ANativeWindow) is not moved.
-        dm_world_destroy(world_);
-        world_ = replacement.release();
+        return demiurge::resident::install(world_, cache, std::move(replacement));
     }
 
     demiurge::resident::Checkpoint captureResident() const {
@@ -143,7 +142,7 @@ private:
 // shared Vulkan state and its own ANativeWindow reference.
 struct RendererHost {
     eidolith::lumen::DirectVulkanRenderer renderer;
-    std::uint64_t submitted_revision = 0;
+    demiurge::resident::RevisionGate revision_gate;
     jint width = 0;
     jint height = 0;
     bool attached = false;
@@ -196,21 +195,20 @@ struct RendererHost {
         renderer.setPaused(next);
     }
 
-    void invalidateTerrain() { submitted_revision = 0; }
+    void invalidateTerrain() { revision_gate.invalidate(); }
 
     bool submit(const FrameView& frame, bool force_copy = false) {
         if (!drawable()) return false;
         const auto& packet = frame.packet;
         const std::int32_t count = packet.cols * packet.rows;
-        const bool dirty = force_copy || packet.revision != submitted_revision;
-        submitted_revision = packet.revision;
+        const auto dirty = revision_gate.consume(packet.revision, force_copy);
         // The engine owns both caching and present proof. This return value
         // does not prove that the just-enqueued frame was presented.
         return renderer.renderFrame(
             packet.cols, packet.rows, packet.terrain, count, packet.lights, count,
             packet.origin_x, packet.origin_y, packet.pitch, width, height,
             kSkyTop, kSkyHorizon, 1.0f, nullptr, nullptr, 0,
-            frame.hud, frame.hud_flags, frame.hud_count, dirty, force_copy);
+            frame.hud, frame.hud_flags, frame.hud_count, dirty.terrain, dirty.lights);
     }
 };
 
@@ -261,7 +259,8 @@ jlongArray create_proof(JNIEnv* env, RendererHost& host) {
     return result;
 }
 
-demiurge::resident::Candidate prepare_resident(JNIEnv* env, jbyteArray bytes, bool permit_empty_seed) {
+demiurge::resident::Candidate prepare_resident(
+    JNIEnv* env, jbyteArray bytes, bool permit_empty_seed, bool resident_expected = true) {
     if (!bytes || env->ExceptionCheck()) return {};
     const auto len = env->GetArrayLength(bytes);
     if (len < 4 || len > demiurge::resident::kMaxBytes) return {};
@@ -269,7 +268,8 @@ demiurge::resident::Candidate prepare_resident(JNIEnv* env, jbyteArray bytes, bo
     if (!input) return {};
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(input.get()));
     if (env->ExceptionCheck()) return {};
-    return demiurge::resident::prepare(input.get(), len, permit_empty_seed);
+    return permit_empty_seed ? demiurge::resident::prepare(input.get(), len, true)
+        : demiurge::resident::prepare_typed(input.get(), len, resident_expected);
 }
 
 jbyteArray resident_array(JNIEnv* env, const demiurge::resident::Checkpoint& checkpoint) {
@@ -502,10 +502,19 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_installResidentWorld(
     auto* host = from_handle(handle);
     if (!host) return JNI_FALSE;
     auto candidate = prepare_resident(env, input, false);
-    if (!candidate.world) return JNI_FALSE;
-    host->world.installResident(std::move(candidate.world));
-    host->graphics.invalidateTerrain();
-    return JNI_TRUE;
+    return jbool(host->world.installTyped(std::move(candidate.world), host->graphics.revision_gate));
+}
+
+// Both directions of explicit typed selection are validated in a second
+// authority before the active owner or renderer cache can change.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_installTypedWorld(
+    JNIEnv* env, jclass, jlong handle, jboolean isolated, jboolean resident_expected, jbyteArray input) {
+    if (isolated != JNI_FALSE) return JNI_FALSE;
+    auto* host = from_handle(handle);
+    if (!host) return JNI_FALSE;
+    auto candidate = prepare_resident(env, input, false, resident_expected != JNI_FALSE);
+    return jbool(host->world.installTyped(std::move(candidate.world), host->graphics.revision_gate));
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
