@@ -5,6 +5,7 @@ pub mod backup_inspection;
 pub mod biome_field;
 pub mod brush_mask;
 pub mod lab_snapshot;
+pub mod neural_fixture;
 pub mod settlement;
 pub mod settlement_snapshot;
 pub mod sim_clock;
