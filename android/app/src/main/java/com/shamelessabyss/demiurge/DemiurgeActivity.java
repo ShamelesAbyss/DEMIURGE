@@ -593,17 +593,38 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 .setNegativeButton(android.R.string.cancel, null).show();
         catalogDialog = checking;
         catalogBusy = true;
-        if (!terrainStore.describeNamedWorld(saveSession, entry.id, CATALOG_VALIDATE,
+        if (!terrainStore.inspectNamedWorld(saveSession, entry.id, CATALOG_VALIDATE,
                 new WorldBackupInspector.Describe() {
                     @Override public String describe(byte[] payload) { return inspectBackup(payload); }
-                }, new TerrainStore.CatalogListener<String>() {
-            @Override public void onResult(long session, WorldCatalog.Result<String> result) {
+                }, new TerrainStore.CatalogListener<WorldBackupInspector.Inspection>() {
+            @Override public void onResult(long session, WorldCatalog.Result<WorldBackupInspector.Inspection> result) {
                 catalogBusy = false;
-                if (!consumeCatalogDialog(checking)) return;
-                showCatalogNotice(result.status == WorldCatalog.Status.OK
-                        ? entry.label + "\n\n" + result.value : catalogStatus(result.status));
+                if (!consumeCatalogDialog(checking) || session != saveSession) return;
+                if (result.status == WorldCatalog.Status.OK) showNamedWorldInspection(entry, result.value);
+                else showCatalogNotice(catalogStatus(result.status));
             }
         })) finishRejectedCatalogRequest(checking);
+    }
+
+    private void showNamedWorldInspection(WorldCatalog.Entry entry, WorldBackupInspector.Inspection inspection) {
+        if (!canShowWorldCatalog() || inspection == null || inspection.checkedPayload == null) return;
+        final long inspectedSession = saveSession;
+        final long inspectedHost = host;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(entry.label)
+                .setMessage(inspection.summary + "\nYour current world was not changed.")
+                .setNegativeButton("Close", null)
+                .create();
+        if (restoreAvailable()) {
+            dialog.setButton(DialogInterface.BUTTON_POSITIVE, "Activate copy…", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface clicked, int which) {
+                    if (catalogDialog != clicked || inspectedSession != saveSession || inspectedHost != host) return;
+                    confirmWorldRestore(inspection, entry.label);
+                }
+            });
+        }
+        catalogDialog = dialog;
+        dialog.show();
     }
 
     private boolean consumeCatalogDialog(AlertDialog pending) {
@@ -772,19 +793,31 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void confirmWorldRestore(WorldBackupInspector.Inspection inspection) {
+        confirmWorldRestore(inspection, null);
+    }
+
+    private void confirmWorldRestore(WorldBackupInspector.Inspection inspection, String copyLabel) {
         if (!restoreAvailable() || inspection.checkedPayload == null) return;
-        new AlertDialog.Builder(this)
+        final long confirmedSession = saveSession;
+        final long confirmedHost = host;
+        AlertDialog confirmation = new AlertDialog.Builder(this)
                 .setTitle("Replace your current world?")
                 .setMessage("The game will keep and verify a recovery copy of your current world first. "
-                        + "The world shown below will then become your active world, paused.\n\n"
-                        + inspection.summary)
+                        + (copyLabel == null ? "The world shown below" : "The named copy “" + copyLabel + "”")
+                        + " will then replace your active world and open paused."
+                        + (copyLabel == null ? "" : " The named copy will remain unchanged.")
+                        + "\n\n" + inspection.summary)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton("Replace world", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialogInterface, int which) {
+                    @Override public void onClick(DialogInterface clicked, int which) {
+                        if (confirmedSession != saveSession || confirmedHost != host
+                                || (copyLabel != null && catalogDialog != clicked)) return;
+                        if (copyLabel != null) catalogDialog = null;
                         beginWorldRestore(inspection.checkedPayload);
                     }
-                })
-                .show();
+                }).create();
+        if (copyLabel != null) catalogDialog = confirmation;
+        confirmation.show();
     }
 
     private void beginWorldRestore(byte[] incoming) {

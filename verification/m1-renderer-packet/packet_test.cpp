@@ -89,10 +89,43 @@ void generated_round_trip(DmWorld* world, int w, int h, bool expect_fauna = fals
     assert(decode(wire, used, decoded)); // failed encode didn't change the packet
 }
 
+// The selected native label must be a solid glyph inside the active button,
+// not a leaked world/no-data quad or its large amber border.
+void selected_label(DmWorld* world, int w, int h) {
+    std::array<float, kMaxQuads * kFloatLanes> hud{};
+    std::array<std::int32_t, kMaxQuads> flags{};
+    const int n = dm_world_toolbar(world,w,h,hud.data(),flags.data(),kMaxQuads);
+    assert(n>0);
+    auto amber=[](const float* q) {
+        return q[8]==.97f && q[9]==.69f && q[10]==.30f && q[11]==1.f;
+    };
+    const float* active=nullptr;
+    unsigned glyphs=0;
+    for(int i=0;i<n;++i) {
+        const auto* q=hud.data()+i*kFloatLanes;
+        if (!amber(q)) continue;
+        if(q[3]-q[1]>=49.f) {
+            active=q;
+        } else if(active && q[0]>active[0] && q[1]>active[1] &&
+                   q[2]<active[2] && q[3]<active[3]) {
+            assert(flags[i]==0);
+            ++glyphs;
+        }
+    }
+    assert(active && glyphs>0);
+    generated_round_trip(world,w,h);
+}
+
 int main() {
     auto* world = dm_world_create();
     assert(world);
     generated_round_trip(world, 1076, 1635);
+    selected_label(world, 288, 640);   // stock Pan, compact icon-only neighbours
+    selected_label(world, 320, 240);   // short two-row layout
+    selected_label(world, 2076, 2152); // expanded viewport
+    assert(dm_world_tap(world, 588, 1174, 249.f, 1117.f) == 2); // Rain, no Lab yet.
+    selected_label(world, 288, 640);   // actual selected tool, not static onboarding text
+    selected_label(world, 320, 240);
     assert(dm_world_tap(world, 588, 1174, 507.f, 1053.f) == 2); // Select Step.
     assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3); // Default inhabited Lab.
     generated_round_trip(world, 588, 1174, true);
