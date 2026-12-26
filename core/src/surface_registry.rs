@@ -6,7 +6,7 @@ use crate::{
     biome_field::MAX_COORD,
     brush_mask::{Brush, BrushMode, Tile},
     surface_dynamics::{SurfaceTick, SurfaceTile, Weather, step_topology},
-    surface_region::{InjectionReceipt, REGION_SIDE, REGION_TILES, SurfaceInput, SurfaceRegion, SurfaceRegionState},
+    surface_region::{DrainReceipt, InjectionReceipt, REGION_SIDE, REGION_TILES, SurfaceInput, SurfaceRegion, SurfaceRegionState},
     terrain_edits::TerrainEdits,
 };
 
@@ -216,6 +216,16 @@ impl SurfaceRegistry {
         debug_assert_eq!(result.requested, result.outside_world + result.accepted
                          + result.saturated + result.inactive + result.frozen);
         Ok(result)
+    }
+
+    /// Perform the published closed-lab Drain action for this active owner.
+    /// Its radius-one brush deliberately does not cross a region boundary.
+    /// The underlying region enforces the cap and tick-zero water floor.
+    pub fn drain_local(&mut self, x: u16, y: u16) -> Result<DrainReceipt, RegistryError> {
+        if x > MAX_COORD || y > MAX_COORD { return Err(RegistryError::OutOfWorld); }
+        self.active.get_mut(&owner(x, y))
+            .and_then(|region| region.drain(x, y))
+            .ok_or(RegistryError::InactiveCenter)
     }
 
     pub fn checkpoint(&self) -> SurfaceRegistryState {
