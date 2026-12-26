@@ -1,7 +1,11 @@
 //! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
 
 pub const TOOLBAR_MAX_QUADS: usize = 512;
-const COUNT: usize = 5;
+pub const TOOL_COUNT: u8 = 7;
+pub const TOOL_STEP: u8 = 4;
+pub const TOOL_GRAZER: u8 = 5;
+pub const TOOL_PROWLER: u8 = 6;
+const COUNT: usize = TOOL_COUNT as usize;
 const EDGE: [f32; 4] = [0.31, 0.30, 0.39, 1.0];
 const PANEL: [f32; 4] = [0.062, 0.075, 0.10, 1.0];
 const INACTIVE: [f32; 4] = [0.22, 0.26, 0.31, 1.0];
@@ -9,11 +13,12 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
-    [1.00, 0.75, 0.40, 1.0],
+    [1.00, 0.75, 0.40, 1.0], [0.94, 0.82, 0.54, 1.0],
+    [0.87, 0.60, 0.87, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
@@ -21,6 +26,8 @@ const ICONS: [[u16; 9]; COUNT] = [
     [16,56,124,56,124,254,124,511,56],           // conifer
     [18,64,40,108,124,222,206,455,511],         // erupting volcano
     [1,129,193,225,241,225,193,129,1],          // advance one step: arrow and stop line
+    [18,21,23,31,127,254,510,330,330],         // horned grazer profile
+    [0,5,7,15,31,255,510,146,292],             // long-tailed prowler profile
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -41,18 +48,27 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     let edge = (short/30).clamp(5,28);
     let pad = (short/78).clamp(4,15);
     let gap = (short/88).clamp(3,14);
-    let count = COUNT as i32;
+    // Preserve finger-sized targets on compact phones. Extremely small test
+    // surfaces still get clipping-free icon-only tools.
+    let rows = if w < 430 && h >= 186 { 2 } else { 1 };
+    let count = if rows == 1 { COUNT as i32 } else { 4 };
     let gaps = (count-1)*gap;
     let bw = ((w-2*edge).min(940) - 2*pad - gaps) / count;
     let bh = (short*11/100).clamp(49,117);
     let pw = 2*pad + count*bw + gaps;
     let x0 = (w-pw)/2;
     let y1 = h-edge;
-    let y0 = y1-bh-2*pad;
+    if bw < 13 { return None; }
+    let y0 = y1-rows*bh-(rows-1)*gap-2*pad;
     let panel = Rect { x0, y0, x1:x0+pw, y1 };
     let buttons = core::array::from_fn(|i| {
-        let x0 = panel.x0 + pad + i as i32 * (bw+gap);
-        Rect { x0, y0:panel.y0+pad, x1:x0+bw, y1:panel.y1-pad }
+        let i=i as i32;
+        let row=i/count;
+        let row_count=count.min(COUNT as i32-row*count);
+        let row_width=row_count*bw+(row_count-1)*gap;
+        let x0=(w-row_width)/2+i%count*(bw+gap);
+        let y0=panel.y0+pad+row*(bh+gap);
+        Rect { x0, y0, x1:x0+bw, y1:y0+bh }
     });
     Some(Layout { panel, buttons, bw, bh })
 }
@@ -98,6 +114,7 @@ fn letter(c:u8)->[u16;7] {
         b'N'=>[17,25,25,21,19,19,17], b'O'=>[14,17,17,17,17,17,14],
         b'P'=>[30,17,17,30,16,16,16], b'R'=>[30,17,17,30,20,18,17],
         b'S'=>[15,16,16,14,1,1,30], b'T'=>[31,4,4,4,4,4,4],
+        b'G'=>[14,17,16,23,17,17,15], b'Z'=>[31,1,2,4,8,16,31],
         b'V'=>[17,17,17,17,17,10,4], b'W'=>[17,17,17,21,21,21,10],
         _=>[0;7],
     }
@@ -107,7 +124,7 @@ fn emit(l:&Layout, selected:u8, p:&mut Writer<'_>) {
     p.solid(l.panel,EDGE);
     p.solid(l.panel.inset(1),PANEL);
     // Common scale for all labels; icon-only on very narrow surfaces.
-    let letters=((l.bw-10)/35).min(3);
+    let letters=((l.bw-10)/41).min(3);
     let text_height=letters*7;
     let gap=if letters>0 {(l.bh/14).clamp(3,7)} else {0};
     let icon=((l.bw-10)/9).min((l.bh-text_height-gap-10)/9).clamp(1,6);
@@ -200,6 +217,24 @@ mod tests {
                 q[8..12]==COLORS[4] && q[0]>=b.x0 as f32 && q[2]<=b.x1 as f32
                     && q[1]>=b.y0 as f32 && q[3]<=b.y1 as f32
             }));
+        }
+    }
+
+    #[test]
+    fn spawn_powers_have_distinct_icons_and_roomy_targets_in_both_layouts() {
+        for (w,h) in [(320,640), (1080,2340)] {
+            let l=layout(w,h).unwrap();
+            for i in 5..=6 {
+                let b=l.buttons[i];
+                assert!(b.x1-b.x0>=48 && b.y1-b.y0>=48);
+                let center=((b.x0+b.x1) as f32*0.5,(b.y0+b.y1) as f32*0.5);
+                assert_eq!(hit(w,h,center.0,center.1),Some(Some(i as u8)));
+                let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+                let n=compose(w,h,i as u8,&mut quads);
+                assert!(quads[..n].iter().any(|q|q[..4]==border(b)&&q[8..12]==AMBER));
+                assert!(quads[..n].iter().any(|q|q[8..12]==COLORS[i]));
+                assert!(ICONS[..i].iter().all(|icon| *icon!=ICONS[i]));
+            }
         }
     }
 

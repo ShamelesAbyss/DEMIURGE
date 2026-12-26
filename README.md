@@ -34,3 +34,7 @@ untested package, not the frozen terrain-tools device test.
 The newest source adds [wildlife](docs/M4_WILDLIFE.md) to that experiment.
 STEP advances actual forage, motion, and hunting; the renderer uses original
 code-generated grazer and prowler poses.
+
+[Wildlife placement](docs/M4_WILDLIFE_TOOLS.md) adds Grazer and Prowler tools:
+start with a single creature on safe ground or add to an existing experiment.
+STEP advances the experiment. This source build has not been tested on a phone.

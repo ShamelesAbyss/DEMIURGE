@@ -7,7 +7,7 @@ use crate::{
 use demiurge_core::{
     biome_field::Biome,
     surface_region::{REGION_SIDE, SurfaceRegion},
-    wildlife_grid::{AnimalId, Species, WildlifeGrid, WildlifeTick, MAX_ANIMALS},
+    wildlife_grid::{AnimalId, SpawnError, Species, WildlifeGrid, WildlifeTick, MAX_ANIMALS},
 };
 
 #[derive(Clone, Copy)]
@@ -26,22 +26,11 @@ pub struct RegionWildlife {
 
 impl RegionWildlife {
     pub fn new(seed: u64, region: &SurfaceRegion) -> Option<Self> {
-        let origin = region.origin();
-        let mut forage = Vec::with_capacity(usize::from(REGION_SIDE).pow(2));
-        for y in 0..REGION_SIDE {
-            for x in 0..REGION_SIDE {
-                let count = match region.baseline_biome(origin.0 + x, origin.1 + y)? {
-                    Biome::Forest => 50,
-                    Biome::Grass => 28,
-                    Biome::Hills => 6,
-                    _ => 0,
-                };
-                forage.push(count);
-            }
-        }
-        let mut grid = WildlifeGrid::new(seed, REGION_SIDE, REGION_SIDE, forage)?;
+        let mut result = Self::empty(seed, region)?;
+        let origin = result.origin;
+        let grid = &mut result.grid;
         let area = u32::from(REGION_SIDE).pow(2);
-        let start = ((seed % u64::from(area)) as u32) % area;
+        let start = (seed % u64::from(area)) as u32;
         let mut grazers = 0;
         // Walk all cells in a seed-based permutation (odd stride, power-of-two area).
         for i in 0..area {
@@ -63,11 +52,48 @@ impl RegionWildlife {
                 { break; }
             }
         }
-        let mut result = Self {
-            grid, origin, display: Vec::with_capacity(MAX_ANIMALS), previous: Vec::with_capacity(MAX_ANIMALS),
-        };
         result.update_display();
         Some(result)
+    }
+
+    pub fn empty(seed: u64, region: &SurfaceRegion) -> Option<Self> {
+        let origin = region.origin();
+        let mut forage = Vec::with_capacity(usize::from(REGION_SIDE).pow(2));
+        for y in 0..REGION_SIDE {
+            for x in 0..REGION_SIDE {
+                let count = match region.baseline_biome(origin.0 + x, origin.1 + y)? {
+                    Biome::Forest => 50,
+                    Biome::Grass => 28,
+                    Biome::Hills => 6,
+                    _ => 0,
+                };
+                forage.push(count);
+            }
+        }
+        Some(Self {
+            grid: WildlifeGrid::new(seed, REGION_SIDE, REGION_SIDE, forage)?,
+            origin,
+            display: Vec::with_capacity(MAX_ANIMALS),
+            previous: Vec::with_capacity(MAX_ANIMALS),
+        })
+    }
+
+    pub fn spawn(&mut self, region: &SurfaceRegion, species: Species, x: u16, y: u16)
+        -> Result<AnimalId, SpawnError>
+    {
+        if region.origin() != self.origin || !region.contains(x, y) {
+            return Err(SpawnError::OutOfBounds);
+        }
+        let origin = self.origin;
+        let energy = match species { Species::Grazer => 32, Species::Predator => 46 };
+        let id = self.grid.spawn(species, x - origin.0, y - origin.1, energy,
+            |x, y| passable(origin, region, x, y))?;
+        // IDs increase monotonically, preserving binary search and quad ordering.
+        // Do not reset other actors' current pose: spawning is not a sim tick.
+        self.display.push(Visual { id, pose: FaunaPlacement {
+            x, y, west: false, kind: sprite(species), pose: FaunaPose::Idle,
+        }});
+        Ok(id)
     }
 
     pub fn step(&mut self, region: &SurfaceRegion) -> Option<WildlifeTick> {
@@ -88,7 +114,7 @@ impl RegionWildlife {
             let west = old.is_some_and(|v| if v.pose.x != x { x < v.pose.x } else { v.pose.west });
             self.display.push(Visual { id: a.id, pose: FaunaPlacement {
                 x, y, west,
-                kind: match a.species { Species::Grazer => FaunaSprite::Grazer, Species::Predator => FaunaSprite::Prowler },
+                kind: sprite(a.species),
                 pose: if moved { FaunaPose::Walk(((self.grid.tick_count().wrapping_add(a.id.0)) % 4) as u8) } else { FaunaPose::Idle },
             }});
         }
@@ -110,6 +136,10 @@ impl RegionWildlife {
         }
         written
     }
+}
+
+fn sprite(species: Species) -> FaunaSprite {
+    match species { Species::Grazer => FaunaSprite::Grazer, Species::Predator => FaunaSprite::Prowler }
 }
 
 fn passable(origin: (u16,u16), region: &SurfaceRegion, x: u16, y: u16) -> bool {

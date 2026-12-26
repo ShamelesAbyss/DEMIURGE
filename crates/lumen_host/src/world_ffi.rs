@@ -3,7 +3,7 @@ use crate::{
     ATLAS_BYTES, terrain_atlas::compose_terrain_atlas, terrain_toolbar,
     world_frame::WorldView, world_pick::pick_world_tile,
 };
-use demiurge_core::{biome_field::Biome, brush_mask::{Brush, BrushMode, Tile}, surface_region::SurfaceInput};
+use demiurge_core::{biome_field::Biome, brush_mask::{Brush, BrushMode, Tile}, surface_region::SurfaceInput, wildlife_grid::Species};
 
 #[repr(C)]
 pub struct DmWorldPacket {
@@ -84,7 +84,8 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 }
 
 /// Returns 1 for a saved biome edit, 2 for tool selection, 3 for an
-/// ephemeral physical edit/step, -1 when stepping outside the active patch, or 0.
+/// ephemeral edit/step/spawn, -1 when stepping outside the active patch,
+/// -2 when a spawn cannot be placed, or 0 for no change.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -101,8 +102,12 @@ pub unsafe extern "C" fn dm_world_tap(
     if tool == 0 { return 0; }
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
-    if tool == 4 {
+    if tool == terrain_toolbar::TOOL_STEP {
         return if world.step_surface(x, y).is_some() { 3 } else { -1 };
+    }
+    if matches!(tool, terrain_toolbar::TOOL_GRAZER | terrain_toolbar::TOOL_PROWLER) {
+        let species = if tool == terrain_toolbar::TOOL_GRAZER { Species::Grazer } else { Species::Predator };
+        return if world.spawn_wildlife(x, y, species).is_ok() { 3 } else { -2 };
     }
     let (biome, fluid) = match tool {
         1 => (Biome::DeepOcean, Some(SurfaceInput::Water)),
@@ -239,6 +244,41 @@ mod tests {
             bytes[0] ^= 1;
             assert_eq!(dm_world_restore(restored, bytes.as_ptr(), len), 0);
             dm_world_destroy(restored);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn wildlife_button_and_world_tap_produce_a_real_atlas_overlay_without_saving() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let view = dm_world_create();
+            let mut snapshot = [0u8; 81952];
+            let len = dm_world_snapshot(view, snapshot.as_mut_ptr(), snapshot.len() as i32);
+            let before = snapshot[..len as usize].to_vec();
+            let button = (0..H).rev().step_by(4).find_map(|y|
+                (0..W).step_by(4).find_map(|x| {
+                    let (x, y) = (x as f32, y as f32);
+                    (terrain_toolbar::hit(W, H, x, y) == Some(Some(terrain_toolbar::TOOL_GRAZER)))
+                        .then_some((x, y))
+                })
+            ).expect("grazer touch target");
+            assert_eq!(dm_world_tap(view, W, H, button.0, button.1), 2);
+            let tile = (80..900).step_by(12).find_map(|y|
+                (40..540).step_by(12).find_map(|x| {
+                    let xy = (x as f32, y as f32);
+                    (dm_world_tap(view, W, H, xy.0, xy.1) == 3).then_some(xy)
+                })
+            ).expect("visible passable spawn");
+            assert_eq!(dm_world_tap(view, W, H, tile.0, tile.1), -2);
+            let mut quads = vec![0.0; 1024 * 16];
+            let mut flags = vec![0; 1024];
+            let used = dm_world_toolbar(view, W, H, quads.as_mut_ptr(), flags.as_mut_ptr(), 1024);
+            assert!(used > 1);
+            assert_eq!(flags[..used as usize].iter().filter(|&&f| f == crate::fauna_quad::FAUNA_QUAD_FLAG).count(), 1);
+            assert_eq!(dm_world_snapshot(view, snapshot.as_mut_ptr(), snapshot.len() as i32), len);
+            assert_eq!(&snapshot[..len as usize], before.as_slice());
             dm_world_destroy(view);
         }
     }

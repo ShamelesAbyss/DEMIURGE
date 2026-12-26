@@ -11,6 +11,7 @@ use demiurge_core::{
     biome_field::Biome,
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
+    wildlife_grid::{AnimalId, SpawnError, Species},
     surface_dynamics::Weather,
     surface_region::{SurfaceInput, SurfaceRegion},
 };
@@ -152,7 +153,7 @@ impl WorldView {
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if tool > 4 || self.selected_tool == tool { return false; }
+        if tool >= crate::terrain_toolbar::TOOL_COUNT || self.selected_tool == tool { return false; }
         self.selected_tool = tool;
         true
     }
@@ -172,6 +173,30 @@ impl WorldView {
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
         self.surface_revision = revision;
         Some(())
+    }
+
+    /// A first successful placement anchors an otherwise empty lab without
+    /// advancing time. Existing experiments never move on an outside tap.
+    pub(crate) fn spawn_wildlife(&mut self, x: u16, y: u16, species: Species)
+        -> Result<AnimalId, SpawnError>
+    {
+        if let Some(surface) = &self.surface {
+            return self.wildlife.as_mut().ok_or(SpawnError::OutOfBounds)?
+                .spawn(surface, species, x, y);
+        }
+        let revision = self.surface_revision.checked_add(1).ok_or(SpawnError::IdExhausted)?;
+        let region = SurfaceRegion::new(&self.terrain_state, x, y).ok_or(SpawnError::OutOfBounds)?;
+        // Reject a non-habitable tap before allocating the actor/forage grid.
+        if !region.tile(x,y).is_some_and(|c| c.water <= 4 && c.lava == 0 && !c.burning) {
+            return Err(SpawnError::Impassable);
+        }
+        let mut wildlife = crate::region_wildlife::RegionWildlife::empty(self.terrain_state.seed(), &region)
+            .ok_or(SpawnError::OutOfBounds)?;
+        let id = wildlife.spawn(&region, species, x, y)?;
+        self.wildlife = Some(wildlife);
+        self.surface = Some(region);
+        self.surface_revision = revision;
+        Ok(id)
     }
 
     /// Some(false) means the active physical tile received no additional mass.
@@ -275,6 +300,33 @@ mod tests {
         assert!(after.data_revision > before);
         assert_eq!(after.terrain_ids[30 * 64 + 30], climate_view::atlas_id(Biome::Lava));
         assert_eq!(world.snapshot_edits(), saved);
+    }
+
+    #[test]
+    fn intentional_spawn_anchors_only_on_success_and_does_not_advance_or_save() {
+        let mut world = WorldView::default();
+        let (x,y) = (256,256);
+        world.terrain_state.paint([(x,y)], Biome::DeepOcean).unwrap();
+        let saved = world.snapshot_edits();
+        assert_eq!(world.spawn_wildlife(x,y,Species::Grazer),Err(SpawnError::Impassable));
+        assert_eq!(world.spawn_wildlife(WORLD_SIDE,y,Species::Predator),Err(SpawnError::OutOfBounds));
+        assert!(world.region_origin().is_none());
+        assert_eq!(world.snapshot_edits(),saved);
+        world.terrain_state.paint([(x,y),(x+1,y),(x+2,y)], Biome::Forest).unwrap();
+        let saved = world.snapshot_edits();
+        assert_eq!(world.spawn_wildlife(x,y,Species::Grazer),Ok(AnimalId(1)));
+        assert_eq!(world.region_origin(),Some((x,y)));
+        assert_eq!(world.spawn_wildlife(x,y,Species::Predator),Err(SpawnError::Occupied));
+        assert_eq!(world.spawn_wildlife(x-1,y,Species::Predator),Err(SpawnError::OutOfBounds));
+        assert_eq!(world.inject_surface(x+2,y,SurfaceInput::Water),Some(true));
+        assert_eq!(world.spawn_wildlife(x+2,y,Species::Predator),Err(SpawnError::Impassable));
+        assert_eq!(world.spawn_wildlife(x+1,y,Species::Predator),Ok(AnimalId(2)));
+        assert_eq!(world.surface.as_ref().unwrap().tick_count(),0);
+        assert_eq!(world.snapshot_edits(),saved);
+        let mut quads = [[0.;16];3];
+        let mut flags = [0;3];
+        assert_eq!(world.emit_wildlife(800, 600, &mut quads, &mut flags),2);
+        assert_ne!(quads[0][4..8],quads[1][4..8]);
     }
 
     #[test]

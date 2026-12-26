@@ -3,6 +3,7 @@
 
 pub mod biome_field;
 pub mod brush_mask;
+pub mod sim_clock;
 pub mod terrain_edits;
 pub mod surface_dynamics;
 pub mod surface_region;

@@ -20,7 +20,7 @@ import android.widget.Toast;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler.";
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
 
@@ -37,7 +37,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native boolean draw(long host);
     private static native void pan(long host, float dx, float dy);
     private static native void zoom(long host, float factor, float anchorX, float anchorY);
-    // 0 ignored, 1 terrain edited, 2 toolbar action selected; not render evidence.
+    // 1 saved terrain edit, 2 tool selection, 3 temporary change; not render evidence.
     private static native int tapWorld(long host, float physicalX, float physicalY);
     private static native byte[] snapshotEdits(long host);
     private static native boolean restoreEdits(long host, byte[] payload);
@@ -166,6 +166,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         if (result == -1) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "Tap inside the amber experiment boundary to advance it.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == -2) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "Can't place wildlife here. Choose open, safe ground in the lab.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
