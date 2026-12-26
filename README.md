@@ -25,6 +25,10 @@ The Android host now queues [a full lab checkpoint](docs/M4_LAB_CHECKPOINTS.md):
 terrain, fluids, and wildlife. A loaded lab starts paused, and old terrain-only
 saves still load. Cold-reopen of a lab is not yet device-verified.
 
+## Follow development
+
+[Development builds and exact source commits](CHANGELOG.md) · [Commit history](../../commits/main) · [Pull requests](../../pulls) · [Releases](../../releases)
+
 ## Verify Rust
 
 With the pinned tested Rust 1.100.1:
