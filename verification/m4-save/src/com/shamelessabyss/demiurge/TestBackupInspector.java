@@ -77,6 +77,26 @@ final class TestBackupInspector {
         } finally {
             Files.delete(file);
         }
+        byte[] liveBytes = payload(32);
+        byte[] copyBytes = liveBytes.clone();
+        copyBytes[8] = 1;
+        WorldBackupInspector.Inspection live = WorldBackupInspector.checkPayload(liveBytes,
+                bytes -> "Seed: 42\nLab tick: 18\nCamp: 5 people");
+        WorldBackupInspector.Inspection copy = WorldBackupInspector.checkPayload(copyBytes,
+                bytes -> "Seed: 42\nLab tick: 7\nCamp: absent");
+        WorldBackupInspector.ReplacementPreview preview = WorldBackupInspector.compareNamedCopy("Wetlands", live, copy);
+        require(preview.canReplace);
+        require(preview.message.contains("CURRENT WORLD · AT PREVIEW\nSeed: 42\nLab tick: 18"));
+        require(preview.message.contains("NAMED COPY · Wetlands\nSeed: 42\nLab tick: 7"));
+        require(preview.message.contains("Previous world") && preview.message.contains("paused"));
+        require(liveBytes[8] == 0 && copyBytes[8] == 1);
+        require(!WorldBackupInspector.compareNamedCopy("Wetlands", live,
+                new WorldBackupInspector.Inspection("Renamed summary", liveBytes.clone())).canReplace);
+        require(WorldBackupInspector.compareNamedCopy("Wetlands", live,
+                new WorldBackupInspector.Inspection(live.summary, copyBytes)).canReplace);
+        require(!WorldBackupInspector.compareNamedCopy("Wetlands", null, copy).canReplace);
+        require(!WorldBackupInspector.compareNamedCopy("Wetlands", live,
+                new WorldBackupInspector.Inspection(WorldBackupInspector.INVALID, null)).canReplace);
         System.out.println("Bounded read-only backup inspection Java tests passed.");
     }
 }

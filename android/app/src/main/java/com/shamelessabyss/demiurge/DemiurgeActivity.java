@@ -800,13 +800,29 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         if (!restoreAvailable() || inspection.checkedPayload == null) return;
         final long confirmedSession = saveSession;
         final long confirmedHost = host;
+        final String message;
+        if (copyLabel != null) {
+            // Preview a fresh bounded snapshot; never call the save worker or stage a restore here.
+            byte[] liveBytes = isolated ? IsolatedNative.worldSnapshot(confirmedHost) : snapshotEdits(confirmedHost);
+            WorldBackupInspector.Inspection live = WorldBackupInspector.checkPayload(liveBytes,
+                    new WorldBackupInspector.Describe() {
+                        @Override public String describe(byte[] payload) { return inspectBackup(payload); }
+                    });
+            WorldBackupInspector.ReplacementPreview comparison =
+                    WorldBackupInspector.compareNamedCopy(copyLabel, live, inspection);
+            if (!comparison.canReplace) {
+                showCatalogNotice(comparison.message);
+                return;
+            }
+            message = comparison.message;
+        } else {
+            message = "The game will keep and verify a recovery copy of your current world first. "
+                    + "The world shown below will then replace your active world and open paused.\n\n"
+                    + inspection.summary;
+        }
         AlertDialog confirmation = new AlertDialog.Builder(this)
                 .setTitle("Replace your current world?")
-                .setMessage("The game will keep and verify a recovery copy of your current world first. "
-                        + (copyLabel == null ? "The world shown below" : "The named copy “" + copyLabel + "”")
-                        + " will then replace your active world and open paused."
-                        + (copyLabel == null ? "" : " The named copy will remain unchanged.")
-                        + "\n\n" + inspection.summary)
+                .setMessage(message)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton("Replace world", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface clicked, int which) {
