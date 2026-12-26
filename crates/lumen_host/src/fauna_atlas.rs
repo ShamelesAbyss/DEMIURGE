@@ -10,6 +10,7 @@ const COLS: usize = 16;
 
 pub const FAUNA_ATLAS_FIRST_ID: i16 = 48;
 pub const FAUNA_ATLAS_LAST_ID: i16 = 57;
+pub const WILDLIFE_FOCUS_ATLAS_ID: i16 = 90;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaunaSprite {
@@ -190,7 +191,40 @@ fn prowler(phase: usize) -> Sprite {
     s
 }
 
-/// Write only slots 48–57, each with a 2 px nearest-edge gutter.
+fn wildlife_focus() -> Sprite {
+    let mut sprite = [[[0;4];SIZE];SIZE];
+    // A slim warm ground ring with a dark keyline. Transparent middle keeps
+    // paws, vegetation, and the selected silhouette readable beneath it.
+    for (y,row) in sprite.iter_mut().enumerate() {
+        for (x,px) in row.iter_mut().enumerate() {
+            let dx = 2*x as i32 - 23;
+            let dy = 2*y as i32 - 23;
+            let oval = dx*dx*9 + dy*dy*16;
+            *px = match oval {
+                2790..=3220 => ink(89,54,33),
+                3221..=3920 if y < 12 => ink(238,189,92),
+                3221..=3920 => ink(252,217,133),
+                3921..=4420 => ink(80,51,34),
+                _ => [0;4],
+            };
+        }
+    }
+    sprite
+}
+
+fn write_sprite(rgba: &mut [u8], id: usize, sprite: Sprite) {
+    let (ox, oy) = (id % COLS * STRIDE, id / COLS * STRIDE);
+    for ay in 0..STRIDE {
+        let y = ay.saturating_sub(2).min(SIZE - 1);
+        for ax in 0..STRIDE {
+            let x = ax.saturating_sub(2).min(SIZE - 1);
+            let offset = ((oy + ay) * WIDTH + ox + ax) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&sprite[y][x]);
+        }
+    }
+}
+
+/// Write only slots 48–57 and 90, each with a 2 px nearest-edge gutter.
 /// Returns false with no writes unless the packed RGBA buffer has the exact size.
 pub fn compose_fauna_atlas(rgba: &mut [u8]) -> bool {
     if rgba.len() != WIDTH * HEIGHT * 4 {
@@ -204,17 +238,10 @@ pub fn compose_fauna_atlas(rgba: &mut [u8]) -> bool {
                 FaunaSprite::Grazer => grazer(frame),
                 FaunaSprite::Prowler => prowler(frame),
             };
-            let (ox, oy) = (id % COLS * STRIDE, id / COLS * STRIDE);
-            for ay in 0..STRIDE {
-                let y = ay.saturating_sub(2).min(SIZE - 1);
-                for ax in 0..STRIDE {
-                    let x = ax.saturating_sub(2).min(SIZE - 1);
-                    let offset = ((oy + ay) * WIDTH + ox + ax) * 4;
-                    rgba[offset..offset + 4].copy_from_slice(&sprite[y][x]);
-                }
-            }
+            write_sprite(rgba,id,sprite);
         }
     }
+    write_sprite(rgba,WILDLIFE_FOCUS_ATLAS_ID as usize,wildlife_focus());
     true
 }
 
@@ -259,7 +286,7 @@ mod tests {
                 let id = ((ay / STRIDE) * COLS + ax / STRIDE) as i16;
                 let at = (ay * WIDTH + ax) * 4;
                 let p = &bytes[at..at + 4];
-                if (FAUNA_ATLAS_FIRST_ID..=FAUNA_ATLAS_LAST_ID).contains(&id) {
+                if (FAUNA_ATLAS_FIRST_ID..=FAUNA_ATLAS_LAST_ID).contains(&id) || id==WILDLIFE_FOCUS_ATLAS_ID {
                     assert!(p[3] == 0 || p[3] == 255);
                     if p[3] == 0 {
                         assert_eq!(p, [0; 4]);

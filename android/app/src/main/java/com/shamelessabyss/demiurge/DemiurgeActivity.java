@@ -145,6 +145,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean proofPending;
     private boolean tapSceneReady;
     private boolean blockedTouchStream;
+    private final WorldGestureGate worldGesture = new WorldGestureGate();
     private boolean touchBeganReady;
     private boolean touchPanned;
     private long baselinePresent;
@@ -248,7 +249,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override
                     public boolean onScale(ScaleGestureDetector detector) {
-                        if (preparedRestore != 0 || !drawable() || (isolated && !tapSceneReady)) return false;
+                        if (!worldGesture.acceptsGeometry() || preparedRestore != 0 || !drawable() || (isolated && !tapSceneReady)) return false;
                         float x = detector.getFocusX() * surfaceScaleX();
                         float y = detector.getFocusY() * surfaceScaleY();
                         if (isolated) IsolatedNative.worldZoom(host, detector.getScaleFactor(), x, y, width, height);
@@ -270,7 +271,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     public boolean onScroll(MotionEvent start, MotionEvent current,
                                             float distanceX, float distanceY) {
                         touchPanned = true;
-                        if (preparedRestore != 0 || !drawable() || (isolated && !tapSceneReady) || blockedTouchStream || scale.isInProgress()
+                        if (!worldGesture.acceptsGeometry() || preparedRestore != 0 || !drawable() || (isolated && !tapSceneReady) || blockedTouchStream || scale.isInProgress()
                                 || current.getPointerCount() != 1) {
                             return false;
                         }
@@ -284,7 +285,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     @Override
                     public boolean onSingleTapUp(MotionEvent event) {
                         if (preparedRestore != 0 || !drawable() || (proofPending && !simulationDrawPending) || !tapSceneReady || blockedTouchStream
-                                || !touchBeganReady || touchPanned || scale.isInProgress()
+                                || !worldGesture.acceptsGeometry() || !touchBeganReady || touchPanned || scale.isInProgress()
                                 || terrainStore == null || !terrainStore.isCurrent(saveSession)
                                 || event.getActionMasked() != MotionEvent.ACTION_UP
                                 || event.getPointerCount() != 1) {
@@ -366,6 +367,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     stopSimulationPump();
                     blockedTouchStream = false;
                     touchBeganReady = preparedRestore == 0 && drawable() && (!proofPending || simulationDrawPending) && tapSceneReady;
+                    worldGesture.begin(touchBeganReady);
                     touchPanned = false;
                 }
                 if (!blockedTouchStream && (event.getPointerCount() != 1
@@ -381,7 +383,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 scale.onTouchEvent(event);
                 if (!blockedTouchStream) scroll.onTouchEvent(event);
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    worldTouchActive = false;
+                    invalidateWorldGesture();
                     scheduleSimulationPump();
                 }
                 return true;
@@ -861,7 +863,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             return;
         }
         stopSimulationPump();
-        touchBeganReady = false;
+        invalidateWorldGesture();
         if (!terrainStore.replaceConfirmed(saveSession, current, incoming, new TerrainStore.RestoreListener() {
             @Override public void onRestored(long session, TerrainStore.RestoreResult result) {
                 if (host != owner || session != saveSession || preparedRestore == 0) return;
@@ -1077,6 +1079,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         // On the pinned renderer, native unpause regenerates the swapchain even when
         // Android kept its existing surface. Just stop posting frames while inactive.
         if (isolated) {
+            if (!foreground()) invalidateWorldGesture();
             isolatedScene.activityState(foreground(), resumed);
             return;
         }
@@ -1194,6 +1197,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        if (w != width || h != height) {
+            // The current detector stream was measured against the old buffer.
+            // A new present can unlock the next contact, never this one.
+            invalidateWorldGesture();
+            tapSceneReady = false;
+        }
         width = w;
         height = h;
         traceSurface("surface changed");
@@ -1308,9 +1317,15 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         simulationPosted = simulationHandler.postDelayed(simulationPump, SIMULATION_POLL_MS);
     }
 
+    private void invalidateWorldGesture() {
+        worldGesture.invalidate();
+        worldTouchActive = false;
+        touchBeganReady = false;
+    }
+
     private void cancelFrames() {
         stopSimulationPump();
-        worldTouchActive = false;
+        invalidateWorldGesture();
         simulationDirty = false;
         simulationDrawPending = false;
         if (posted) choreographer.removeFrameCallback(frameCallback);

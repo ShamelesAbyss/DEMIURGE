@@ -201,7 +201,19 @@ impl WorldView {
         &self, width: i32, height: i32, quads: &mut [[f32;16]], flags: &mut [i32],
     ) -> usize {
         match (&self.wildlife, self.viewport(width, height)) {
-            (Some(wildlife), Some(viewport)) => wildlife.emit(&viewport, width, height, quads, flags),
+            (Some(wildlife), Some(viewport)) => {
+                let n = wildlife.emit(&viewport,width,height,quads,flags);
+                if n < quads.len().min(flags.len())
+                    && let Some(animal) = self.wildlife_inspection.and_then(|id| wildlife.current_by_id(id))
+                    && let Some(q) = crate::fauna_quad::projected_focus(&viewport,width,height,animal.x,animal.y)
+                {
+                    quads[n] = q;
+                    flags[n] = crate::fauna_quad::FAUNA_QUAD_FLAG;
+                    n + 1
+                } else {
+                    n
+                }
+            }
             _ => 0,
         }
     }
