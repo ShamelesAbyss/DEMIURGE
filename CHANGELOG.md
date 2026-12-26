@@ -6,6 +6,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
 
+**Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.
+
 | Android code | Source checkpoint | What changed | Verification |
 | ---: | --- | --- | --- |
 | 22 | [v0.0.1 · First Life](https://github.com/ShamelesAbyss/DEMIURGE/commit/136ba41f99d16ba7664c9253dd153839cdda248a) | [Signed GitHub release](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1): native Android sandbox on EIDOLITH LEVIATHAN with Surface Lab, wildlife, camps, backup and inspection. | Signed ARM64; Android 15 hosted SwiftShader smoke passed for launch, visible lava edit, Home return, cold reopen, backup/inspection, camp and wet cells. Physical Fold, FPS and isolated wet-glint pixels untested. |

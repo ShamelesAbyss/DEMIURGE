@@ -366,8 +366,11 @@ impl Settlement {
                 report.built_house = true;
             }
             let beds = FOUNDER_POP + self.houses * POP_PER_HOUSE;
+            // Keep three meals in reserve for every resident after the birth.
+            // A shelter alone does not feed the new resident if a route closes.
+            let food_reserve_after_birth = (u16::from(self.population) + 1) * 3;
             if self.tick.is_multiple_of(4) && self.population < beds
-                && ledger.food.stored >= u16::from(self.population) * 3
+                && ledger.food.stored >= food_reserve_after_birth
             {
                 self.population += 1;
                 report.births = 1;
@@ -613,6 +616,58 @@ mod tests {
             // Population is not sustained indefinitely by invisible stock.
             assert_eq!(ca.population(), 0);
         }
+    }
+
+    #[test]
+    fn growth_waits_until_the_post_birth_camp_has_three_meals() {
+        let mut terrain = TerrainEdits::new(1);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
+        terrain.paint([(X+1,Y)], Biome::Forest).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain, X, Y).unwrap();
+        let mut camp = Settlement::found(&lab, X, Y).unwrap();
+        let mut fourth = SettlementTick::default();
+        for _ in 0..4 {
+            lab.step(Weather::default()).unwrap();
+            fourth = camp.step(&lab).unwrap();
+        }
+        assert_eq!(camp.houses(), 1);
+        assert_eq!(camp.ledger().wood.used, WOOD_PER_HOUSE);
+        assert_eq!(camp.ledger().food.initial, 14);
+        assert_eq!(camp.ledger().food.remaining, 0);
+        assert_eq!(camp.ledger().food.stored, 6);
+        assert_eq!(fourth.births, 0, "six meals do not cover three residents");
+        assert_eq!(camp.population(), 2);
+
+        let bytes = camp.checkpoint_bytes();
+        let mut copy_lab = SurfaceRegion::from_checkpoint(1, &lab.checkpoint()).unwrap();
+        let mut copy = Settlement::from_checkpoint_bytes(&copy_lab, &bytes).unwrap();
+        assert_eq!(copy.checkpoint_bytes(), bytes);
+        for tick in 5..=7 {
+            // Actual region weather floods the anchor and stops field work.
+            let storm = Weather { rain_per_tile: 40, evaporation_per_tile: 0 };
+            copy_lab.step(storm).unwrap();
+            lab.step(storm).unwrap();
+            let report = camp.step(&lab).unwrap();
+            assert_eq!(copy.step(&copy_lab).unwrap(), report);
+            assert!(!report.site_safe);
+            assert_eq!(report.gathered_food + report.gathered_wood, 0);
+            assert_eq!(report.fed, 2);
+            assert_eq!(report.deaths, 0);
+            let ledger = camp.ledger();
+            assert_eq!(ledger.food.stored, 6 - 2 * (tick - 4));
+            assert!(ledger.food.balanced() && ledger.wood.balanced());
+            assert_eq!(copy.checkpoint_bytes(), camp.checkpoint_bytes());
+        }
+
+        // With enough actual forage, a different seeded camp still grows.
+        let mut fertile = painted(1, (X,Y), Biome::Forest);
+        let mut growing = Settlement::found(&fertile, X, Y).unwrap();
+        for _ in 0..4 {
+            fertile.step(Weather::default()).unwrap();
+            growing.step(&fertile).unwrap();
+        }
+        assert_eq!(growing.population(), 3);
+        assert!(growing.ledger().food.stored >= 9);
     }
 
     #[test]
