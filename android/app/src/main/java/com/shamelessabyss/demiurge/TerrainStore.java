@@ -269,6 +269,22 @@ final class TerrainStore {
         }, callback);
     }
 
+    boolean describeNamedWorld(long session, int id, WorldCatalog.Validate validate,
+                               WorldBackupInspector.Describe describe,
+                               CatalogListener<String> callback) {
+        if (validate == null || describe == null) return false;
+        return catalogJob(session, new CatalogJob<String>() {
+            @Override public WorldCatalog.Result<String> run() {
+                WorldCatalog.Result<WorldCatalog.Snapshot> saved = catalog.read(id, validate);
+                if (saved.status != WorldCatalog.Status.OK) return new WorldCatalog.Result<>(saved.status, null);
+                WorldBackupInspector.Inspection inspection = WorldBackupInspector.checkPayload(saved.value.bytes, describe);
+                return inspection.checkedPayload == null
+                        ? new WorldCatalog.Result<String>(WorldCatalog.Status.INVALID_WORLD, null)
+                        : new WorldCatalog.Result<>(WorldCatalog.Status.OK, inspection.summary);
+            }
+        }, callback);
+    }
+
     private <T> boolean catalogJob(long session, CatalogJob<T> job, CatalogListener<T> callback) {
         if (!isCurrent(session) || callback == null || catalogJobs >= MAX_CATALOG_JOBS) return false;
         catalogJobs++;

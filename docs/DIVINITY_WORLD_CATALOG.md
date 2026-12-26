@@ -5,10 +5,10 @@ copies of validated worlds. It does **not** add a world picker, change the
 active world, write the existing Primary or Previous World files, or change
 DME1/DME2/DME3 and the confirmed restore flow.
 
-The future UI can capture bytes from the active Rust host and call
-`TerrainStore.appendNamedWorld`, then list metadata or read back bytes by
-stable ID through `listNamedWorlds` and `readNamedWorld`. All three require a
-validator callback (the future app must supply the strict native decoder).
+The Android UI captures bytes from the active Rust host and calls
+`TerrainStore.appendNamedWorld`, then lists metadata or requests a detached
+native summary by stable ID through `listNamedWorlds` and `describeNamedWorld`.
+All three use the strict native decoder.
 The four-job queue uses the existing serial disk worker; stale Activity
 callbacks are ignored. Appending is blocked while a confirmed restore is
 in progress. Returning named bytes never applies them to a live world.
@@ -29,6 +29,18 @@ in progress. Returning named bytes never applies them to a live world.
   readback. Uncertain write state blocks further catalog writes in that
   process, without disabling or changing the active world's existing save.
 - The storage tests use JVM AtomicFile doubles, explicit corruption cases
-  and a validator stand-in. Android filesystem/crash behavior, actual native
-  validation through a picker, and switching between worlds still require
-  integration and native device qualification.
+  and a validator stand-in. Android filesystem/crash behavior and dialog usability still require
+  device qualification. Switching between worlds is intentionally out of scope.
+
+## Android: World copies
+
+The existing file-control row shows **World copies** alongside **Inspect backup** when that row fits.
+Open it to list up to eight copies. **Save a copy…** opens a name prompt; only
+**Save copy** captures the current world, once. Select a saved label to view its native
+format, seed, dimensions and lab/camp information. This view cannot activate a copy,
+replace a world, or write the normal save or recovery slot.
+
+Validation and inspection use the same detached native DME decoder as **Inspect backup**,
+on the bounded serial storage worker. Canceling read dialogs or leaving the Activity
+dismisses the result; hiding an explicitly queued save does not undo it. The existing
+Android document picker, export, autosave and confirmed restore flows are unchanged.
