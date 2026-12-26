@@ -510,6 +510,21 @@ impl WorldView {
                     }
                 }
             }
+            // Read the same post-Lab material when a shore neighbour is just
+            // outside the viewport; pan/zoom boundaries must not change style.
+            let terrain_state = &self.terrain_state;
+            let surface = self.surface.as_ref();
+            crate::shoreline_atlas::decorate(terrain_state.seed(),key.x,key.y,key.cols,key.rows,
+                &mut self.terrain[..count], |x,y| {
+                    if let Some(region)=surface {
+                        if let (Some(base),Some(now))=(region.baseline_tile(x,y),region.tile(x,y)) {
+                            if let Some(id)=crate::surface_overlay::visible_tile(base,now) {
+                                return Some(id);
+                            }
+                        }
+                    }
+                    terrain_state.biome_at(x,y).map(climate_view::atlas_id)
+                });
             crate::terrain_atlas::apply_forest_display_variants(
                 self.terrain_state.seed(), key.x, key.y, key.cols, &mut self.terrain[..count],
             );
@@ -661,6 +676,31 @@ mod tests {
     }
 
     #[test]
+    fn shore_style_uses_authority_at_viewport_edge_and_preserves_water_and_saves() {
+        let mut world=WorldView::new(4507);
+        // Build a known shallow edge with a dry inland control and deep water
+        // along a different edge. Only dry sand receives a display alias.
+        let (x,y)=(246,248);
+        world.terrain_state.paint([(x,y),(x+1,y),(x,y+1),(x+1,y+1)],Biome::Sand).unwrap();
+        world.terrain_state.paint([(x,y-1)],Biome::Shallows).unwrap();
+        world.terrain_state.paint([(x-1,y)],Biome::DeepOcean).unwrap();
+        let saved=world.snapshot_edits().unwrap();
+        let p1=viewport(x,y,1,1,0.,0.);
+        let p2=viewport(x-1,y-1,3,3,-5.,-2.);
+        let edge=world.frame_for_viewport(p1).unwrap().terrain_ids[0];
+        assert!(crate::shoreline_atlas::is_shore(edge));
+        let big=world.frame_for_viewport(p2).unwrap().terrain_ids;
+        assert_eq!(edge,big[4]);
+        assert_eq!(big[1],crate::shoreline_atlas::SHALLOW_ID);
+        assert_eq!(big[3],climate_view::atlas_id(Biome::DeepOcean));
+        assert_eq!(world.snapshot_edits().unwrap(),saved);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Sand));
+        let mut reopened=WorldView::new(9);
+        assert!(reopened.restore_edits(&saved));
+        assert_eq!(reopened.frame_for_viewport(p1).unwrap().terrain_ids,[edge]);
+    }
+
+    #[test]
     fn forest_display_choice_survives_camera_overlap_and_semantic_save() {
         use crate::terrain_atlas::FOREST_DISPLAY_IDS;
         use std::collections::BTreeSet;
@@ -736,6 +776,8 @@ mod tests {
         for (&actual, semantic) in b.terrain_ids.iter().zip(expected) {
             if semantic == crate::terrain_atlas::FOREST_BASE_ID {
                 assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&actual));
+            } else if semantic == crate::shoreline_atlas::SAND_ID {
+                assert!(actual==semantic || crate::shoreline_atlas::is_shore(actual));
             } else {
                 assert_eq!(actual,semantic);
             }

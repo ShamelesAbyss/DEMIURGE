@@ -8,6 +8,7 @@ pub mod fauna_atlas;
 pub mod fauna_quad;
 pub mod region_wildlife;
 pub mod settlement_atlas;
+pub mod shoreline_atlas;
 pub mod terrain_atlas;
 pub mod terrain_toolbar;
 pub mod surface_overlay;

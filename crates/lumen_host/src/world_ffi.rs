@@ -81,7 +81,7 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
     let bytes = unsafe { core::slice::from_raw_parts_mut(out, ATLAS_BYTES) };
     bytes.fill(0);
     i32::from(compose_terrain_atlas(bytes) && crate::surface_overlay::compose(bytes) && crate::fauna_atlas::compose_fauna_atlas(bytes)
-        && crate::settlement_atlas::compose_settlement_atlas(bytes))
+        && crate::settlement_atlas::compose_settlement_atlas(bytes) && crate::shoreline_atlas::compose(bytes))
 }
 
 /// Returns 1 for a biome edit, 2 for a tool or inspector change, 3 for an
@@ -669,7 +669,11 @@ mod tests {
             assert_eq!(wet_supply.food,CampSupply::SiteUnsafe);
             assert_eq!(wet_supply.wood,CampSupply::SiteUnsafe);
             let (wet_revision,wet_ids) = packet(world);
-            assert_eq!(wet_ids.iter().zip(&dry_ids).filter(|(a,b)| *a!=*b).count(),3);
+            let material = |id| if crate::shoreline_atlas::is_shore(id) { crate::shoreline_atlas::SAND_ID } else { id };
+            // Rain still changes exactly three underlying material IDs. The
+            // adjacent sand may now acquire a wet presentation alias too.
+            assert_eq!(wet_ids.iter().zip(&dry_ids).filter(|(a,b)| material(**a)!=material(**b)).count(),3);
+            assert!(wet_ids.iter().zip(&dry_ids).any(|(&a,&b)| a!=b && material(a)==material(b)));
 
             choose(world,terrain_toolbar::TOOL_DRAIN);
             let vp = (&*world).viewport(W,H).unwrap();
@@ -947,7 +951,7 @@ mod tests {
             assert!((1..=16384).contains(&n));
             let ids = core::slice::from_raw_parts(first.terrain, n);
             assert!(ids.iter().all(|id| (32..=40).contains(id)
-                || crate::terrain_atlas::FOREST_VARIANT_IDS.contains(id)));
+                || crate::terrain_atlas::FOREST_VARIANT_IDS.contains(id) || crate::shoreline_atlas::is_shore(*id)));
             assert!(ids.iter().any(|id| *id != ids[0]), "initial camera must show distinct biomes");
             assert!(core::slice::from_raw_parts(first.lights, n).iter().all(|x| *x == 15));
             let mut out = MaybeUninit::<DmWorldPacket>::uninit();
