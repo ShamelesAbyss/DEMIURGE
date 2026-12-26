@@ -6,6 +6,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 | Android code | Source checkpoint | What changed | Verification |
 | ---: | --- | --- | --- |
+| 14 | [0.1.13 · First Camp](https://github.com/ShamelesAbyss/DEMIURGE/commit/14707f45865718e61f9c1b054e1cd06a82be0875) | [PR #2](https://github.com/ShamelesAbyss/DEMIURGE/pull/2): CAMP, shelter construction, flood effects, durable camp save | 120 Rust tests, JVM storage testing, unsigned ARM64 static pass; no device test |
+| 13 | [0.1.12 · Isolated trial](https://github.com/ShamelesAbyss/DEMIURGE/commit/7b8804acf6199691d8a8778b6f884cb66f402dfd) | [PR #1](https://github.com/ShamelesAbyss/DEMIURGE/pull/1): trial renderer process and foreground recovery | [Hosted checks passed](https://github.com/ShamelesAbyss/DEMIURGE/actions/runs/51900942481); device test pending |
 | 12 | [0.1.11 · Lumen service](https://github.com/ShamelesAbyss/DEMIURGE/commit/b26f6ef7eb7d7f90977ded1f428d736c95e2b601) | Separate renderer service and native world/renderer interfaces | ARM64 package and local tests; service not yet connected to game screen |
 | 11 | [0.1.10 · Renderer boundary](https://github.com/ShamelesAbyss/DEMIURGE/commit/7490c223183568432c772c13991ae5a4159a9b6c) | Separate native owners, frame protocol, and mailbox | ARM64 package and local transport tests |
 | 10 | [0.1.9 · Lab weather](https://github.com/ShamelesAbyss/DEMIURGE/commit/238fa66e8235359145e184e3ec12b01f7066d572) | Rain and Ignite in Surface Lab | 107 Rust tests and ARM64 package |
