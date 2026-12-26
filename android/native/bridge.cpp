@@ -33,6 +33,7 @@ std::int32_t dm_world_clock_rate(const DmWorld*);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
 std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
 std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
+std::int32_t dm_seed_world_checkpoint(std::uint64_t, std::uint8_t*, std::int32_t);
 DmPreparedRestore* dm_prepare_world_restore(const std::uint8_t*, std::int32_t);
 std::int32_t dm_finish_world_restore(DmWorld*, DmPreparedRestore**);
 std::int32_t dm_inspect_backup(const std::uint8_t*, std::int32_t, std::uint8_t*, std::int32_t);
@@ -391,6 +392,19 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_inspectBackup(JNIEnv* env, jcl
     const auto written = dm_inspect_backup(input.get(), len, result.data(),
                                           static_cast<std::int32_t>(result.size()));
     return written > 0 ? env->NewStringUTF(reinterpret_cast<const char*>(result.data())) : nullptr;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_detachedSeedWorld(JNIEnv* env, jclass, jlong seed_bits) {
+    if (env->ExceptionCheck()) return nullptr;
+    std::array<std::uint8_t, 32> snapshot{};
+    const jsize size = static_cast<jsize>(snapshot.size());
+    if (dm_seed_world_checkpoint(static_cast<std::uint64_t>(seed_bits), snapshot.data(), size) != size)
+        return nullptr;
+    auto result = env->NewByteArray(size);
+    if (!result || env->ExceptionCheck()) return nullptr;
+    env->SetByteArrayRegion(result, 0, size, reinterpret_cast<const jbyte*>(snapshot.data()));
+    return env->ExceptionCheck() ? nullptr : result;
 }
 
 extern "C" JNIEXPORT jlong JNICALL

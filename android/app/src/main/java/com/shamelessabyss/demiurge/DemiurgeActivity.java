@@ -81,6 +81,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native byte[] snapshotEdits(long host);
     private static native boolean restoreEdits(long host, byte[] payload);
     private static native String inspectBackup(byte[] payload);
+    private static native byte[] detachedSeedWorld(long seedBits);
     private static native long prepareWorldRestore(byte[] payload);
     // Consumes a prepared native object exactly once; a null host discards it.
     private static native boolean finishWorldRestore(long host, boolean isolated, long prepared);
@@ -350,6 +351,18 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
+                        if (result == -10 || result == -11) {
+                            Toast.makeText(DemiurgeActivity.this, result == -10
+                                    ? "Aim Meteor inside the active Surface Lab."
+                                    : "No new impact: lava is full and no nearby fuel ignited.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == 6) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "Meteor struck. Use Step to advance lava and fire.",
+                                    Toast.LENGTH_SHORT).show();
+                        }
                         if (result == 5) {
                             if (WorldBackupInspector.needsCompactWorldActions(measuredFileRowHeight)) {
                                 openCompactWorldActions();
@@ -366,7 +379,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             }
                             describeRenderer(WORLD_DESCRIPTION);
                         }
-                        if (result == 1 || result == 3) {
+                        if (result == 1 || result == 3 || result == 6) {
                             saveDirty = true;
                             flushWorldSave();
                         }
@@ -568,6 +581,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 catalogDialog = null;
                 if (which == WorldBackupInspector.ACTIVE_WORLD_ROW) {
                     showActiveWorldInfo();
+                } else if (WorldBackupInspector.isSeedWorldRow(which, copies.size())) {
+                    nameSeededWorldCopy();
                 } else {
                     int copy = WorldBackupInspector.namedCopyIndex(which, copies.size());
                     if (copy >= 0) inspectWorldCopy(copies.get(copy));
@@ -594,7 +609,69 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         catalogDialog = new AlertDialog.Builder(this).setTitle("Active world · Info")
                 .setMessage(WorldBackupInspector.activeWorldMessage(info)
                         + "\n\n" + worldEvidence.summary(width, height))
-                .setNegativeButton("Close", null).show();
+                .setNeutralButton("Controls", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || !canShowWorldCatalog()) return;
+                        catalogDialog = new AlertDialog.Builder(DemiurgeActivity.this)
+                                .setTitle("World controls")
+                                .setMessage(WorldBackupInspector.editorControlsGuide())
+                                .setNegativeButton("Close", null).show();
+                    }
+                }).setNegativeButton("Close", null).show();
+    }
+
+    private void nameSeededWorldCopy() {
+        if (!canShowWorldCatalog() || catalogBusy) return;
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(20f * getResources().getDisplayMetrics().density);
+        fields.setPadding(pad, 0, pad, 0);
+        final EditText name = new EditText(this);
+        name.setSingleLine();
+        name.setHint("World copy name");
+        name.setFilters(new android.text.InputFilter[] {
+                new android.text.InputFilter.LengthFilter(WorldCatalog.MAX_LABEL_BYTES)
+        });
+        final EditText seed = new EditText(this);
+        seed.setSingleLine();
+        seed.setHint("World seed (0–18446744073709551615)");
+        seed.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        seed.setFilters(new android.text.InputFilter[] {
+                new android.text.InputFilter.LengthFilter(20)
+        });
+        fields.addView(name);
+        fields.addView(seed);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(fields);
+        final AlertDialog creating = new AlertDialog.Builder(this).setTitle("Create a seeded world copy")
+                .setMessage("Generate a fresh terrain world without changing your active or Previous world. "
+                        + "You can inspect and activate this copy later.")
+                .setView(scroll).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Create copy", null).show();
+        catalogDialog = creating;
+        creating.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View ignored) {
+                if (catalogDialog != creating || !canShowWorldCatalog() || catalogBusy) return;
+                String label = name.getText().toString();
+                if (!WorldCatalog.validLabel(label)) {
+                    name.setError("Use a name of 1–32 basic letters, digits, spaces, periods, hyphens or underscores.");
+                    return;
+                }
+                Long parsed = WorldBackupInspector.parseWorldSeed(seed.getText().toString());
+                if (parsed == null) {
+                    seed.setError("Enter a whole number between 0 and 18446744073709551615.");
+                    return;
+                }
+                byte[] detached = detachedSeedWorld(parsed.longValue());
+                if (!WorldBackup.isSnapshot(detached)) {
+                    seed.setError("The world could not be generated. No copy was saved.");
+                    return;
+                }
+                catalogDialog = null;
+                creating.dismiss();
+                saveNamedSnapshot(label, detached, true);
+            }
+        });
     }
 
     private void nameWorldCopy() {
@@ -618,6 +695,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void saveWorldCopy(String label) {
         if (!canShowWorldCatalog() || catalogBusy) return;
         byte[] snapshot = isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host);
+        saveNamedSnapshot(label, snapshot, false);
+    }
+
+    private void saveNamedSnapshot(String label, byte[] snapshot, final boolean seeded) {
+        if (!canShowWorldCatalog() || catalogBusy) return;
         if (!WorldBackup.isSnapshot(snapshot)) {
             showCatalogNotice("The current world could not be captured. No copy was saved.");
             return;
@@ -633,7 +715,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 catalogBusy = false;
                 if (!consumeCatalogDialog(saving)) return;
                 showCatalogNotice(result.status == WorldCatalog.Status.OK
-                        ? "Saved a copy named " + result.value.label + "." : catalogStatus(result.status));
+                        ? (seeded ? "Created a fresh seeded copy named " : "Saved a copy named ")
+                                + result.value.label + "." : catalogStatus(result.status));
             }
         })) finishRejectedCatalogRequest(saving);
     }

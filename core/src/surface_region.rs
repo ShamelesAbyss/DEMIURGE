@@ -55,6 +55,16 @@ impl RainReceipt {
     }
 }
 
+/// Actual accepted material and ignitions from one bounded meteor strike.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeteorReceipt {
+    pub lava_accepted: u16,
+    pub new_fires: u8,
+}
+impl MeteorReceipt {
+    pub fn changed(self) -> bool { self.lava_accepted != 0 || self.new_fires != 0 }
+}
+
 /// Local water removal accounting. Neither the seeded biome nor time changes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DrainReceipt {
@@ -296,6 +306,25 @@ impl SurfaceRegion {
             receipt.changed_cells += u8::from(removed != 0);
         }
         Some(receipt)
+    }
+
+    /// Impact the selected tile and attempt ignition of its four cardinal
+    /// neighbors. Existing fuel, water and lava-capacity rules still apply.
+    /// This changes no elevation and consumes no simulation tick.
+    pub fn meteor(&mut self, x: u16, y: u16) -> Option<MeteorReceipt> {
+        const LAVA: u16 = 96;
+        let lava_accepted = self.inject(x, y, SurfaceInput::Lava, LAVA)?.accepted;
+        let ring = [
+            x.checked_sub(1).map(|v| (v,y)),
+            x.checked_add(1).map(|v| (v,y)),
+            y.checked_sub(1).map(|v| (x,v)),
+            y.checked_add(1).map(|v| (x,v)),
+        ];
+        let new_fires = ring.into_iter().flatten()
+            .filter_map(|(nx,ny)| self.inject(nx,ny,SurfaceInput::Ignite,1))
+            .map(|r| r.accepted as u8)
+            .sum();
+        Some(MeteorReceipt { lava_accepted, new_fires })
     }
 
     /// Apply a bounded manual input independently of the next tick
@@ -568,4 +597,34 @@ mod tests {
         assert!(!after.burning);
         assert_eq!(after.fuel, saved_fuel);
     }
+
+    #[test]
+    fn meteor_uses_real_capacity_wet_fuel_and_boundary_rules() {
+        let mut terrain = TerrainEdits::new(4507);
+        terrain.paint([(0,0),(1,0),(0,1),(1,1)],Biome::Forest).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain,0,0).unwrap();
+        assert_eq!(lab.inject(1,0,SurfaceInput::Water,32).unwrap().accepted,32);
+        let original = lab.checkpoint();
+        assert_eq!(lab.meteor(32,0),None);
+        assert_eq!(lab.checkpoint(),original);
+        assert_eq!(lab.meteor(0,0),Some(MeteorReceipt {lava_accepted:96,new_fires:1}));
+        assert_eq!(lab.tile(0,0).unwrap().lava,96);
+        assert!(!lab.tile(1,0).unwrap().burning);
+        assert!(lab.tile(0,1).unwrap().burning);
+        assert!(!lab.tile(1,1).unwrap().burning);
+        assert_eq!(lab.tick_count(),0);
+        assert_eq!(lab.inject(0,0,SurfaceInput::Lava,u16::MAX).unwrap().accepted,928);
+        let full = lab.checkpoint();
+        assert_eq!(lab.meteor(0,0),Some(MeteorReceipt::default()));
+        assert_eq!(lab.checkpoint(),full);
+
+        let mut restored = SurfaceRegion::from_checkpoint(4507,&full).unwrap();
+        for branch in [&mut lab,&mut restored] {
+            assert_eq!(branch.inject(0,0,SurfaceInput::Water,48).unwrap().accepted,48);
+            let step = branch.step(Weather::default()).unwrap();
+            assert!(step.stone_generated>=48);
+        }
+        assert_eq!(lab.checkpoint(),restored.checkpoint());
+    }
+
 }

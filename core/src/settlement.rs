@@ -51,7 +51,7 @@ pub enum CampCondition {
 }
 
 /// A diagnostic path to the first supplier selected by the camp's actual
-/// row-major gathering order. Includes camp site and supplier. No unit moves
+/// gathering priority. Includes camp site and supplier. No unit moves
 /// along it, and no claim is made about all suppliers used in a tick.
 pub const MAX_CAMP_ROUTE_CELLS: usize = 1 + (2 * RADIUS * (RADIUS + 1)) as usize;
 
@@ -316,7 +316,7 @@ impl Settlement {
     }
 
     /// Describe paused/live route access without advancing the camp or
-    /// mutating the economy. Uses the same traversal and row-major priority
+    /// mutating the economy. Uses the same traversal and gathering priority
     /// as gathering; endpoint capacities account for fire losses immediately.
     /// FoodFirst assesses present supply, not future weather or a Step outcome.
     pub fn supply_traces(&self, region: &SurfaceRegion) -> CampSupplyTraces {
@@ -342,7 +342,13 @@ impl Settlement {
             let field_food = if sheltered && i == CENTER { 0 } else { cell.food.available_at(food) };
             (field_food, cell.wood.available_at(wood))
         });
+        let pressure = self.fields_in_fire_path(region);
         let trace = |wood: bool| {
+            if !wood {
+                if let Some(i) = (0..CELLS).find(|&i| pressure[i] && routes[i].is_some() && available[i].0 != 0) {
+                    return Open(self.route_points(&routes, i));
+                }
+            }
             let mut has_stock = false;
             let mut water_can_explain_cut = false;
             for (i, &(food, timber)) in available.iter().enumerate() {
@@ -366,6 +372,26 @@ impl Settlement {
             wood
         };
         CampSupplyTraces { food: trace(false), wood }
+    }
+
+    // Order real reachable dry forage ahead of safe stores when a current
+    // dry burning/lava neighbor can spread fire. This is not a forecast of
+    // the next weather edit. Resource loss is still owned by the Surface Lab.
+    fn fields_in_fire_path(&self, region: &SurfaceRegion) -> [bool; CELLS] {
+        self.cells.map(|cell| {
+            let Some(cell) = cell else { return false; };
+            if cell.food.remaining() == 0 { return false; }
+            let Some(tile)=region.tile(cell.x,cell.y) else { return false; };
+            if tile.water != 0 || tile.fuel == 0 || !passable(tile) { return false; }
+            let (x,y)=(cell.x,cell.y);
+            [
+                x.checked_sub(1).map(|x| (x,y)),
+                x.checked_add(1).map(|x| (x,y)),
+                y.checked_sub(1).map(|y| (x,y)),
+                y.checked_add(1).map(|y| (x,y)),
+            ].into_iter().flatten().any(|(x,y)| region.tile(x,y).is_some_and(|source|
+                source.water == 0 && (source.lava != 0 || (source.burning && source.fuel != 0))))
+        })
     }
 
     fn route_points(&self, parents: &[Option<usize>; CELLS], mut index: usize) -> CampRoute {
@@ -411,11 +437,15 @@ impl Settlement {
         if report.site_safe || sheltered {
             let people = u16::from(self.population);
             let food_goal = if sheltered { people.saturating_sub(opening.food.stored) } else { people * 3 };
-            // Row-major order is a tie-break, independent of FPS/threads.
-            for (i, cell) in self.cells.iter_mut().enumerate() {
-                if !reachable[i] || (sheltered && i == CENTER) { continue; }
-                if let Some(cell) = cell {
-                    report.gathered_food += cell.food.take(food_goal - report.gathered_food);
+            let pressure = self.fields_in_fire_path(region);
+            // Save threatened forage first; retain stable row-major ties
+            // within each group. Capacity and gathering quota are unchanged.
+            for urgent in [true,false] {
+                for (i, cell) in self.cells.iter_mut().enumerate() {
+                    if !reachable[i] || pressure[i] != urgent || (sheltered && i == CENTER) { continue; }
+                    if let Some(cell) = cell {
+                        report.gathered_food += cell.food.take(food_goal - report.gathered_food);
+                    }
                 }
             }
             // Confirm everyone can eat before committing work to shelters.
@@ -974,6 +1004,61 @@ mod tests {
         second.step(Weather::default()).unwrap();
         assert_eq!(restored.step(&second).unwrap(),receipt);
         assert_eq!(restored.checkpoint_bytes(),camp.checkpoint_bytes());
+    }
+
+
+    #[test]
+    fn camp_salvages_reachable_food_before_a_real_deferred_fire_spread() {
+        const SEED: u64 = 1;
+        let mut terrain=TerrainEdits::new(SEED);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))),Biome::Sand).unwrap();
+        terrain.paint([(X,Y-1),(X+2,Y)],Biome::Grass).unwrap();
+        terrain.paint([(X+2,Y+1),(X+2,Y+2)],Biome::Forest).unwrap();
+        let mut lab=SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let mut camp=Settlement::found(&lab,X,Y).unwrap();
+        let CampSupply::Open(route)=camp.supply_traces(&lab).food else { panic!("missing dry route"); };
+        assert_eq!(route.points(),&[(X,Y),(X,Y-1)],"without pressure the earlier field wins");
+        let mut quiet_lab=lab.clone();
+        let mut quiet=camp.clone();
+        let (risk_x,risk_y)=(X+2,Y);
+        let north=CENTER-SIDE;
+        let risky=CENTER+2;
+        assert_eq!(lab.inject(X+2,Y+2,SurfaceInput::Ignite,1).unwrap().accepted,1);
+        lab.step(Weather::default()).unwrap();
+        quiet_lab.step(Weather::default()).unwrap();
+        assert!(lab.tile(X+2,Y+1).unwrap().burning);
+        assert!(!lab.tile(risk_x,risk_y).unwrap().burning);
+        assert!(!lab.tile(X,Y-1).unwrap().burning);
+        let wet_snapshot=lab.checkpoint();
+        let first=camp.step(&lab).unwrap();
+        let ordinary=quiet.step(&quiet_lab).unwrap();
+        assert_eq!((first.fed,first.gathered_food),(2,6));
+        assert_eq!((ordinary.fed,ordinary.gathered_food),(2,6));
+        assert_eq!(camp.cells[risky].unwrap().food.gathered,6,"dry reachable threatened crop gets salvaged");
+        assert_eq!(camp.cells[north].unwrap().food.gathered,0);
+        assert_eq!(quiet.cells[risky].unwrap().food.gathered,0);
+        assert_eq!(quiet.cells[north].unwrap().food.gathered,6);
+        let saved=camp.checkpoint_bytes();
+        let CampSupply::Open(risk_route)=camp.supply_traces(&lab).food else { panic!("missing salvage route"); };
+        assert_eq!(risk_route.points(),&[(X,Y),(X+1,Y),(risk_x,risk_y)]);
+        assert_eq!(camp.checkpoint_bytes(),saved);
+        assert_eq!(lab.checkpoint(),wet_snapshot);
+
+        let mut restored_lab=SurfaceRegion::from_checkpoint(SEED,&wet_snapshot).unwrap();
+        let mut restored=Settlement::from_checkpoint_bytes(&restored_lab,&saved).unwrap();
+        let mut damp_lab=lab.clone();
+        assert_eq!(damp_lab.inject(risk_x,risk_y,SurfaceInput::Water,1).unwrap().accepted,1);
+        let CampSupply::Open(damp_route)=camp.supply_traces(&damp_lab).food else { panic!("missing damp control route"); };
+        assert_eq!(damp_route.points(),&[(X,Y),(X,Y-1)]);
+        for i in 0..3 {
+            lab.step(Weather::default()).unwrap();
+            restored_lab.step(Weather::default()).unwrap();
+            if i==0 { assert!(lab.tile(risk_x,risk_y).unwrap().burning); }
+            assert_eq!(camp.step(&lab).unwrap(),restored.step(&restored_lab).unwrap());
+            assert_eq!(camp.checkpoint_bytes(),restored.checkpoint_bytes());
+            let ledger=camp.ledger();
+            assert!(ledger.food.balanced() && ledger.wood.balanced());
+        }
     }
 
     #[test]

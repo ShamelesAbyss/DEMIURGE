@@ -54,8 +54,26 @@ final class TestBackupInspector {
         require("Inspect a backup".contentEquals(WorldBackupInspector.compactWorldActionLabels()[1]));
 
         String[] emptyList = WorldBackupInspector.worldListLabels(new String[0]);
-        require(emptyList.length == 1 && "Active world info".equals(emptyList[0]));
+        require(emptyList.length == 2 && "Active world info".equals(emptyList[0]));
+        require("Create seeded copy…".equals(emptyList[1]));
+        require(WorldBackupInspector.isSeedWorldRow(1, 0));
+        require(WorldBackupInspector.isSeedWorldRow(1, 7));
+        require(!WorldBackupInspector.isSeedWorldRow(1, 8));
         require(WorldBackupInspector.namedCopyIndex(0, 0) == -1);
+        require(WorldBackupInspector.namedCopyIndex(1, 7) == -1);
+        require(WorldBackupInspector.namedCopyIndex(2, 7) == 0);
+        require(WorldBackupInspector.namedCopyIndex(8, 7) == 6);
+        require(WorldBackupInspector.namedCopyIndex(9, 7) == -1);
+        require(WorldBackupInspector.parseWorldSeed("0") == 0L);
+        require(WorldBackupInspector.parseWorldSeed("9223372036854775808") == Long.MIN_VALUE);
+        require(WorldBackupInspector.parseWorldSeed("18446744073709551615") == -1L);
+        require(WorldBackupInspector.parseWorldSeed("18446744073709551616") == null);
+        require(WorldBackupInspector.parseWorldSeed("184467440737095516150") == null);
+        require(WorldBackupInspector.parseWorldSeed("-1") == null);
+        require(WorldBackupInspector.parseWorldSeed("+1") == null);
+        require(WorldBackupInspector.parseWorldSeed(" 1") == null);
+        require(WorldBackupInspector.parseWorldSeed("１") == null);
+        require(WorldBackupInspector.parseWorldSeed("") == null);
         String[] names = { "Active world info", "Previous world", "A", "B", "C", "D", "E", "F" };
         String[] full = WorldBackupInspector.worldListLabels(names);
         require(full.length == 9 && "Copy: Active world info".equals(full[1]));
@@ -69,7 +87,13 @@ final class TestBackupInspector {
                 "Seed: 18446744073709551615\nWorld: 512 x 512 tiles\nLab: absent\nCamp: absent",
                 new byte[] { 1 }));
         require(activeInfo.contains("18446744073709551615"));
-        require(activeInfo.contains("R0 paints one tile") && activeInfo.contains("R2 paints up to 13 tiles"));
+        require(!activeInfo.contains("PAINT") && !activeInfo.contains("Pinch"));
+        String controls = WorldBackupInspector.editorControlsGuide();
+        require(!controls.contains("Seed:") && !controls.contains("Previous world"));
+        require(controls.contains("R0 paints one tile; R1 paints up to 5; R2 paints up to 13"));
+        require(controls.contains("still affect one tile inside the Lab"));
+        require(controls.contains("one tick") && controls.contains("clock to run or pause time"));
+        require(controls.contains("Pinch to zoom") && controls.contains("amber boundary"));
         require(WorldBackupInspector.activeWorldMessage(null).startsWith("The active world could not be read."));
         byte[] terrain = new byte[32];
         terrain[0] = 'D'; terrain[1] = 'M'; terrain[2] = 'E'; terrain[3] = '1';

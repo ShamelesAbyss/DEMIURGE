@@ -18,6 +18,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Source preview: [Floodwatch](docs/FLOODWATCH.md).** A shelter can keep food reachable through shallow flooding, and a contextual prompt shows new players how to start their first Lab. Active fire reads as staggered flames before the existing ash stage.
 
+**Source preview: [Starfall](docs/STARFALL.md).** Meteor drops real lava and ignites nearby dry fuel, named worlds can be generated from a seed, and camps salvage threatened food before fire spreads.
+
 **Source preview: [Wild Frontiers](docs/WILD_FRONTIERS.md).** Paint radius can be adjusted without moving existing toolbar targets. Joined wet-sand bands follow every real shallow edge, without changing water or terrain rules. No new APK or Android version.
 
 **Internal Android candidate: [0.1.30 · River Signs](docs/RIVER_SIGNS_ANDROID.md), code 32.** Seed-locked hill terraces refine the view without changing biome rules. Rain and Ignite report when an action has no effect. This candidate is unsigned and unreleased.

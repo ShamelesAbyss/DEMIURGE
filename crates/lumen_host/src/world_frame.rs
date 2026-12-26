@@ -16,7 +16,7 @@ use demiurge_core::{
     sim_clock::{SimClock, SimRate},
     wildlife_grid::{AnimalId, SpawnError, Species},
     surface_dynamics::Weather,
-    surface_region::{DrainReceipt, REGION_SIDE, SurfaceInput, SurfaceRegion},
+    surface_region::{DrainReceipt, MeteorReceipt, REGION_SIDE, SurfaceInput, SurfaceRegion},
 };
 
 pub const DEFAULT_WORLD_SEED: u64 = 4507;
@@ -534,6 +534,25 @@ impl WorldView {
         Some(receipt)
     }
 
+    /// Meteor can anchor the first Lab, but never replaces an existing
+    /// experiment. The new Lab starts at tick zero with no spawned wildlife.
+    pub(crate) fn meteor_surface(&mut self, x: u16, y: u16) -> Option<MeteorReceipt> {
+        let revision = self.surface_revision.checked_add(1)?;
+        let receipt = if let Some(region) = &mut self.surface {
+            region.meteor(x,y)?
+        } else {
+            let mut region = SurfaceRegion::new(&self.terrain_state,x,y)?;
+            let wildlife = crate::region_wildlife::RegionWildlife::empty(self.terrain_state.seed(), &region)?;
+            let receipt = region.meteor(x,y)?;
+            if !receipt.changed() { return Some(receipt); }
+            self.surface = Some(region);
+            self.wildlife = Some(wildlife);
+            receipt
+        };
+        if receipt.changed() { self.surface_revision = revision; }
+        Some(receipt)
+    }
+
     pub fn paint(&mut self, tile: Tile, brush: Brush, biome: Biome) -> Result<EditReceipt, EditError> {
         let cells = brush.tiles(tile).map_err(|_| EditError::OutOfBounds)?;
         self.terrain_state.paint(cells.map(|t| (t.x, t.y)), biome)
@@ -690,6 +709,8 @@ mod tests {
                         quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024)
                 } as usize;
                 assert!((1..=1024).contains(&n));
+                assert!(quads[..n].iter().any(|q| q[8..12] == [0.67,0.53,0.31,1.0]),
+                    "{w}x{h}: the camp panel is present alongside buildings and tools");
                 let camp_kind = if world.camp.as_ref().unwrap().ledger().wood.stored > 0 {
                     SettlementSprite::CampWithTimber
                 } else {
