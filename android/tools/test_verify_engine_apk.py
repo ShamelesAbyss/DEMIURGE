@@ -16,12 +16,13 @@ def load_checker():
 
 
 checker = load_checker()
-PIN = "a" * 40
-VERSION = "0.4.0"
-BASE_NOTICE = (
-    f"EIDOLITH LEVIATHAN v{VERSION}\nCommit: {PIN}\n"
-    "Source: https://github.com/ShamelesAbyss/EIDOLITH\n"
-).encode()
+PIN = "8be5e885e94770352b965be508c9e097e6425de0"
+VERSION = "0.5.0"
+ARCHIVE_PIN = "df648a1e032a4903f7773ceb5f142f5d1baca695"
+ARCHIVE_VERSION = "0.4.0"
+SOURCE = "Source: https://github.com/ShamelesAbyss/EIDOLITH\n"
+BASE_NOTICE = (f"EIDOLITH NOOSPHERE v{VERSION}\nCommit: {PIN}\n" + SOURCE).encode()
+ARCHIVE_NOTICE = (f"EIDOLITH LEVIATHAN v{ARCHIVE_VERSION}\nCommit: {ARCHIVE_PIN}\n" + SOURCE).encode()
 
 
 class ShaderGate(unittest.TestCase):
@@ -60,6 +61,27 @@ class ShaderGate(unittest.TestCase):
         self.package(notice=BASE_NOTICE.replace(PIN.encode(), b"b" * 40))
         with self.assertRaisesRegex(ValueError, "notice do not match"):
             checker.verify(self.apk, self.root, VERSION, PIN)
+
+    def test_legacy_notice_requires_explicit_archived_arguments(self):
+        self.package(notice=ARCHIVE_NOTICE)
+        checker.verify(self.apk, self.root, ARCHIVE_VERSION, ARCHIVE_PIN)
+        with self.assertRaisesRegex(ValueError, "notice do not match"):
+            checker.verify(self.apk, self.root, VERSION, PIN)
+
+    def test_wrong_release_family_fails_even_with_correct_version_and_pin(self):
+        self.package(notice=BASE_NOTICE.replace(b"NOOSPHERE", b"LEVIATHAN"))
+        with self.assertRaisesRegex(ValueError, "notice do not match"):
+            checker.verify(self.apk, self.root, VERSION, PIN)
+        self.package(notice=ARCHIVE_NOTICE.replace(b"LEVIATHAN", b"NOOSPHERE"))
+        with self.assertRaisesRegex(ValueError, "notice do not match"):
+            checker.verify(self.apk, self.root, ARCHIVE_VERSION, ARCHIVE_PIN)
+
+    def test_unknown_or_crossed_version_and_pin_pairs_fail(self):
+        self.package()
+        for version, pin in ((VERSION, ARCHIVE_PIN), (ARCHIVE_VERSION, PIN), ("0.9.0", PIN)):
+            with self.subTest(version=version, pin=pin):
+                with self.assertRaisesRegex(ValueError, "unknown engine release version and pin pair"):
+                    checker.verify(self.apk, self.root, version, pin)
 
     def test_wrong_native_architecture_fails(self):
         self.package(machine=b"\x3e\x00")

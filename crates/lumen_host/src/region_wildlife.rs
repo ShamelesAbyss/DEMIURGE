@@ -13,6 +13,7 @@ use demiurge_core::{
 #[derive(Clone, Copy)]
 struct Visual {
     id: AnimalId,
+    energy: u16,
     pose: FaunaPlacement,
 }
 
@@ -42,6 +43,25 @@ impl RegionWildlife {
     }
 
     pub(crate) fn grid(&self) -> &WildlifeGrid { &self.grid }
+
+    /// Select by the actual occupied world tile, not an atlas pixel or a
+    /// potentially stale pose. This is only called when Pan is tapped.
+    pub(crate) fn id_at_tile(&self, world_x: u16, world_y: u16) -> Option<AnimalId> {
+        let x = world_x.checked_sub(self.origin.0)?;
+        let y = world_y.checked_sub(self.origin.1)?;
+        self.grid.animals().iter().find(|a| a.x == x && a.y == y).map(|a| a.id)
+    }
+
+    /// Read the current authoritative animal by stable ID. The returned
+    /// coordinates are world tiles; no rendering pose or last-event guess.
+    pub(crate) fn current_by_id(&self, id: AnimalId) -> Option<demiurge_core::wildlife_grid::Animal> {
+        let records = self.grid.animals();
+        let i = records.binary_search_by_key(&id, |a| a.id).ok()?;
+        let mut animal = records[i];
+        animal.x = self.origin.0.checked_add(animal.x)?;
+        animal.y = self.origin.1.checked_add(animal.y)?;
+        Some(animal)
+    }
 
     pub fn new(seed: u64, region: &SurfaceRegion) -> Option<Self> {
         let mut result = Self::empty(seed, region)?;
@@ -108,7 +128,7 @@ impl RegionWildlife {
             |x, y| passable(origin, region, x, y))?;
         // IDs increase monotonically, preserving binary search and quad ordering.
         // Do not reset other actors' current pose: spawning is not a sim tick.
-        self.display.push(Visual { id, pose: FaunaPlacement {
+        self.display.push(Visual { id, energy, pose: FaunaPlacement {
             x, y, west: false, kind: sprite(species), pose: FaunaPose::Idle,
         }});
         Ok(id)
@@ -130,11 +150,19 @@ impl RegionWildlife {
             let old = self.previous.binary_search_by_key(&a.id, |v| v.id).ok().map(|i| self.previous[i]);
             let moved = old.is_some_and(|v| (v.pose.x, v.pose.y) != (x, y));
             let west = old.is_some_and(|v| if v.pose.x != x { x < v.pose.x } else { v.pose.west });
-            self.display.push(Visual { id: a.id, pose: FaunaPlacement {
-                x, y, west,
-                kind: sprite(a.species),
-                pose: if moved { FaunaPose::Walk(((self.grid.tick_count().wrapping_add(a.id.0)) % 4) as u8) } else { FaunaPose::Idle },
-            }});
+            // A surviving grazer pays one metabolism and only receives
+            // energy by actually eating (at least three per forage). This
+            // is a display cue, never a new simulation or save field.
+            let fed = a.species == Species::Grazer && old.is_some_and(|v| a.energy > v.energy);
+            let pose = if moved {
+                FaunaPose::Walk(((self.grid.tick_count().wrapping_add(a.id.0)) % 4) as u8)
+            } else if fed {
+                FaunaPose::Feeding
+            } else {
+                FaunaPose::Idle
+            };
+            self.display.push(Visual { id: a.id, energy: a.energy,
+                pose: FaunaPlacement { x,y,west,kind:sprite(a.species),pose } });
         }
     }
 
@@ -195,6 +223,35 @@ mod tests {
         assert!(n > 0);
         assert!(flags[..n].iter().all(|flag| *flag == FAUNA_QUAD_FLAG));
         assert!(quads[..n].iter().all(|q| q[4] != q[6]));
+    }
+
+    #[test]
+    fn stationary_grazing_uses_real_food_and_ends_when_depleted() {
+        let (x,y) = (264,264);
+        let mut land = TerrainEdits::new(901);
+        land.paint((y-3..=y+3).flat_map(|yy|(x-3..=x+3).map(move|xx|(xx,yy))),Biome::Grass).unwrap();
+        let mut region = SurfaceRegion::new(&land,x,y).unwrap();
+        let origin=region.origin();
+        let local=(x-origin.0,y-origin.1);
+        let mut food = vec![0;usize::from(REGION_SIDE).pow(2)];
+        food[usize::from(local.1)*usize::from(REGION_SIDE)+usize::from(local.0)] = 4;
+        let mut grid = WildlifeGrid::new(901,REGION_SIDE,REGION_SIDE,food).unwrap();
+        let id=grid.spawn(Species::Grazer,local.0,local.1,32,|_,_|true).unwrap();
+        let mut wildlife=RegionWildlife::restore(grid,&region).unwrap();
+        assert_eq!(wildlife.display[0].pose.pose,FaunaPose::Idle);
+        region.step(Default::default()).unwrap();
+        let report=wildlife.step(&region).unwrap();
+        assert_eq!((report.moved,report.forage_eaten),(0,4));
+        assert_eq!(wildlife.current_by_id(id).unwrap().energy,43);
+        assert_eq!(wildlife.display[0].pose.pose,FaunaPose::Feeding);
+        let reopened=RegionWildlife::restore(wildlife.grid.clone(),&region).unwrap();
+        assert_eq!(reopened.display[0].pose.pose,FaunaPose::Idle);
+        assert_eq!(reopened.grid,wildlife.grid);
+        region.step(Default::default()).unwrap();
+        let report=wildlife.step(&region).unwrap();
+        assert_eq!(report.forage_eaten,0);
+        assert_eq!(wildlife.current_by_id(id).unwrap().energy,42);
+        assert_ne!(wildlife.display[0].pose.pose,FaunaPose::Feeding);
     }
 
     #[test]

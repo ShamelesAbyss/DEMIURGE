@@ -9,5 +9,11 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 mapfile -d '' -t sources < <(find "$here/src" -type f -name '*.java' -print0 | sort -z)
 "$javac" --release 8 -d "$out" "${sources[@]}" \
-    "$root/android/app/src/main/java/com/shamelessabyss/demiurge/WorldSafeArea.java"
+    "$root/android/app/src/main/java/com/shamelessabyss/demiurge/WorldSafeArea.java" \
+    "$root/android/app/src/main/java/com/shamelessabyss/demiurge/WorldGestureGate.java" \
+    "$root/android/app/src/main/java/com/shamelessabyss/demiurge/WorldInteractionEvidence.java"
 "$java" -cp "$out" com.shamelessabyss.demiurge.SafeAreaTest
+
+"$java" -cp "$out" com.shamelessabyss.demiurge.WorldGestureGateTest
+
+"$java" -cp "$out" com.shamelessabyss.demiurge.WorldInteractionEvidenceTest

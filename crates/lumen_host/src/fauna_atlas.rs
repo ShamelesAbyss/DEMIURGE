@@ -10,6 +10,8 @@ const COLS: usize = 16;
 
 pub const FAUNA_ATLAS_FIRST_ID: i16 = 48;
 pub const FAUNA_ATLAS_LAST_ID: i16 = 57;
+pub const GRAZER_FEEDING_ATLAS_ID: i16 = 58;
+pub const WILDLIFE_FOCUS_ATLAS_ID: i16 = 90;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaunaSprite {
@@ -21,17 +23,21 @@ pub enum FaunaSprite {
 pub enum FaunaPose {
     Idle,
     Walk(u8),
+    Feeding,
 }
 
 /// Walk phase wraps at four. The fifth cell of each block is independent idle.
 pub const fn fauna_atlas_id(kind: FaunaSprite, pose: FaunaPose) -> i16 {
+    if matches!(kind, FaunaSprite::Grazer) && matches!(pose, FaunaPose::Feeding) {
+        return GRAZER_FEEDING_ATLAS_ID;
+    }
     FAUNA_ATLAS_FIRST_ID
         + match kind {
             FaunaSprite::Grazer => 0,
             FaunaSprite::Prowler => 5,
         }
         + match pose {
-            FaunaPose::Idle => 4,
+            FaunaPose::Idle | FaunaPose::Feeding => 4,
             FaunaPose::Walk(phase) => (phase % 4) as i16,
         }
 }
@@ -117,6 +123,10 @@ fn toes(phase: usize, rear: i32, front: i32) -> [(i32, i32); 4] {
 }
 
 fn grazer(phase: usize) -> Sprite {
+    grazer_pose(phase,false)
+}
+
+fn grazer_pose(phase: usize, feeding: bool) -> Sprite {
     let mut s = [[[0; 4]; SIZE]; SIZE];
     let dark = ink(60, 32, 40);
     let shade = ink(119, 58, 45);
@@ -132,18 +142,36 @@ fn grazer(phase: usize) -> Sprite {
     mass(&mut s, (10, 13), (7, 4), [dark,shade,hide,sun]);
     limb(&mut s, (7, 14), (7, 17), c, hide, dark);
     limb(&mut s, (14, 14), (14, 17), d, sun, dark);
-    mass(&mut s, (15, 10), (3, 5), [dark,shade,hide,sun]);
-    mass(&mut s, (18, 8), (3, 3), [dark,shade,sun,cream]);
-    stroke(&mut s, (14, 8), (12, 7), hide);
-    stroke(&mut s, (16, 6), (14, 3), antler);
-    stroke(&mut s, (14, 4), (12, 3), antler);
-    stroke(&mut s, (14, 3), (14, 2), cream);
-    stroke(&mut s, (18, 6), (19, 3), antler);
-    stroke(&mut s, (19, 4), (21, 3), antler);
-    stroke(&mut s, (19, 3), (18, 2), cream);
-    stroke(&mut s, (19, 10), (21, 10), cream);
-    mark(&mut s, 21, 9, dark);
-    mark(&mut s, 19, 8, dark);
+    if feeding {
+        // Anchor the existing legs/torso and fold the neck forward.
+        // Antlers rotate with the brow rather than floating above its head.
+        mass(&mut s, (15, 12), (4, 3), [dark,shade,hide,sun]);
+        stroke(&mut s, (14, 11), (19, 15), sun);
+        stroke(&mut s, (15, 13), (20, 17), shade);
+        mass(&mut s, (19, 17), (3, 3), [dark,shade,sun,cream]);
+        stroke(&mut s, (17, 15), (15, 11), antler);
+        stroke(&mut s, (16, 13), (13, 12), antler);
+        mark(&mut s, 15, 10, cream);
+        stroke(&mut s, (20, 15), (22, 13), antler);
+        stroke(&mut s, (21, 14), (22, 11), antler);
+        mark(&mut s, 22, 11, cream);
+        stroke(&mut s, (21, 18), (22, 20), cream);
+        mark(&mut s, 22, 20, dark);
+        mark(&mut s, 20, 16, dark);
+    } else {
+        mass(&mut s, (15, 10), (3, 5), [dark,shade,hide,sun]);
+        mass(&mut s, (18, 8), (3, 3), [dark,shade,sun,cream]);
+        stroke(&mut s, (14, 8), (12, 7), hide);
+        stroke(&mut s, (16, 6), (14, 3), antler);
+        stroke(&mut s, (14, 4), (12, 3), antler);
+        stroke(&mut s, (14, 3), (14, 2), cream);
+        stroke(&mut s, (18, 6), (19, 3), antler);
+        stroke(&mut s, (19, 4), (21, 3), antler);
+        stroke(&mut s, (19, 3), (18, 2), cream);
+        stroke(&mut s, (19, 10), (21, 10), cream);
+        mark(&mut s, 21, 9, dark);
+        mark(&mut s, 19, 8, dark);
+    }
     for (x, y) in [(6,12),(9,11),(11,12),(8,13)] {
         mark(&mut s, x, y, cream);
     }
@@ -164,22 +192,66 @@ fn prowler(phase: usize) -> Sprite {
     stroke(&mut s, (6, 13), (3, 12), dark);
     stroke(&mut s, (3, 12), tail, slate);
     mark(&mut s, tail.0, tail.1, frost);
-    mass(&mut s, (11, 13), (8, 4), [dark,shade,slate,frost]);
-    stroke(&mut s, (10, 11), (13, 10), frost);
-    stroke(&mut s, (13, 10), (16, 12), slate);
+    // A Prowler reaches on opposite extended steps and gathers its weight
+    // on the high-foot step. Animate a separate shoulder/head mass, not the
+    // entire sprite: all four existing foot positions and baseline stay fixed.
+    let reach = match phase { 0 | 2 => 1, 1 => -1, _ => 0 };
+    let crouch = match phase { 0 | 2 => 1, _ => 0 };
+    mass(&mut s, (10, 13), (7, 4), [dark, shade, slate, frost]);
+    mass(&mut s, (14 + reach, 12 + crouch), (4, 4 - crouch), [dark, shade, slate, frost]);
+    stroke(&mut s, (9, 11), (13 + reach, 10 + crouch), frost);
     limb(&mut s, (6, 14), (7, 17), c, slate, dark);
     limb(&mut s, (16, 14), (16, 17), d, slate, dark);
-    mass(&mut s, (18, 11), (4, 3), [dark,shade,slate,frost]);
-    stroke(&mut s, (16, 10), (15, 6), dark);
-    stroke(&mut s, (16, 9), (16, 7), slate);
-    stroke(&mut s, (18, 9), (19, 7), dark);
-    stroke(&mut s, (20, 13), (22, 12), shade);
-    mark(&mut s, 22, 11, dark);
-    mark(&mut s, 19, 10, eye);
+
+    let head = |x, y| (x + reach, y + crouch);
+    mass(&mut s, head(18, 11), (4 - reach.max(0), 3), [dark, shade, slate, frost]);
+    stroke(&mut s, head(16, 10), head(15, 6), dark);
+    stroke(&mut s, head(16, 9), head(16, 7), slate);
+    stroke(&mut s, head(18, 9), head(19, 7), dark);
+    // Quiet warm eye and a flat muzzle distinguish the predator at tile zoom.
+    stroke(&mut s, head(20, 12), head(21, 12), shade);
+    stroke(&mut s, head(20, 13), head(21, 13), dark);
+    let (x, y) = head(21, 11);
+    mark(&mut s, x, y, dark);
+    let (x, y) = head(19, 10);
+    mark(&mut s, x, y, eye);
     s
 }
 
-/// Write only slots 48–57, each with a 2 px nearest-edge gutter.
+fn wildlife_focus() -> Sprite {
+    let mut sprite = [[[0;4];SIZE];SIZE];
+    // A slim warm ground ring with a dark keyline. Transparent middle keeps
+    // paws, vegetation, and the selected silhouette readable beneath it.
+    for (y,row) in sprite.iter_mut().enumerate() {
+        for (x,px) in row.iter_mut().enumerate() {
+            let dx = 2*x as i32 - 23;
+            let dy = 2*y as i32 - 23;
+            let oval = dx*dx*9 + dy*dy*16;
+            *px = match oval {
+                2790..=3220 => ink(89,54,33),
+                3221..=3920 if y < 12 => ink(238,189,92),
+                3221..=3920 => ink(252,217,133),
+                3921..=4420 => ink(80,51,34),
+                _ => [0;4],
+            };
+        }
+    }
+    sprite
+}
+
+fn write_sprite(rgba: &mut [u8], id: usize, sprite: Sprite) {
+    let (ox, oy) = (id % COLS * STRIDE, id / COLS * STRIDE);
+    for ay in 0..STRIDE {
+        let y = ay.saturating_sub(2).min(SIZE - 1);
+        for ax in 0..STRIDE {
+            let x = ax.saturating_sub(2).min(SIZE - 1);
+            let offset = ((oy + ay) * WIDTH + ox + ax) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&sprite[y][x]);
+        }
+    }
+}
+
+/// Write only slots 48–58 and 90, each with a 2 px nearest-edge gutter.
 /// Returns false with no writes unless the packed RGBA buffer has the exact size.
 pub fn compose_fauna_atlas(rgba: &mut [u8]) -> bool {
     if rgba.len() != WIDTH * HEIGHT * 4 {
@@ -193,17 +265,11 @@ pub fn compose_fauna_atlas(rgba: &mut [u8]) -> bool {
                 FaunaSprite::Grazer => grazer(frame),
                 FaunaSprite::Prowler => prowler(frame),
             };
-            let (ox, oy) = (id % COLS * STRIDE, id / COLS * STRIDE);
-            for ay in 0..STRIDE {
-                let y = ay.saturating_sub(2).min(SIZE - 1);
-                for ax in 0..STRIDE {
-                    let x = ax.saturating_sub(2).min(SIZE - 1);
-                    let offset = ((oy + ay) * WIDTH + ox + ax) * 4;
-                    rgba[offset..offset + 4].copy_from_slice(&sprite[y][x]);
-                }
-            }
+            write_sprite(rgba,id,sprite);
         }
     }
+    write_sprite(rgba,GRAZER_FEEDING_ATLAS_ID as usize,grazer_pose(4,true));
+    write_sprite(rgba,WILDLIFE_FOCUS_ATLAS_ID as usize,wildlife_focus());
     true
 }
 
@@ -229,6 +295,29 @@ mod tests {
     }
 
     #[test]
+    fn grazing_uses_a_real_lowered_muzzle_and_unchanged_hooves() {
+        let idle=grazer(4);
+        let feeding=grazer_pose(4,true);
+        assert_eq!(idle[21],feeding[21]);
+        assert_eq!(feeding[20][22],ink(60,32,40));
+        assert_eq!(idle[20][22],[0;4]);
+        assert_eq!(feeding[2..9],[[[0;4];SIZE];7]);
+        assert_eq!(fauna_atlas_id(FaunaSprite::Grazer,FaunaPose::Feeding),58);
+        assert_eq!(fauna_atlas_id(FaunaSprite::Prowler,FaunaPose::Feeding),57);
+    }
+
+    #[test]
+    fn prowler_reaches_and_recovers_without_moving_its_foot_baseline() {
+        let eye = ink(250, 197, 97);
+        for (phase, (x, y)) in [(20, 11), (18, 10), (20, 11), (19, 10), (19, 10)].into_iter().enumerate() {
+            let sprite = prowler(phase);
+            assert_eq!(sprite[y][x], eye, "eye silhouette phase {phase}");
+            assert_eq!(sprite[22..], [[[0; 4]; SIZE]; 2]);
+            assert!(sprite[21].iter().any(|p| p[3] == 255));
+        }
+    }
+
+    #[test]
     fn slot_ownership_transparency_and_edge_extrusion() {
         let mut bytes = vec![0x35; WIDTH * HEIGHT * 4];
         assert!(compose_fauna_atlas(&mut bytes));
@@ -237,7 +326,7 @@ mod tests {
                 let id = ((ay / STRIDE) * COLS + ax / STRIDE) as i16;
                 let at = (ay * WIDTH + ax) * 4;
                 let p = &bytes[at..at + 4];
-                if (FAUNA_ATLAS_FIRST_ID..=FAUNA_ATLAS_LAST_ID).contains(&id) {
+                if (FAUNA_ATLAS_FIRST_ID..=FAUNA_ATLAS_LAST_ID).contains(&id) || matches!(id,WILDLIFE_FOCUS_ATLAS_ID | GRAZER_FEEDING_ATLAS_ID) {
                     assert!(p[3] == 0 || p[3] == 255);
                     if p[3] == 0 {
                         assert_eq!(p, [0; 4]);

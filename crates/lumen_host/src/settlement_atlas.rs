@@ -5,6 +5,9 @@ use crate::{ATLAS_BYTES, ATLAS_HEIGHT, ATLAS_WIDTH, PADDING, STRIDE, TILE};
 
 pub const SETTLEMENT_ATLAS_FIRST_ID: i16 = 60;
 pub const SETTLEMENT_ATLAS_LAST_ID: i16 = 61;
+// Noncontiguous: 62–73 belong to shoreline and forest art.
+pub const RIDGE_COTTAGE_ATLAS_ID: i16 = 74;
+pub const CAMP_TIMBER_ATLAS_ID: i16 = 75;
 const COLS: usize = ATLAS_WIDTH / STRIDE;
 type Rgba = [u8; 4];
 type Sprite = [[Rgba; TILE]; TILE];
@@ -13,13 +16,17 @@ const EMPTY: Rgba = [0; 4];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettlementSprite {
     Camp,
+    CampWithTimber,
     TimberShelter,
+    RidgeCottage,
 }
 
 pub const fn settlement_atlas_id(kind: SettlementSprite) -> i16 {
     match kind {
         SettlementSprite::Camp => SETTLEMENT_ATLAS_FIRST_ID,
+        SettlementSprite::CampWithTimber => CAMP_TIMBER_ATLAS_ID,
         SettlementSprite::TimberShelter => SETTLEMENT_ATLAS_LAST_ID,
+        SettlementSprite::RidgeCottage => RIDGE_COTTAGE_ATLAS_ID,
     }
 }
 
@@ -100,6 +107,29 @@ fn camp() -> Sprite {
     sprite
 }
 
+fn camp_with_timber() -> Sprite {
+    let mut sprite = camp();
+    // Cut pale end grain on a dark bark stack to the left of the tent.
+    // A single stock silhouette indicates presence, never a count of timber.
+    let bark = rgb(91, 62, 44);
+    let rim = rgb(140, 99, 62);
+    let end = rgb(206, 165, 101);
+    let ring = rgb(163, 117, 67);
+    let shadow = rgb(47, 36, 31);
+    for (y, x, colors) in [
+        (16, 2, [rim, bark, bark, bark, bark, shadow, EMPTY]),
+        (17, 1, [rim, end, ring, rim, rim, rim, shadow]),
+        (18, 0, [rim, end, ring, bark, bark, bark, bark]),
+        (19, 0, [rim, ring, end, rim, rim, rim, shadow]),
+        (20, 0, [shadow, shadow, shadow, shadow, shadow, shadow, shadow]),
+    ] {
+        for (offset, color) in colors.into_iter().enumerate() {
+            if color != EMPTY { sprite[y][x + offset] = color; }
+        }
+    }
+    sprite
+}
+
 fn timber_shelter() -> Sprite {
     let mut sprite = [[EMPTY; TILE]; TILE];
     // Squared timber wall, offset door and a small warm shutter. Pair side
@@ -150,12 +180,75 @@ fn timber_shelter() -> Sprite {
             };
         }
     }
-    sprite[2][14] = rgb(66, 48, 35);
-    sprite[1][14] = rgb(156, 120, 78);
+    // A chimney large enough to read at native map scale, with a stone cap,
+    // cool lit face and softly shadowed return. No painted smoke: that would
+    // imply an active simulation state the existing shelter does not report.
+    for (y, row) in sprite.iter_mut().enumerate().take(7).skip(2) {
+        row[15] = if y % 2 == 0 { rgb(125, 116, 100) } else { rgb(151, 139, 115) };
+        row[16] = rgb(92, 83, 75);
+        row[17] = rgb(57, 54, 50);
+    }
+    sprite[1][14..=17].copy_from_slice(&[
+        rgb(79, 72, 65), rgb(165, 153, 132), rgb(140, 130, 115), rgb(63, 60, 55),
+    ]);
+    // Long eave, two broad exposed posts and a low foundation. Reserve
+    // the existing amber window and row-20 feet as state/readability anchors.
+    for x in 3..=20 {
+        sprite[12][x] = if x < 13 { rgb(86, 69, 46) } else { rgb(47, 43, 38) };
+    }
+    for row in &mut sprite[13..20] {
+        row[6] = rgb(193, 144, 89);
+        row[7] = rgb(84, 58, 40);
+        row[12] = rgb(154, 105, 67);
+        row[13] = rgb(73, 49, 37);
+    }
+    for (x, pixel) in sprite[20][5..=18].iter_mut().enumerate() {
+        *pixel = if x % 4 < 2 { rgb(91, 88, 75) } else { rgb(61, 58, 50) };
+    }
     sprite
 }
 
-/// Modify only slots 60–61, extending the nearest edge into each 2 px gutter.
+fn ridge_cottage() -> Sprite {
+    let mut sprite = [[EMPTY; TILE]; TILE];
+    // A pale plaster and timber house beneath a long slate shed roof. Its
+    // asymmetric profile reads differently from the first shelter's high gable.
+    for (y, row) in sprite.iter_mut().enumerate().take(21).skip(7) {
+        for (x, pixel) in row.iter_mut().enumerate().take(20).skip(4) {
+            if y < 9 + (x - 4) / 4 { continue; }
+            let grain = ((x * 17 + y * 23 + x * y) % 9) as i16 - 4;
+            *pixel = match (x, y) {
+                (_, 20) => shifted(rgb(69, 66, 57), grain),
+                (4 | 19, _) => rgb(61, 46, 38),
+                (6 | 13 | 16, _) => shifted(rgb(113, 78, 55), grain),
+                (9..=11, 15..=19) => rgb(51, 39, 34),
+                (9..=11, 14) => rgb(97, 66, 47),
+                (14..=15, 13..=15) => {
+                    if y == 13 { rgb(242, 180, 97) } else { rgb(147, 89, 49) }
+                }
+                (_, 17) => shifted(rgb(152, 108, 73), grain),
+                (17..=18, _) => shifted(rgb(119, 95, 73), grain),
+                _ => shifted(rgb(202, 163, 113), grain),
+            };
+        }
+    }
+    // Cool broad facets and short staggered seams, without simulated lights.
+    for x in 2..=21 {
+        let high = 4 + (x - 2) * 6 / 19;
+        for (y, row) in sprite.iter_mut().enumerate().skip(high).take(5) {
+            let shade = if (x + (y - high) * 3) % 5 == 0 { -11 } else { 0 };
+            row[x] = match y - high {
+                0 => shifted(rgb(153, 172, 174), shade),
+                4 => rgb(38, 49, 56),
+                1 => shifted(rgb(97, 127, 139), shade),
+                _ => shifted(rgb(65, 93, 106), shade),
+            };
+        }
+    }
+    sprite[19][8] = rgb(165, 127, 89);
+    sprite
+}
+
+/// Modify only slots 60–61 and 74–75, extending the nearest edge into each 2 px gutter.
 /// Reject a wrong-size buffer without touching its contents.
 pub fn compose_settlement_atlas(rgba: &mut [u8]) -> bool {
     if rgba.len() != ATLAS_BYTES {
@@ -163,7 +256,9 @@ pub fn compose_settlement_atlas(rgba: &mut [u8]) -> bool {
     }
     for (kind, sprite) in [
         (SettlementSprite::Camp, camp()),
+        (SettlementSprite::CampWithTimber, camp_with_timber()),
         (SettlementSprite::TimberShelter, timber_shelter()),
+        (SettlementSprite::RidgeCottage, ridge_cottage()),
     ] {
         let (left, top) = origin(settlement_atlas_id(kind));
         for ay in 0..STRIDE {
@@ -196,7 +291,8 @@ mod tests {
                 let id = (y / STRIDE * COLS + x / STRIDE) as i16;
                 let at = (y * ATLAS_WIDTH + x) * 4;
                 let pixel = &atlas[at..at + 4];
-                if (SETTLEMENT_ATLAS_FIRST_ID..=SETTLEMENT_ATLAS_LAST_ID).contains(&id) {
+                if (SETTLEMENT_ATLAS_FIRST_ID..=SETTLEMENT_ATLAS_LAST_ID).contains(&id)
+                    || matches!(id, RIDGE_COTTAGE_ATLAS_ID | CAMP_TIMBER_ATLAS_ID) {
                     let px = x / STRIDE * STRIDE + (x % STRIDE).clamp(2, 25);
                     let py = y / STRIDE * STRIDE + (y % STRIDE).clamp(2, 25);
                     let edge = (py * ATLAS_WIDTH + px) * 4;
@@ -219,7 +315,9 @@ mod tests {
         let camp = camp();
         let shelter = timber_shelter();
         assert_ne!(camp.map(|row| row.map(|p| p[3])), shelter.map(|row| row.map(|p| p[3])));
-        for sprite in [camp, shelter] {
+        let cottage = ridge_cottage();
+        assert_ne!(shelter.map(|row| row.map(|p| p[3])), cottage.map(|row| row.map(|p| p[3])));
+        for sprite in [camp, shelter, cottage] {
             let opaque = sprite.iter().flatten().filter(|p| p[3] == 255).count();
             assert!((100..350).contains(&opaque));
             assert_ne!(sprite[20][10], EMPTY);
@@ -230,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_alpha_footprints_are_preserved_exactly() {
+    fn camp_silhouette_is_unchanged_and_shelter_keeps_its_anchored_footprint() {
         let masks = |sprite: Sprite| sprite.map(|row| row.into_iter().enumerate()
             .fold(0u32, |bits,(x,p)| bits | (u32::from(p[3] == 255) << x)));
         assert_eq!(masks(camp()), [
@@ -239,15 +337,29 @@ mod tests {
             0x3bfff8,0x3ffffc,0,0,0
         ]);
         assert_eq!(masks(timber_shelter()), [
-            0,0x4000,0x4000,0x7e00,0x7e00,0xff00,0x1ff80,0x3ffc0,0x3ffc0,
+            0,0x3c000,0x38000,0x3fe00,0x3fe00,0x3ff00,0x3ff80,0x3ffc0,0x3ffc0,
             0xffff0,0xffff0,0x1ffff8,0x3ffffc,0xffff0,0xffff0,0xffff0,0xffff0,
             0xffff0,0xffff0,0xffff0,0xffff0,0,0,0
         ]);
     }
 
     #[test]
+    fn timber_stock_leaves_the_camp_silhouette_outside_its_corner_unchanged() {
+        let dry = camp();
+        let timber = camp_with_timber();
+        assert_ne!(dry[17][2], timber[17][2]);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                if x > 7 || !(16..=20).contains(&y) { assert_eq!(dry[y][x], timber[y][x]); }
+            }
+        }
+        assert_eq!(timber[21], [EMPTY; TILE]);
+    }
+
+    #[test]
     fn normalized_uvs_select_only_content_pixels() {
-        for kind in [SettlementSprite::Camp, SettlementSprite::TimberShelter] {
+        for kind in [SettlementSprite::Camp, SettlementSprite::CampWithTimber,
+            SettlementSprite::TimberShelter, SettlementSprite::RidgeCottage] {
             let (left, top) = origin(settlement_atlas_id(kind));
             let [u, v, end_u, end_v] = texturing_uv(kind);
             for (part, size, expected) in [

@@ -336,12 +336,38 @@ impl WildlifeGrid {
                 let dist = x.abs_diff(dx) + y.abs_diff(dy);
                 if dist >= best || dist == 0 { continue; }
                 let cell = self.index(dx, dy).expect("clipped scan");
-                if self.passable[cell] && self.occupied_by(cell, species).is_some() {
+                if self.passable[cell] && self.occupied_by(cell, species).is_some()
+                    && self.sensing_route(x, y, dx, dy, dist)
+                {
                     best = dist;
                 }
             }
         }
         best
+    }
+
+    fn sensing_route(&self, x: u16, y: u16, tx: u16, ty: u16, distance: u16) -> bool {
+        // At range three, only shortest paths can matter: adjacent targets
+        // are already reachable, and any longer path to a target at distance
+        // two or three would have to add at least two steps. Test intermediate
+        // tiles only after the scan finds a matching animal.
+        const _: () = assert!(SENSE_RADIUS == 3);
+        if distance <= 1 { return true; }
+        if x != tx {
+            let nx = if x < tx { x + 1 } else { x - 1 };
+            let cell = self.index(nx, y).expect("between valid endpoints");
+            if self.passable[cell] && self.sensing_route(nx, y, tx, ty, distance - 1) {
+                return true;
+            }
+        }
+        if y != ty {
+            let ny = if y < ty { y + 1 } else { y - 1 };
+            let cell = self.index(x, ny).expect("between valid endpoints");
+            if self.passable[cell] && self.sensing_route(x, ny, tx, ty, distance - 1) {
+                return true;
+            }
+        }
+        false
     }
 
     fn choose_destination(&self, animal: Animal, here: usize) -> usize {
@@ -557,6 +583,54 @@ mod tests {
             ledger(grid.step(open).unwrap());
             grid.animals()[0].id == tag && grid.animals()[0].x == 2 && grid.forage()[2] < 23
         }));
+    }
+
+    #[test]
+    fn lava_barrier_hides_the_near_grazer_and_the_predator_takes_a_safe_route() {
+        use crate::{biome_field::Biome, lab_snapshot, surface_region::{REGION_SIDE, REGION_TILES, SurfaceInput, SurfaceRegion}, terrain_edits::TerrainEdits, WADE_MAX};
+        const SEED: u64 = 4507;
+        let mut terrain = TerrainEdits::new(SEED);
+        terrain.paint((76..=84).flat_map(|x| (76..=84).map(move |y| (x, y))), Biome::Grass).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain, 80, 80).unwrap();
+        let (ox, oy) = lab.origin();
+        let mut grid = WildlifeGrid::new(SEED, REGION_SIDE, REGION_SIDE, vec![0; REGION_TILES]).unwrap();
+        let hunter = grid.spawn(Species::Predator, 80 - ox, 80 - oy, 50, |_, _| true).unwrap();
+        grid.spawn(Species::Grazer, 81 - ox, 81 - oy, 50, |_, _| true).unwrap();
+        grid.spawn(Species::Grazer, 76 - ox, 80 - oy, 50, |_, _| true).unwrap();
+        let bytes = lab_snapshot::snapshot(&terrain, &lab, &grid).unwrap();
+        let save = lab_snapshot::restore(&bytes).unwrap();
+        let (mut restored_lab, mut restored_grid) = save.experiment.unwrap();
+        assert_eq!(lab_snapshot::snapshot(&save.terrain, &restored_lab, &restored_grid).unwrap(), bytes);
+        let passable = |r: &SurfaceRegion, x, y| {
+            let tile = r.tile(ox + x, oy + y).unwrap();
+            tile.water <= u16::from(WADE_MAX) && tile.lava == 0 && !tile.burning
+        };
+        for tick in 1..=4 {
+            lab.step(Default::default()).unwrap();
+            restored_lab.step(Default::default()).unwrap();
+            if tick == 1 {
+                for (x, y) in [(81, 80), (80, 81)] {
+                    assert!(lab.inject(x, y, SurfaceInput::Lava, 10).unwrap().accepted > 0);
+                    restored_lab.inject(x, y, SurfaceInput::Lava, 10).unwrap();
+                }
+                assert!(!passable(&lab, 81 - ox, 80 - oy));
+                assert!(!passable(&lab, 80 - ox, 81 - oy));
+                assert!(passable(&lab, 79 - ox, 80 - oy));
+                assert!(passable(&lab, 81 - ox, 81 - oy));
+            }
+            assert_eq!(
+                grid.step(|x, y| passable(&lab, x, y)),
+                restored_grid.step(|x, y| passable(&restored_lab, x, y)),
+            );
+            if tick == 1 {
+                let actual = grid.animals().iter().find(|animal| animal.id == hunter).unwrap();
+                assert_eq!((ox + actual.x, oy + actual.y), (79, 80), "predator ignored a safe approach");
+            }
+            assert_eq!(
+                lab_snapshot::snapshot(&terrain, &lab, &grid).unwrap(),
+                lab_snapshot::snapshot(&save.terrain, &restored_lab, &restored_grid).unwrap(),
+            );
+        }
     }
 
     #[test]

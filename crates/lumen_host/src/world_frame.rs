@@ -16,7 +16,7 @@ use demiurge_core::{
     sim_clock::{SimClock, SimRate},
     wildlife_grid::{AnimalId, SpawnError, Species},
     surface_dynamics::Weather,
-    surface_region::{REGION_SIDE, SurfaceInput, SurfaceRegion},
+    surface_region::{DrainReceipt, MeteorReceipt, REGION_SIDE, SurfaceInput, SurfaceRegion},
 };
 
 pub const DEFAULT_WORLD_SEED: u64 = 4507;
@@ -65,6 +65,32 @@ pub struct WorldFrame<'a> {
     pub data_revision: u64,
 }
 
+/// A fully validated replacement detached from all active host and render state.
+pub struct PreparedRestore {
+    terrain: TerrainEdits,
+    surface: Option<SurfaceRegion>,
+    wildlife: Option<crate::region_wildlife::RegionWildlife>,
+    camp: Option<Settlement>,
+    camera: Option<WorldCamera>,
+}
+
+impl PreparedRestore {
+    pub(crate) fn decode(snapshot: &[u8]) -> Option<Self> {
+        let restored = settlement_snapshot::restore(snapshot).ok()?;
+        let validated = restored.lab;
+        let (surface, wildlife, camera) = match validated.experiment {
+            Some((region, grid)) => {
+                let wildlife = crate::region_wildlife::RegionWildlife::restore(grid, &region)?;
+                let (x, y) = region.origin();
+                let camera = WorldCamera::centered_on(x + REGION_SIDE / 2, y + REGION_SIDE / 2)?;
+                (Some(region), Some(wildlife), Some(camera))
+            }
+            None => (None, None, None),
+        };
+        Some(Self { terrain: validated.terrain, surface, wildlife, camp: restored.camp, camera })
+    }
+}
+
 /// A seeded terrain with bounded player edits and a mutable camera, with
 /// preallocated host buffers. Construct outside the frame hot path.
 pub struct WorldView {
@@ -74,10 +100,14 @@ pub struct WorldView {
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
     camp: Option<Settlement>,
     camp_inspector_open: bool,
+    wildlife_inspection: Option<AnimalId>,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
     selected_tool: u8,
+    biome_brush: Option<Biome>,
+    biome_brush_square: bool,
+    paint_radius: u8,
     clock: SimClock,
     window: Option<Window>,
     base_terrain: Box<[i16]>,
@@ -101,10 +131,14 @@ impl WorldView {
             wildlife: None,
             camp: None,
             camp_inspector_open: false,
+            wildlife_inspection: None,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
             selected_tool: 0,
+            biome_brush: None,
+            biome_brush_square: false,
+            paint_radius: 1,
             clock: SimClock::default(),
             window: None,
             base_terrain: vec![0; MAX_CELLS].into_boxed_slice(),
@@ -143,29 +177,26 @@ impl WorldView {
     }
 
     pub(crate) fn restore_edits(&mut self, snapshot: &[u8]) -> bool {
-        let Ok(restored) = settlement_snapshot::restore(snapshot) else { return false; };
-        let validated = restored.lab;
-        let (surface, wildlife, camera) = match validated.experiment {
-            Some((region, grid)) => {
-                let Some(wildlife) = crate::region_wildlife::RegionWildlife::restore(grid, &region)
-                    else { return false; };
-                let (x, y) = region.origin();
-                let Some(camera) = WorldCamera::centered_on(x + REGION_SIDE / 2, y + REGION_SIDE / 2)
-                    else { return false; };
-                (Some(region), Some(wildlife), camera)
-            }
-            None => (None, None, self.camera),
-        };
-        self.terrain_state = validated.terrain;
-        self.surface = surface;
-        self.wildlife = wildlife;
-        self.camp = restored.camp;
+        let Some(prepared) = PreparedRestore::decode(snapshot) else { return false; };
+        self.install_restore(prepared);
+        true
+    }
+
+    pub(crate) fn install_restore(&mut self, prepared: PreparedRestore) {
+        self.terrain_state = prepared.terrain;
+        self.surface = prepared.surface;
+        self.wildlife = prepared.wildlife;
+        self.camp = prepared.camp;
         self.camp_inspector_open = false;
-        self.camera = camera;
+        self.wildlife_inspection = None; // Stable IDs are scoped to one loaded world.
+        if let Some(camera) = prepared.camera { self.camera = camera; }
         self.surface_revision = 0;
         self.clock = SimClock::default();
+        self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
+        self.paint_radius = 1;
+        self.biome_brush = None;
+        self.biome_brush_square = false;
         self.window = None; // even equivalent revision numbers can describe different cells
-        true
     }
 
     pub(crate) fn region_origin(&self) -> Option<(u16, u16)> {
@@ -176,14 +207,28 @@ impl WorldView {
         &self, width: i32, height: i32, quads: &mut [[f32;16]], flags: &mut [i32],
     ) -> usize {
         match (&self.wildlife, self.viewport(width, height)) {
-            (Some(wildlife), Some(viewport)) => wildlife.emit(&viewport, width, height, quads, flags),
+            (Some(wildlife), Some(viewport)) => {
+                let n = wildlife.emit(&viewport,width,height,quads,flags);
+                if n < quads.len().min(flags.len())
+                    && let Some(animal) = self.wildlife_inspection.and_then(|id| wildlife.current_by_id(id))
+                    && let Some(q) = crate::fauna_quad::projected_focus(&viewport,width,height,animal.x,animal.y)
+                {
+                    quads[n] = q;
+                    flags[n] = crate::fauna_quad::FAUNA_QUAD_FLAG;
+                    n + 1
+                } else {
+                    n
+                }
+            }
             _ => 0,
         }
     }
 
     pub(crate) fn found_camp(&mut self, x: u16, y: u16) -> Option<()> {
-        if self.camp.is_some() { return None; }
-        if let Some(region) = &self.surface {
+        if let Some(camp) = &mut self.camp {
+            if camp.site() != (x, y) { return None; }
+            camp.reoccupy(self.surface.as_ref()?).ok()?;
+        } else if let Some(region) = &self.surface {
             self.camp = Some(Settlement::found(region, x, y).ok()?);
         } else {
             let revision = self.surface_revision.checked_add(1)?;
@@ -196,12 +241,18 @@ impl WorldView {
             self.surface_revision = revision;
         }
         self.camp_inspector_open = true;
+        self.wildlife_inspection = None;
         Some(())
+    }
+
+    pub(crate) fn abandoned_camp_at(&self, x: u16, y: u16) -> bool {
+        self.camp.as_ref().is_some_and(|camp| camp.site() == (x,y) && camp.population() == 0)
     }
 
     pub(crate) fn toggle_camp_inspector_at_tile(&mut self, x: u16, y: u16) -> bool {
         if self.camp.as_ref().is_some_and(|camp| camp.site() == (x, y)) {
             self.camp_inspector_open = !self.camp_inspector_open;
+            if self.camp_inspector_open { self.wildlife_inspection = None; }
             return true;
         }
         false
@@ -217,6 +268,39 @@ impl WorldView {
         false
     }
 
+    pub(crate) fn inspect_wildlife_at_tile(&mut self, x: u16, y: u16) -> bool {
+        let candidate = self.wildlife.as_ref().and_then(|w| w.id_at_tile(x,y));
+        let next = if candidate == self.wildlife_inspection { None } else { candidate };
+        let changed = next != self.wildlife_inspection;
+        self.wildlife_inspection = next;
+        if next.is_some() { self.camp_inspector_open = false; }
+        changed
+    }
+
+    pub(crate) fn dismiss_wildlife_inspector_at_pixel(
+        &mut self, width: i32, height: i32, x: f32, y: f32,
+    ) -> bool {
+        if self.wildlife_inspection.is_some() && crate::camp_panel::contains_wildlife(width, height, x, y) {
+            self.wildlife_inspection = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn wildlife_inspector_open(&self) -> bool { self.wildlife_inspection.is_some() }
+
+    pub(crate) fn inspected_wildlife(&self) -> Option<(AnimalId, Option<demiurge_core::wildlife_grid::Animal>)> {
+        let id = self.wildlife_inspection?;
+        Some((id,self.wildlife.as_ref().and_then(|w| w.current_by_id(id))))
+    }
+
+    pub(crate) fn emit_wildlife_inspector(
+        &self, width: i32, height: i32, out: &mut [[f32; 16]],
+    ) -> usize {
+        let Some((id, animal)) = self.inspected_wildlife() else { return 0; };
+        crate::camp_panel::compose_wildlife(width, height, id, animal, out)
+    }
+
     pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }
 
     pub(crate) fn emit_camp_inspector(
@@ -224,7 +308,8 @@ impl WorldView {
     ) -> usize {
         if !self.camp_inspector_open { return 0; }
         let (Some(camp), Some(region)) = (&self.camp, &self.surface) else { return 0; };
-        let status: &[u8] = match camp.condition(region) {
+        let placement = camp.condition(region);
+        let status: &[u8] = match placement {
             CampCondition::Safe => b"CAMP SAFE",
             CampCondition::Flooded => b"FLOODED",
             CampCondition::Fire => b"FIRE",
@@ -236,8 +321,16 @@ impl WorldView {
             CampCondition::Unavailable => return 0,
         };
         let ledger = camp.ledger();
-        crate::camp_panel::compose(width, height, camp.population(), camp.houses(),
-            ledger.food.stored, ledger.wood.stored, status, out)
+        crate::camp_panel::compose_supply(width, height, camp.population(), camp.houses(),
+            ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), placement,
+            camp.next_resident_food_requirement(), out)
+    }
+
+    pub(crate) fn emit_camp_routes(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
+        if out.is_empty() || !self.camp_inspector_open { return 0; }
+        let (Some(camp), Some(region), Some(viewport)) = (&self.camp, &self.surface, self.viewport(width,height))
+            else { return 0; };
+        crate::camp_routes::emit(&viewport, width, height, camp.supply_traces(region), out)
     }
 
     /// Render-only static glints for visible cells that are wetter than activation.
@@ -294,13 +387,18 @@ impl WorldView {
             .mul_add(v.tile_pitch, v.origin_x);
         let foot_y = ((i32::from(y) - i32::from(v.offset_y)) as f32 + 0.85)
             .mul_add(v.tile_pitch, v.origin_y);
+        let camp_kind = if camp.ledger().wood.stored > 0 {
+            SettlementSprite::CampWithTimber
+        } else {
+            SettlementSprite::Camp
+        };
         let mut count = 0;
         for i in (0..=camp.houses()).rev() {
             if count == quads.len().min(flags.len()) { break; }
             let (dx, dy, size, kind): (f32, f32, f32, SettlementSprite) = match i {
-                0 => (0.0, 0.0, 1.4, SettlementSprite::Camp),
+                0 => (0.0, 0.0, 1.4, camp_kind),
                 1 => (-0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
-                2 => (0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
+                2 => (0.9, -0.4, 1.2, SettlementSprite::RidgeCottage),
                 _ => (0.0, -1.0, 1.2, SettlementSprite::TimberShelter),
             };
             let edge = (v.tile_pitch * size).floor().max(1.0);
@@ -323,11 +421,40 @@ impl WorldView {
 
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
+    pub(crate) fn biome_brush(&self) -> Option<Biome> { self.biome_brush }
+
+    pub(crate) fn biome_brush_square(&self) -> bool { self.biome_brush_square }
+
+    pub(crate) fn set_biome_brush_square(&mut self, square: bool) {
+        self.biome_brush_square = square;
+    }
+
+    pub(crate) fn set_biome_brush(&mut self, biome: Biome) {
+        self.biome_brush = Some(biome);
+        self.selected_tool = 0; // No quick tool remains armed.
+        self.camp_inspector_open = false;
+        self.wildlife_inspection = None;
+    }
+
+    pub(crate) fn brush_crosses_lab(&self, center: Tile, brush: Brush) -> bool {
+        self.surface.as_ref().is_some_and(|lab| {
+            brush.tiles(center).is_ok_and(|mut tiles| tiles.any(|t| lab.contains(t.x, t.y)))
+        })
+    }
+
+    pub(crate) fn paint_radius(&self) -> u8 { self.paint_radius }
+
+    pub(crate) fn cycle_paint_radius(&mut self) {
+        self.paint_radius = (self.paint_radius + 1) % 3;
+    }
+
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if !crate::terrain_toolbar::is_selectable(tool) || self.selected_tool == tool {
+        if !crate::terrain_toolbar::is_selectable(tool)
+            || (self.selected_tool == tool && self.biome_brush.is_none()) {
             return false;
         }
         self.selected_tool = tool;
+        self.biome_brush = None;
         true
     }
 
@@ -358,10 +485,18 @@ impl WorldView {
             SimRate::X5 => SimRate::Fast,
             SimRate::Fast => SimRate::Paused,
         };
-        self.clock.reset_elapsed();
-        self.clock.set_rate(next, 0);
-        self.clock.reset_elapsed(); // First active pump supplies the clock origin.
-        true
+        self.select_clock_rate(next).is_some()
+    }
+
+    /// No simulation step or save mutation. A true rate change discards
+    /// elapsed time; selecting the current rate preserves fractional progress.
+    pub(crate) fn select_clock_rate(&mut self, rate: SimRate) -> Option<SimRate> {
+        let current = self.clock_state()?;
+        if current != rate {
+            self.clock.set_rate(rate, 0);
+            self.clock.reset_elapsed(); // First active pump supplies the clock origin.
+        }
+        Some(rate)
     }
 
     pub(crate) fn pause_clock(&mut self) { self.clock.reset_elapsed(); }
@@ -429,6 +564,32 @@ impl WorldView {
         Some(changed)
     }
 
+    pub(crate) fn drain_surface(&mut self, x: u16, y: u16) -> Option<DrainReceipt> {
+        let revision = self.surface_revision.checked_add(1)?;
+        let receipt = self.surface.as_mut()?.drain(x, y)?;
+        if receipt.changed_cells > 0 { self.surface_revision = revision; }
+        Some(receipt)
+    }
+
+    /// Meteor can anchor the first Lab, but never replaces an existing
+    /// experiment. The new Lab starts at tick zero with no spawned wildlife.
+    pub(crate) fn meteor_surface(&mut self, x: u16, y: u16) -> Option<MeteorReceipt> {
+        let revision = self.surface_revision.checked_add(1)?;
+        let receipt = if let Some(region) = &mut self.surface {
+            region.meteor(x,y)?
+        } else {
+            let mut region = SurfaceRegion::new(&self.terrain_state,x,y)?;
+            let wildlife = crate::region_wildlife::RegionWildlife::empty(self.terrain_state.seed(), &region)?;
+            let receipt = region.meteor(x,y)?;
+            if !receipt.changed() { return Some(receipt); }
+            self.surface = Some(region);
+            self.wildlife = Some(wildlife);
+            receipt
+        };
+        if receipt.changed() { self.surface_revision = revision; }
+        Some(receipt)
+    }
+
     pub fn paint(&mut self, tile: Tile, brush: Brush, biome: Biome) -> Result<EditReceipt, EditError> {
         let cells = brush.tiles(tile).map_err(|_| EditError::OutOfBounds)?;
         self.terrain_state.paint(cells.map(|t| (t.x, t.y)), biome)
@@ -477,6 +638,24 @@ impl WorldView {
                     }
                 }
             }
+            // Read the same post-Lab material when a shore neighbour is just
+            // outside the viewport; pan/zoom boundaries must not change style.
+            let terrain_state = &self.terrain_state;
+            let surface = self.surface.as_ref();
+            crate::shoreline_atlas::decorate(terrain_state.seed(),key.x,key.y,key.cols,key.rows,
+                &mut self.terrain[..count], |x,y| {
+                    if let Some(region)=surface {
+                        if let (Some(base),Some(now))=(region.baseline_tile(x,y),region.tile(x,y)) {
+                            if let Some(id)=crate::surface_overlay::visible_tile(base,now) {
+                                return Some(id);
+                            }
+                        }
+                    }
+                    terrain_state.biome_at(x,y).map(climate_view::atlas_id)
+                });
+            crate::terrain_atlas::apply_terrain_display_variants(
+                self.terrain_state.seed(), key.x, key.y, key.cols, &mut self.terrain[..count],
+            );
             self.composited_surface_revision = self.surface_revision;
             self.data_revision = next_revision;
         }
@@ -503,6 +682,250 @@ mod tests {
             origin_y: oy,
             tile_pitch: 12.0,
         }
+    }
+
+    #[test]
+    fn native_timber_pile_appears_on_harvest_and_clears_when_spent() {
+        use crate::settlement_atlas::{SettlementSprite, texturing_uv};
+        use demiurge_core::settlement::WOOD_PER_HOUSE;
+        let mut world = WorldView::default();
+        let (x, y) = (264, 264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx, yy))), Biome::Forest).unwrap();
+        world.found_camp(x,y).unwrap();
+        let verify = |world: &WorldView, expected_stored| {
+            assert_eq!(world.camp.as_ref().unwrap().ledger().wood.stored, expected_stored);
+            let saved = world.snapshot_edits();
+            for (w,h) in [(288,640),(1076,1635),(2076,2152)] {
+                let mut q = [[0f32; 16]; 1024];
+                let mut flags = [0; 1024];
+                let n = unsafe { crate::world_ffi::dm_world_toolbar(world,w,h,q.as_mut_ptr().cast(),
+                    flags.as_mut_ptr(),1024) } as usize;
+                assert!((1..=1024).contains(&n));
+                for (kind, expected) in [(SettlementSprite::Camp,expected_stored == 0),
+                    (SettlementSprite::CampWithTimber,expected_stored > 0)] {
+                    let uv = texturing_uv(kind);
+                    let selected = q[..n].iter().zip(&flags).filter(|(quad,flag)|
+                        **flag == 1 && quad[4..8] == uv).collect::<Vec<_>>();
+                    assert_eq!(selected.len(),usize::from(expected));
+                    for (r,_) in selected {
+                        assert!(r[0] >= 0. && r[1] >= 0. && r[2] <= w as f32 && r[3] <= h as f32);
+                    }
+                }
+            }
+            assert_eq!(world.snapshot_edits(),saved);
+        };
+        verify(&world,0);
+        world.step_surface(x,y).unwrap();
+        verify(&world,4);
+        world.step_surface(x,y).unwrap();
+        verify(&world,8);
+        world.step_surface(x,y).unwrap();
+        let camp = world.camp.as_ref().unwrap();
+        assert_eq!(camp.houses(),1);
+        assert_eq!(camp.ledger().wood.used,WOOD_PER_HOUSE);
+        verify(&world,0);
+    }
+
+    #[test]
+    fn actual_second_home_uses_distinct_native_art_after_construction() {
+        use crate::settlement_atlas::{texturing_uv, SettlementSprite};
+        use demiurge_core::settlement::WOOD_PER_HOUSE;
+        let mut world = WorldView::default();
+        let (x, y) = (264, 264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx, yy))), Biome::Forest).unwrap();
+        world.found_camp(x, y).unwrap();
+        let verify = |world: &WorldView, expected_homes: usize| {
+            let saved = world.snapshot_edits();
+            for (w, h) in [(288, 640), (1076, 1635), (2076, 2152)] {
+                let mut quads = [[0f32; 16]; 1024];
+                let mut flags = [0; 1024];
+                let n = unsafe {
+                    crate::world_ffi::dm_world_toolbar(world, w, h,
+                        quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024)
+                } as usize;
+                assert!((1..=1024).contains(&n));
+                assert!(quads[..n].iter().any(|q| q[8..12] == [0.67,0.53,0.31,1.0]),
+                    "{w}x{h}: the camp panel is present alongside buildings and tools");
+                let camp_kind = if world.camp.as_ref().unwrap().ledger().wood.stored > 0 {
+                    SettlementSprite::CampWithTimber
+                } else {
+                    SettlementSprite::Camp
+                };
+                let sprites = [camp_kind, SettlementSprite::TimberShelter,
+                    SettlementSprite::RidgeCottage].map(texturing_uv);
+                for (i, uv) in sprites.into_iter().enumerate() {
+                    let matches = quads[..n].iter().zip(&flags).filter(|(quad, flag)|
+                        **flag == 1 && quad[4..8] == uv).collect::<Vec<_>>();
+                    assert_eq!(matches.len(), usize::from(i <= expected_homes));
+                    for (q, _) in matches {
+                        assert!(q[0] >= 0. && q[1] >= 0. && q[2] <= w as f32 && q[3] <= h as f32);
+                        assert!(q[0] < q[2] && q[1] < q[3]);
+                    }
+                }
+            }
+            assert_eq!(world.snapshot_edits(), saved);
+        };
+        verify(&world, 0);
+        let mut checked_first = false;
+        for _ in 0..64 {
+            world.step_surface(x, y).unwrap();
+            let camp = world.camp.as_ref().unwrap();
+            match camp.houses() {
+                1 if !checked_first => { verify(&world, 1); checked_first = true; }
+                2 => {
+                    assert!(checked_first);
+                    assert_eq!(camp.ledger().wood.used, 2 * WOOD_PER_HOUSE);
+                    verify(&world, 2);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("the fertile, reachable camp did not construct a second shelter");
+    }
+
+    #[test]
+    fn actual_camp_harvest_reduces_native_panel_timber_deficit_without_saving() {
+        use demiurge_core::settlement::WOOD_PER_HOUSE;
+        let mut world = WorldView::default();
+        let (x,y) = (264,264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), Biome::Forest).unwrap();
+        world.found_camp(x,y).unwrap();
+        let render_digits = |world: &WorldView| {
+            let mut quads = [[0f32;16]; 1024];
+            let mut flags = [0; 1024];
+            let n = unsafe { crate::world_ffi::dm_world_toolbar(world, 320, 640,
+                quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024) };
+            assert!((1..=1024).contains(&n));
+            let n = n as usize;
+            let camp = quads[..n].iter().find(|q| q[8..12] == [0.67,0.53,0.31,1.]).unwrap();
+            let panel_scale = (camp[2] - camp[0]) / 88.;
+            let row = camp[1] + 35. * panel_scale;
+            let timber = quads[..n].iter().filter(|q| q[0] >= camp[0] + 77.*panel_scale
+                && q[1] >= row && q[3] < camp[3] && q[8..12] == [1.,0.94,0.79,1.])
+                .copied().collect::<Vec<_>>();
+            assert!(!timber.is_empty());
+            timber
+        };
+        let before = world.snapshot_edits();
+        let deficit12 = render_digits(&world);
+        assert_eq!(world.snapshot_edits(), before);
+        assert_eq!(world.camp.as_ref().unwrap().ledger().wood.stored, 0);
+
+        world.step_surface(x,y).unwrap();
+        let after = world.snapshot_edits();
+        let still_needed = WOOD_PER_HOUSE - world.camp.as_ref().unwrap().ledger().wood.stored;
+        assert_eq!(still_needed, 8);
+        assert_ne!(render_digits(&world), deficit12);
+        assert_eq!(world.snapshot_edits(), after);
+    }
+
+    #[test]
+    fn real_camp_site_status_changes_on_rain_without_inventing_wood_or_mutating_save() {
+        let mut world = WorldView::default();
+        let (x,y) = (264,264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), Biome::Forest).unwrap();
+        world.found_camp(x,y).unwrap();
+        let site_color = |world: &WorldView| {
+            let mut quads = [[0f32;16]; 1024];
+            let mut flags = [0; 1024];
+            let n = unsafe { crate::world_ffi::dm_world_toolbar(world, 320, 640,
+                quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024) } as usize;
+            assert!((1..=1024).contains(&n));
+            let camp = quads[..n].iter().find(|q| q[8..12] == [0.67,0.53,0.31,1.]).unwrap();
+            let scale = (camp[2] - camp[0]) / 88.;
+            let glyph = quads[..n].iter().find(|q|
+                q[0] >= camp[0] + 4.*scale && q[1] >= camp[1] + 42.*scale
+                && q[3] <= camp[1] + 47.*scale && q[2] <= camp[0] + 41.*scale).unwrap();
+            [glyph[8], glyph[9], glyph[10], glyph[11]]
+        };
+        let before = world.snapshot_edits();
+        assert_eq!(site_color(&world), [0.49,0.91,0.73,1.]);
+        assert_eq!(world.snapshot_edits(), before);
+        let ledger = world.camp.as_ref().unwrap().ledger();
+        world.surface.as_mut().unwrap().rain(x,y,64).unwrap();
+        let wet = world.snapshot_edits();
+        assert_ne!(before, wet);
+        assert_eq!(world.camp.as_ref().unwrap().ledger(), ledger);
+        assert_eq!(world.surface.as_ref().unwrap().tick_count(), 0);
+        assert_eq!(site_color(&world), [1.,0.67,0.48,1.]);
+        assert_eq!(world.snapshot_edits(), wet);
+    }
+
+    #[test]
+    fn native_growth_food_footnote_corresponds_to_current_stock_even_when_flooded() {
+        fn scenario(fertile: bool) -> WorldView {
+            let mut world = WorldView::default();
+            let (x,y) = (264,264);
+            let terrain = if fertile { Biome::Forest } else { Biome::Sand };
+            world.terrain_state.paint((y-4..=y+4)
+                .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), terrain).unwrap();
+            world.terrain_state.paint([(x+1,y)], Biome::Forest).unwrap();
+            world.found_camp(x,y).unwrap();
+            for _ in 0..4 { world.step_surface(x,y).unwrap(); }
+            if !fertile { world.surface.as_mut().unwrap().rain(x,y,64).unwrap(); }
+            world
+        }
+        for (fertile, color) in [(false,[1.,0.67,0.48,1.]), (true,[0.49,0.91,0.73,1.])] {
+            let world = scenario(fertile);
+            let camp = world.camp.as_ref().unwrap();
+            let need = camp.next_resident_food_requirement().unwrap();
+            let gap = need.saturating_sub(camp.ledger().food.stored);
+            assert_eq!(gap, if fertile { 0 } else { 5 });
+            let saved = world.snapshot_edits();
+            for (width,height) in [(288,220),(320,640),(2076,2152)] {
+                let mut quads = [[0f32;16]; 1024];
+                let mut flags = [0; 1024];
+                let n = unsafe { crate::world_ffi::dm_world_toolbar(&world, width, height,
+                    quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024) } as usize;
+                assert!((1..=1024).contains(&n));
+                let panel = quads[..n].iter().find(|q| q[8..12] == [0.67,0.53,0.31,1.]).unwrap();
+                let scale = (panel[2] - panel[0]) / 88.;
+                let footer = |q: &&[f32;16]| q[0] >= panel[0] + 44.*scale && q[1] >= panel[1] + 42.*scale
+                    && q[2] < panel[2] && q[3] <= panel[1] + 47.*scale;
+                assert!(quads[..n].iter().filter(footer).any(|q| q[8..12] == color));
+                assert_eq!(quads[..n].iter().filter(footer).any(|q| q[8..12] == [1.,0.94,0.79,1.]), gap > 0);
+            }
+            assert_eq!(world.snapshot_edits(), saved);
+        }
+    }
+
+    #[test]
+    fn camp_route_quads_follow_world_tiles_and_disappear_on_live_cut_or_close() {
+        let mut world = WorldView::default();
+        let (x,y) = (264,264);
+        world.terrain_state.paint((y-4..=y+4).flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), Biome::Sand).unwrap();
+        world.terrain_state.paint([(x+2,y)],Biome::Forest).unwrap();
+        assert_eq!(world.found_camp(x,y),Some(()));
+        let saved = world.snapshot_edits();
+        let mut before = [[0.;16]; crate::camp_routes::MAX_QUADS];
+        let n = world.emit_camp_routes(800, 800, &mut before);
+        assert_eq!(n, 8); // 2 steps and a two-quad endpoint for each resource
+        assert!(before[..n].iter().any(|q| q[8..12] == crate::camp_routes::FOOD));
+        assert!(before[..n].iter().any(|q| q[8..12] == crate::camp_routes::WOOD));
+        assert!(before[..n].iter().all(|q| q[4..8] == [0.;4]));
+        assert_ne!(before[0][1],before[4][1]); // Both suppliers exist in the same tile, lanes differ.
+        let mut next = [[0.;16]; crate::camp_routes::MAX_QUADS];
+        world.pan(-10., 6., 800, 800).unwrap();
+        assert_eq!(world.emit_camp_routes(800,800,&mut next),n);
+        for i in 0..n {
+            assert!((next[i][0] - before[i][0] + 10.).abs() < 0.01);
+            assert!((next[i][1] - before[i][1] - 6.).abs() < 0.01);
+        }
+        assert!(world.toggle_camp_inspector_at_tile(x,y));
+        assert_eq!(world.emit_camp_routes(800,800,&mut next),0);
+        assert!(world.toggle_camp_inspector_at_tile(x,y));
+        assert_eq!(world.snapshot_edits(), saved);
+        let region = world.surface.as_mut().unwrap();
+        for (xx,yy) in [(x-1,y),(x+1,y),(x,y-1),(x,y+1)] {
+            region.inject(xx,yy,SurfaceInput::Water,40).unwrap();
+        }
+        assert_eq!(world.emit_camp_routes(800,800,&mut next),0);
+        assert_eq!(world.surface.as_ref().unwrap().tick_count(),0);
     }
 
     #[test]
@@ -591,6 +1014,82 @@ mod tests {
     }
 
     #[test]
+    fn shore_style_uses_authority_at_viewport_edge_and_preserves_water_and_saves() {
+        let mut world=WorldView::new(4507);
+        // Build a known shallow edge with a dry inland control and deep water
+        // along a different edge. Only dry sand receives a display alias.
+        let (x,y)=(246,248);
+        world.terrain_state.paint([(x,y),(x+1,y),(x,y+1),(x+1,y+1)],Biome::Sand).unwrap();
+        world.terrain_state.paint([(x,y-1)],Biome::Shallows).unwrap();
+        world.terrain_state.paint([(x-1,y)],Biome::DeepOcean).unwrap();
+        let saved=world.snapshot_edits().unwrap();
+        let p1=viewport(x,y,1,1,0.,0.);
+        let p2=viewport(x-1,y-1,3,3,-5.,-2.);
+        let edge=world.frame_for_viewport(p1).unwrap().terrain_ids[0];
+        assert!(crate::shoreline_atlas::is_shore(edge));
+        let big=world.frame_for_viewport(p2).unwrap().terrain_ids;
+        assert_eq!(edge,big[4]);
+        assert_eq!(big[1],crate::shoreline_atlas::SHALLOW_ID);
+        assert_eq!(big[3],climate_view::atlas_id(Biome::DeepOcean));
+        assert_eq!(world.snapshot_edits().unwrap(),saved);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Sand));
+        let mut reopened=WorldView::new(9);
+        assert!(reopened.restore_edits(&saved));
+        assert_eq!(reopened.frame_for_viewport(p1).unwrap().terrain_ids,[edge]);
+    }
+
+    #[test]
+    fn live_forest_sapling_marks_do_not_survive_flood_override() {
+        use crate::terrain_atlas::FOREST_SAPLING_IDS;
+        let mut world=WorldView::new(4507);
+        world.terrain_state.paint((241..253)
+            .flat_map(|y| (241..253).map(move |x| (x,y))),Biome::Forest).unwrap();
+        let v=viewport(241,241,12,12,0.,0.);
+        let ids=world.frame_for_viewport(v).unwrap().terrain_ids.to_vec();
+        let saved=world.snapshot_edits().unwrap();
+        let i=ids.iter().position(|id|FOREST_SAPLING_IDS.contains(id)).unwrap();
+        let (x,y)=(241+(i%12) as u16,241+(i/12) as u16);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Forest));
+        let mut reopen=WorldView::new(1);
+        assert!(reopen.restore_edits(&saved));
+        assert_eq!(reopen.frame_for_viewport(v).unwrap().terrain_ids[i],ids[i]);
+        assert_eq!(world.step_surface(x,y),Some(()));
+        assert_eq!(world.inject_surface(x,y,SurfaceInput::Water),Some(true));
+        assert_eq!(world.frame_for_viewport(v).unwrap().terrain_ids[i],33);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Forest));
+    }
+
+    #[test]
+    fn forest_display_choice_survives_camera_overlap_and_semantic_save() {
+        use crate::terrain_atlas::FOREST_DISPLAY_IDS;
+        use std::collections::BTreeSet;
+
+        let mut world = WorldView::new(4507);
+        world.terrain_state.paint((241..257)
+            .flat_map(|y| (241..257).map(move |x| (x,y))), Biome::Forest).unwrap();
+        world.terrain_state.paint([(245,245)], Biome::Lava).unwrap();
+        world.terrain_state.paint([(246,245)], Biome::DeepOcean).unwrap();
+        let saved = world.snapshot_edits().unwrap();
+        let v1 = viewport(241,241,14,14,0.,0.);
+        let v2 = viewport(242,243,15,12,-7.,-4.);
+        let a = world.frame_for_viewport(v1).unwrap().terrain_ids.to_vec();
+        let b = world.frame_for_viewport(v2).unwrap().terrain_ids.to_vec();
+        assert_eq!(world.snapshot_edits().unwrap(),saved);
+        assert_eq!(a[4*14+4],climate_view::atlas_id(Biome::Lava));
+        assert_eq!(a[4*14+5],climate_view::atlas_id(Biome::DeepOcean));
+        let found: BTreeSet<_> = a.iter().copied().filter(|id|FOREST_DISPLAY_IDS.contains(id)).collect();
+        assert_eq!(found.len(),4);
+        for row in 0..12 {
+            assert_eq!(&a[(row+2)*14+1..(row+3)*14], &b[row*15..row*15+13]);
+        }
+        let mut reopened = WorldView::new(9);
+        assert!(reopened.restore_edits(&saved));
+        assert_eq!(reopened.terrain_state.biome_at(246,246),Some(Biome::Forest));
+        assert_eq!(reopened.frame_for_viewport(v1).unwrap().terrain_ids,a);
+        assert_eq!(reopened.snapshot_edits().unwrap(),saved);
+    }
+
+    #[test]
     fn same_window_reuses_payload_while_pixels_change() {
         let mut view = WorldView::default();
         let a = view
@@ -633,7 +1132,17 @@ mod tests {
         }
         let mut expected = [0; 96];
         assert!(climate_view::project(4507, 129, 173, 12, 8, &mut expected));
-        assert_eq!(b.terrain_ids, expected);
+        for (&actual, semantic) in b.terrain_ids.iter().zip(expected) {
+            if semantic == crate::terrain_atlas::FOREST_BASE_ID {
+                assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&crate::terrain_atlas::forest_canopy_display_id(actual)));
+            } else if semantic == crate::terrain_atlas::HILLS_BASE_ID {
+                assert!(actual==semantic || crate::terrain_atlas::HILL_VARIANT_IDS.contains(&actual));
+            } else if semantic == crate::shoreline_atlas::SAND_ID {
+                assert!(actual==semantic || crate::shoreline_atlas::is_shore(actual));
+            } else {
+                assert_eq!(actual,semantic);
+            }
+        }
     }
 
     #[test]

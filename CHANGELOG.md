@@ -4,6 +4,46 @@ This is the index of saved source checkpoints, not a list of APK downloads.
 Every row links to the exact source commit. Source previews are labeled
 separately from installers. Installable APKs belong under [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases) only after signing and device verification.
 
+**Source preview: [River Signs](docs/RIVER_SIGNS.md).** Terrain renders seed-locked hill terraces without changing biome rules. Rain and Ignite report when an action has no effect. This is a source checkpoint, not an Android release.
+
+**Source preview: [Timber Ledger](docs/TIMBER_LEDGER.md).** A real stockpile shows beside the camp only while it holds timber. Camps stop harvesting when the remaining homes are fully funded, leaving the surplus in the forest. No new APK or Android version.
+
+**Source preview: [Wildlife Trails](docs/WILDLIFE_TRAILS.md).** A ground ring follows the inspected animal, nearby wildlife no longer senses targets through an impassable short route, and a gesture started before a surface resize cannot edit the new view. No new APK or Android version.
+
+**Source preview: [Hearth Routes](docs/HEARTH_ROUTES.md).** Camps feed residents before committing timber to shelters; backup inspection and world copies remain reachable when the Android header is hidden. Grazers lower their heads on real forage ticks.
+
+**Source preview: [World Signs](docs/WORLD_SIGNS.md).** Camps explain when food takes priority over timber; the live-world inspector shows the seed, Surface Lab, and camp without touching backups. Quenched lava has a more distinct cooled-stone texture.
+
+**Source preview: [Second Hearth](docs/SECOND_HEARTH.md).** Safely reopen an abandoned camp by paying two real meals; tool receipt and Android surface evidence are visible without touching saves. Burn scars use seeded bare ash and broken stems.
+
+**Source preview: [Floodwatch](docs/FLOODWATCH.md).** A shelter can keep food reachable through shallow flooding, and a contextual prompt shows new players how to start their first Lab. Active fire reads as staggered flames before the existing ash stage.
+
+**Source preview: [Starfall](docs/STARFALL.md).** Meteor drops real lava and ignites nearby dry fuel, named worlds can be generated from a seed, and camps salvage threatened food before fire spreads.
+
+**Source preview: [Wild Frontiers](docs/WILD_FRONTIERS.md).** Paint radius can be adjusted without moving existing toolbar targets. Joined wet-sand bands follow every real shallow edge, without changing water or terrain rules. No new APK or Android version.
+
+**Internal Android candidate: [0.1.30 · River Signs](docs/RIVER_SIGNS_ANDROID.md), code 32.** Seed-locked hill terraces refine the view without changing biome rules. Rain and Ignite report when an action has no effect. This candidate is unsigned and unreleased.
+
+**Internal Android candidate: [0.1.31 · Wild Frontiers](docs/WILD_FRONTIERS_ANDROID.md), code 33.** Adjustable terrain brush sizes keep their native touch targets, while wet-sand bands follow shallow corners and opposite edges. This candidate is unsigned and unreleased.
+
+**Internal Android candidate: [0.1.32 · Wildlife Trails](docs/WILDLIFE_TRAILS_ANDROID.md), code 34.** Prowlers find a short way around lava, a ground ring tracks the inspected animal, and resize cancels old gestures. Unsigned; no new device verification or public release.
+
+**Internal Android candidate: [0.1.33 · Hearth Routes](docs/HEARTH_ROUTES_ANDROID.md), code 35.** Food-first camps, real browsing poses, and direct read-only access to the automatic recovery copy. Unsigned and unreleased.
+
+**Internal Android candidate: [0.1.34 · World Signs](docs/WORLD_SIGNS_ANDROID.md), code 36.** Food holds are visible on camp timber routes, the active world can be inspected without writes, and quenched lava uses distinctive stone art. Unsigned and unreleased.
+
+**Internal Android candidate: [0.1.35 · Second Hearth](docs/SECOND_HEARTH_ANDROID.md), code 37.** Restore access to food, reopen an abandoned camp, and read the aftermath of fire. Unsigned and unreleased.
+
+**Internal Android candidate: [0.1.36 · Floodwatch](docs/FLOODWATCH_ANDROID.md), code 38.** Sheltered camps can ration food through shallow flooding, new players get contextual Lab help, and active fires use staggered flames. Unsigned and unreleased.
+
+**Internal Android candidate: [0.1.38 · Biomecraft](docs/BIOMECRAFT_ANDROID.md), code 40.** Distinct procedural coastlines and land materials refine world readability without changing simulation. Unsigned and unreleased.
+
+**Internal Android candidate: [0.1.39 · Clockwork](docs/CLOCKWORK_ANDROID.md), code 41.** Choose pause, 1×, 2×, 5× or 10× directly on the native Lab clock. Unsigned and unreleased.
+
+**Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
+
+**Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.
+
 | Android code | Source checkpoint | What changed | Verification |
 | ---: | --- | --- | --- |
 | 22 | [v0.0.1 · First Life](https://github.com/ShamelesAbyss/DEMIURGE/commit/136ba41f99d16ba7664c9253dd153839cdda248a) | [Signed GitHub release](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1): native Android sandbox on EIDOLITH LEVIATHAN with Surface Lab, wildlife, camps, backup and inspection. | Signed ARM64; Android 15 hosted SwiftShader smoke passed for launch, visible lava edit, Home return, cold reopen, backup/inspection, camp and wet cells. Physical Fold, FPS and isolated wet-glint pixels untested. |

@@ -1,14 +1,17 @@
 //! Small, read-only camp HUD drawn with the existing Vulkan solid-quad path.
 
-pub(crate) const MAX_QUADS: usize = 260;
+pub(crate) const MAX_QUADS: usize = 380;
 const CELLS_W: i32 = 88;
-const CELLS_H: i32 = 27;
+const WILDLIFE_H: i32 = 34;
+const CAMP_H: i32 = 49;
+use demiurge_core::settlement::{CampCondition, MAX_HOUSES, WOOD_PER_HOUSE};
 const BORDER: [f32; 4] = [0.67, 0.53, 0.31, 1.0];
 const PANEL: [f32; 4] = [0.042, 0.057, 0.073, 1.0];
 const LABEL: [f32; 4] = [0.72, 0.78, 0.82, 1.0];
 const VALUE: [f32; 4] = [1.0, 0.94, 0.79, 1.0];
 const SAFE: [f32; 4] = [0.49, 0.91, 0.73, 1.0];
 const HAZARD: [f32; 4] = [1.0, 0.67, 0.48, 1.0];
+const TOOL_HINT: [f32; 4] = [0.77, 0.92, 1.0, 1.0];
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -18,14 +21,14 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(width: i32, height: i32) -> Option<Self> {
+    fn new(width: i32, height: i32, cells_h: i32) -> Option<Self> {
         if !(288..=65_536).contains(&width) || !(220..=65_536).contains(&height) {
             return None;
         }
         // Use the short side as well as the width: a wide, short landscape
         // display must retain room for the world and the bottom toolbar.
         let scale = ((width - 24) / CELLS_W)
-            .min((height / 2 - 12) / CELLS_H)
+            .min((height / 2 - 12) / cells_h)
             .clamp(2, 6);
         let x = (width - CELLS_W * scale) / 2;
         let y = (width.min(height) / 30).clamp(9, 28);
@@ -38,10 +41,18 @@ impl Layout {
 }
 
 pub(crate) fn contains(width: i32, height: i32, x: f32, y: f32) -> bool {
-    let Some(l) = Layout::new(width, height) else {
+    contains_card(width, height, x, y, CAMP_H)
+}
+
+pub(crate) fn contains_wildlife(width: i32, height: i32, x: f32, y: f32) -> bool {
+    contains_card(width, height, x, y, WILDLIFE_H)
+}
+
+fn contains_card(width: i32, height: i32, x: f32, y: f32, cells_h: i32) -> bool {
+    let Some(l) = Layout::new(width, height, cells_h) else {
         return false;
     };
-    let (right, bottom) = l.pt(CELLS_W, CELLS_H);
+    let (right, bottom) = l.pt(CELLS_W, cells_h);
     x >= l.x as f32 && x < right as f32 && y >= l.y as f32 && y < bottom as f32
 }
 
@@ -144,7 +155,10 @@ const fn glyph(c: u8) -> [u8; 5] {
         b'U' => [5, 5, 5, 5, 7],
         b'V' => [5, 5, 5, 5, 2],
         b'W' => [5, 5, 7, 7, 5],
+        b'X' => [5, 5, 2, 5, 5],
         b'Y' => [5, 5, 2, 2, 2],
+        b'Z' => [7, 1, 2, 4, 7],
+        b'/' => [1, 1, 2, 4, 4],
         _ => [0; 5],
     }
 }
@@ -154,9 +168,63 @@ const HAZARDS: [&[u8]; 8] = [
     b"NO STOCKS", b"ROUTE CUT", b"NO FORAGE",
 ];
 
-fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8]) {
+fn supply_label(supply: demiurge_core::settlement::CampSupply) -> &'static [u8] {
+    use demiurge_core::settlement::CampSupply::*;
+    match supply {
+        Open(_) => b"ROUTE OPEN",
+        NoStock => b"NO STOCK",
+        FloodCut => b"FLOOD CUT",
+        RouteCut => b"ROUTE CUT",
+        ShelterCap => b"HOMES FULL",
+        FoodFirst => b"FOOD FIRST",
+        SiteUnsafe => b"UNSAFE",
+        NoResidents => b"NO PEOPLE",
+        Unavailable => b"NO DATA",
+    }
+}
+
+/// Point to an existing tool, not a promised remedy or an alternate input target.
+fn drain_hint(status: &[u8], traces: Option<demiurge_core::settlement::CampSupplyTraces>) -> Option<&'static [u8]> {
+    use demiurge_core::settlement::CampSupply::FloodCut;
+    if status == b"FLOODED" {
+        Some(b"USE DRAIN")
+    } else if status == b"CAMP SAFE" && traces.is_some_and(|t| t.food == FloodCut || t.wood == FloodCut) {
+        Some(b"DRAIN PATH")
+    } else {
+        None
+    }
+}
+
+/// Compare available timber to the existing automatic shelter cost. This
+/// says nothing about next-tick access, food, safety, or completion.
+fn next_home(population: u8, houses: u8, wood: u16) -> (&'static [u8], Option<u16>) {
+    if houses >= MAX_HOUSES { return (b"HOMES FULL", None); }
+    if population == 0 { return (b"NO PEOPLE", None); }
+    match WOOD_PER_HOUSE.saturating_sub(wood) {
+        0 => (b"HOME WOOD READY", None),
+        missing => (b"WOOD TO HOME", Some(missing)),
+    }
+}
+
+/// Shelter placement is the authoritative camp site, not the decorative
+/// sprite offsets. Food/wood may change before an actual construction tick.
+fn shelter_site(condition: CampCondition, houses: u8) -> (&'static [u8], [f32; 4]) {
+    use CampCondition::*;
+    if houses >= MAX_HOUSES { return (b"", LABEL); } // HOMES FULL already occupies the timber row
+    match condition {
+        Flooded => (b"SITE WET", HAZARD),
+        Fire => (b"SITE FIRE", HAZARD),
+        Lava => (b"SITE LAVA", HAZARD),
+        Empty => (b"NO CREW", HAZARD),
+        Unavailable => (b"NO DATA", LABEL),
+        Safe | StoresEmpty | NoStocks | RouteCut => (b"SITE OPEN", SAFE),
+    }
+}
+
+fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition, growth_meals: Option<u16>) {
     let l = w.layout;
-    let (right, bottom) = l.pt(CELLS_W, CELLS_H);
+    let (right, bottom) = l.pt(CELLS_W, CAMP_H);
     w.quad([l.x, l.y, right, bottom], BORDER);
     w.quad([l.x + 1, l.y + 1, right - 1, bottom - 1], PANEL);
     w.cells(43, 3, 1, 13, [0.22, 0.27, 0.28, 1.0]);
@@ -170,18 +238,103 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
         w.word(x, y, label, LABEL);
         w.number(right, y, value);
     }
+    if let Some(traces) = traces {
+        use demiurge_core::settlement::CampSupply;
+        for (x, supply, rgba) in [(4, traces.food, crate::camp_routes::FOOD), (47, traces.wood, crate::camp_routes::WOOD)] {
+            let color = if matches!(supply, CampSupply::Open(_)) { rgba } else { HAZARD };
+            w.word(x, 20, supply_label(supply), color);
+        }
+    }
+    let hint = drain_hint(status, traces);
     let (status, color) = if HAZARDS.contains(&status) {
         (status, HAZARD)
     } else {
         (&b"CAMP SAFE"[..], SAFE)
     };
-    let center = (CELLS_W - (status.len() as i32 * 4 - 1)) / 2;
-    w.word(center, 20, status, color);
+    let cells = status.len() + hint.map_or(0, |text| text.len() + 2);
+    let center = (CELLS_W - (cells as i32 * 4 - 1)) / 2;
+    w.word(center, 27, status, color);
+    if let Some(text) = hint {
+        w.word(center + (status.len() as i32 + 2) * 4, 27, text, TOOL_HINT);
+    }
+    w.cells(4, 33, 80, 1, [0.22, 0.27, 0.28, 1.0]);
+    let (label, deficit) = next_home(population, houses, wood);
+    w.word(4, 35, label, LABEL);
+    if let Some(missing) = deficit { w.number(84, 35, missing); }
+    let (site, site_color) = shelter_site(placement, houses);
+    w.word(4, 42, site, site_color);
+    if let Some(required) = growth_meals {
+        let gap = required.saturating_sub(food);
+        if gap == 0 {
+            w.word(44, 42, b"FOOD SET", SAFE);
+        } else {
+            w.word(44, 42, b"FOOD GAP", HAZARD);
+            w.number(84, 42, gap);
+        }
+    }
+}
+
+pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
+
+fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
+    animal: Option<demiurge_core::wildlife_grid::Animal>) {
+    use demiurge_core::wildlife_grid::{MAX_ENERGY, Species};
+    let l = w.layout;
+    let (right, bottom) = l.pt(CELLS_W, WILDLIFE_H);
+    let cyan = [0.38, 0.83, 0.85, 1.0];
+    w.quad([l.x, l.y, right, bottom], cyan);
+    w.quad([l.x + 1, l.y + 1, right - 1, bottom - 1], PANEL);
+    let heading: &[u8] = match animal.map(|a| a.species) {
+        Some(Species::Grazer) => b"GRAZER",
+        Some(Species::Predator) => b"PROWLER",
+        None => b"WILDLIFE",
+    };
+    w.word(4, 2, heading, cyan);
+    w.word(76, 2, b"ID", LABEL);
+
+    let mut digits = [0; 20]; // Full u64, no truncation/wrapping.
+    let mut pos = digits.len();
+    let mut value = id.0;
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 { break; }
+    }
+    w.word(4, 9, &digits[pos..], VALUE);
+    w.cells(4, 15, 80, 1, [0.22, 0.27, 0.28, 1.0]);
+    if let Some(a) = animal {
+        w.word(4, 18, b"ENERGY", LABEL);
+        w.number(58, 18, a.energy);
+        w.word(63, 18, b"/", LABEL);
+        w.number(83, 18, MAX_ENERGY);
+        w.word(4, 26, b"TILE X", LABEL);
+        w.number(39, 26, a.x);
+        w.word(47, 26, b"Y", LABEL);
+        w.number(83, 26, a.y);
+    } else {
+        w.word(4, 22, b"NO LONGER PRESENT", HAZARD);
+    }
+}
+
+/// Same native, solid-quad foreground packet as the Camp inspector. Counts
+/// first so a partial panel cannot appear in an insufficient buffer.
+pub(crate) fn compose_wildlife(
+    width: i32, height: i32, id: demiurge_core::wildlife_grid::AnimalId,
+    animal: Option<demiurge_core::wildlife_grid::Animal>, out: &mut [[f32; 16]],
+) -> usize {
+    let Some(layout) = Layout::new(width, height, WILDLIFE_H) else { return 0; };
+    let mut count = Writer { layout, out: None, count: 0 };
+    draw_wildlife(&mut count, id, animal);
+    if count.count > MAX_WILDLIFE_QUADS || count.count > out.len() { return 0; }
+    let mut writer = Writer { layout, out: Some(out), count: 0 };
+    draw_wildlife(&mut writer, id, animal);
+    writer.count
 }
 
 /// Solid Lumen quads only. Return 0 for a viewport or buffer too small,
 /// leaving the caller's buffer unchanged.
-pub(crate) fn compose(
+pub(crate) fn compose_supply(
     width: i32,
     height: i32,
     population: u8,
@@ -189,24 +342,105 @@ pub(crate) fn compose(
     food: u16,
     wood: u16,
     status: &[u8],
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>,
+    placement: CampCondition,
+    growth_meals: Option<u16>,
     out: &mut [[f32; 16]],
 ) -> usize {
-    let Some(layout) = Layout::new(width, height) else {
+    let Some(layout) = Layout::new(width, height, CAMP_H) else {
         return 0;
     };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw(&mut count, population, houses, food, wood, status);
+    draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals);
     if count.count > MAX_QUADS || count.count > out.len() {
         return 0;
     }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw(&mut writer, population, houses, food, wood, status);
+    draw(&mut writer, population, houses, food, wood, status, traces, placement, growth_meals);
     writer.count
+}
+
+#[cfg(test)]
+fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood: u16, status: &[u8], out: &mut [[f32; 16]]) -> usize {
+    compose_supply(width, height, population, houses, food, wood, status, None, CampCondition::Safe, None, out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_timber_caption_is_exact_and_has_no_build_prediction() {
+        assert_eq!(next_home(2, 0, 0), (&b"WOOD TO HOME"[..], Some(WOOD_PER_HOUSE)));
+        assert_eq!(next_home(2, 1, WOOD_PER_HOUSE - 1), (&b"WOOD TO HOME"[..], Some(1)));
+        assert_eq!(next_home(2, 1, WOOD_PER_HOUSE), (&b"HOME WOOD READY"[..], None));
+        assert_eq!(next_home(2, MAX_HOUSES, 2), (&b"HOMES FULL"[..], None));
+        assert_eq!(next_home(0, 0, 2), (&b"NO PEOPLE"[..], None));
+        let layout = Layout::new(288, 220, CAMP_H).unwrap();
+        let (_, row) = layout.pt(0, 35);
+        let mut a = [[0.;16]; MAX_QUADS];
+        let mut b = a;
+        let na = compose(288, 220, 2, 0, 0, 0, b"FOOD EMPTY", &mut a);
+        let nb = compose(288, 220, 2, 0, 0, 4, b"FOOD EMPTY", &mut b);
+        assert!(na > 0 && nb > 0);
+        let timber_digits = |q: &[f32;16]| q[0] > layout.pt(76, 0).0 as f32
+            && q[1] >= row as f32 && q[8..12] == VALUE;
+        let a_digits = a[..na].iter().filter(|q| timber_digits(q)).collect::<Vec<_>>();
+        let b_digits = b[..nb].iter().filter(|q| timber_digits(q)).collect::<Vec<_>>();
+        assert!(!a_digits.is_empty() && !b_digits.is_empty());
+        assert_ne!(a_digits,b_digits);
+        assert!(contains(288, 220, layout.pt(2, 0).0 as f32, row as f32));
+        assert!(!contains_wildlife(288, 220, layout.pt(2, 0).0 as f32, row as f32));
+    }
+
+    #[test]
+    fn site_hint_does_not_confuse_missing_stock_with_blocked_ground() {
+        use CampCondition::*;
+        for condition in [Safe, StoresEmpty, NoStocks, RouteCut] {
+            assert_eq!(shelter_site(condition, 0), (&b"SITE OPEN"[..], SAFE));
+        }
+        assert_eq!(shelter_site(Flooded, 0), (&b"SITE WET"[..], HAZARD));
+        assert_eq!(shelter_site(Fire, 0), (&b"SITE FIRE"[..], HAZARD));
+        assert_eq!(shelter_site(Lava, 0), (&b"SITE LAVA"[..], HAZARD));
+        assert_eq!(shelter_site(Empty, 0), (&b"NO CREW"[..], HAZARD));
+        assert_eq!(shelter_site(Safe, MAX_HOUSES), (&b""[..], LABEL));
+        use demiurge_core::settlement::{CampSupply::{FloodCut, RouteCut as SupplyCut, NoStock, SiteUnsafe}, CampSupplyTraces};
+        let mut out = [[0f32;16]; MAX_QUADS];
+        for (houses, population) in [(0,2), (1,4), (2,6)] {
+            for (status, placement) in [(b"CAMP SAFE".as_slice(), Safe), (b"FLOODED", Flooded),
+                    (b"FIRE", Fire), (b"FOOD EMPTY", StoresEmpty), (b"ROUTE CUT", RouteCut)] {
+                for a in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
+                    for b in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
+                        let n=compose_supply(288,220,population,houses,196,10,status,
+                            Some(CampSupplyTraces {food:a,wood:b}),placement,Some(24),&mut out);
+                        assert!(n > 0 && n <= MAX_QUADS);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wildlife_card_checks_full_width_id_and_atomic_buffer() {
+        use demiurge_core::wildlife_grid::{Animal,AnimalId,Species};
+        const MAX_ID:AnimalId=AnimalId(u64::MAX);
+        let current=Animal { id:MAX_ID,species:Species::Predator,x:511,y:510,energy:100 };
+        for (w,h) in [(288,220),(320,640),(1076,1631),(2076,2152),(2400,320)] {
+            let mut out=[[0.;16];MAX_WILDLIFE_QUADS];
+            let count=compose_wildlife(w,h,MAX_ID,Some(current),&mut out);
+            assert!(count>100 && count<=MAX_WILDLIFE_QUADS);
+            let panel=out[0];
+            assert!(out[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
+            assert!(out[..count].iter().all(|q| q[4..8]==[0.;4]));
+            let mut short=[[55.;16];8];
+            assert_eq!(compose_wildlife(w,h,MAX_ID,Some(current),&mut short),0);
+            assert_eq!(short,[[55.;16];8]);
+            let mut gone=[[0.;16];MAX_WILDLIFE_QUADS];
+            let gone_count=compose_wildlife(w,h,MAX_ID,None,&mut gone);
+            assert!(gone_count>0);
+            assert_ne!(&out[..count],&gone[..gone_count]);
+        }
+    }
 
     #[test]
     fn solid_pixels_fit_compact_expanded_landscape_and_tiny_viewports() {
@@ -230,6 +464,46 @@ mod tests {
         }
         assert_eq!(compose(280, 240, 0, 0, 0, 0, b"", &mut []), 0);
         assert!(!contains(320, 200, 160., 12.));
+    }
+
+    #[test]
+    fn supply_captions_fit_width_and_foreground_budget() {
+        use demiurge_core::settlement::{CampSupply::*, CampSupplyTraces};
+        assert_eq!(supply_label(FoodFirst), b"FOOD FIRST");
+        let options = [NoStock,FloodCut,RouteCut,ShelterCap,FoodFirst,SiteUnsafe,NoResidents,Unavailable];
+        let mut quads = [[0.;16];MAX_QUADS];
+        for a in options {
+            for b in options {
+                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),CampCondition::Safe,Some(24),&mut quads);
+                assert!(count>100 && count <= MAX_QUADS);
+                let panel=quads[0];
+                assert!(quads[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
+            }
+        }
+    }
+
+    #[test]
+    fn drain_hint_requires_authoritative_flood_and_fits_stock_footer() {
+        use demiurge_core::settlement::{CampSupply::*, CampSupplyTraces};
+        let wet = Some(CampSupplyTraces { food: FloodCut, wood: RouteCut });
+        let dry = Some(CampSupplyTraces { food: NoStock, wood: RouteCut });
+        assert_eq!(drain_hint(b"FLOODED", None), Some(&b"USE DRAIN"[..]));
+        assert_eq!(drain_hint(b"CAMP SAFE", wet), Some(&b"DRAIN PATH"[..]));
+        assert_eq!(drain_hint(b"CAMP SAFE", dry), None);
+        for status in [b"FIRE".as_slice(), b"LAVA", b"NO STOCKS", b"ROUTE CUT", b"UNKNOWN"] {
+            assert_eq!(drain_hint(status, wet), None);
+        }
+        for (width,height) in [(288,220),(320,640),(1076,1635),(2076,2152),(2400,320)] {
+            let mut out = [[0.;16]; MAX_QUADS];
+            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,CampCondition::Safe,Some(24),&mut out);
+            assert!(size > 0 && size <= MAX_QUADS);
+            let panel = out[0];
+            let layout = Layout::new(width,height,CAMP_H).unwrap();
+            let (_, footer_y) = layout.pt(0,27);
+            let hints = out[..size].iter().filter(|q| q[8..12] == TOOL_HINT).collect::<Vec<_>>();
+            assert!(!hints.is_empty());
+            assert!(hints.iter().all(|q|q[0]>panel[0] && q[1]>=footer_y as f32 && q[2]<panel[2] && q[3]<panel[3]));
+        }
     }
 
     #[test]

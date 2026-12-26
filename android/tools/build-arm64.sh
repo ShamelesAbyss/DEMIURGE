@@ -9,8 +9,8 @@ NDK_REVISION=27.2.12479018
 MIN_SDK=26
 COMPILE_SDK=35
 BUILD_TOOLS_VERSION=35.0.0
-ENGINE_PIN=df648a1e032a4903f7773ceb5f142f5d1baca695
-ENGINE_VERSION=0.4.0
+ENGINE_PIN=8be5e885e94770352b965be508c9e097e6425de0
+ENGINE_VERSION=0.5.0
 EIDOLITH_ROOT="${EIDOLITH_ROOT:-$ROOT/upstream}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:?Set ANDROID_SDK_ROOT to an Android SDK 35 installation}"
 ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_SDK_ROOT/ndk/$NDK_REVISION}"
@@ -58,6 +58,23 @@ OUT="$(cd "$OUT" && pwd)"
 STAGE="$(mktemp -d "$OUT/build.XXXXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/classes" "$STAGE/dex" "$STAGE/pkg/lib/arm64-v8a" "$STAGE/pkg/META-INF"
+# Check the Android bootclasspath and D8 before expensive Rust/NDK work.
+# A plain JVM typecheck does not cover these constraints.
+mapfile -d '' -t sources < <(find "$ROOT/android/app/src/main/java" -type f -name '*.java' -print0 | sort -z)
+(("${#sources[@]}" > 0)) || fail 'no Java host sources found'
+if [[ -n "${DEMIURGE_ECJ_JAR:-}" ]]; then
+    "$JAVA" -jar "$DEMIURGE_ECJ_JAR" -proc:none -source 8 -target 8 \
+        -d "$STAGE/classes" -classpath "$ANDROID_JAR" "${sources[@]}"
+else
+    "$JAVAC" -proc:none -source 8 -target 8 -Xlint:-options \
+        -d "$STAGE/classes" -bootclasspath "$ANDROID_JAR" "${sources[@]}"
+fi
+mapfile -d '' -t classes < <(find "$STAGE/classes" -type f -name '*.class' -print0 | sort -z)
+(("${#classes[@]}" > 0)) || fail 'no compiled Java host classes'
+"$JAVA" -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.D8 --release \
+    --min-api "$MIN_SDK" --lib "$ANDROID_JAR" --output "$STAGE/dex" "${classes[@]}"
+need_file "$STAGE/dex/classes.dex"
+
 python3 "$ROOT/android/tools/stage-lumen-particle.py" "$EIDOLITH_ROOT" "$STAGE/engine" \
     "$LUMEN_PATCH" "$STAGE/pkg/META-INF/EIDOLITH-DOWNSTREAM.json"
 cp "$LUMEN_PATCH" "$STAGE/pkg/META-INF/EIDOLITH-FOREGROUND-PARTICLE.patch"
@@ -80,21 +97,6 @@ need_file "$RUST_LIB"
     -o "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so"
 "$NDK_BIN/llvm-strip" --strip-debug "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so"
 
-mapfile -d '' -t sources < <(find "$ROOT/android/app/src/main/java" -type f -name '*.java' -print0 | sort -z)
-(("${#sources[@]}" > 0)) || fail 'no Java host sources found'
-if [[ -n "${DEMIURGE_ECJ_JAR:-}" ]]; then
-    "$JAVA" -jar "$DEMIURGE_ECJ_JAR" -proc:none -source 8 -target 8 \
-        -d "$STAGE/classes" -classpath "$ANDROID_JAR" "${sources[@]}"
-else
-    "$JAVAC" -proc:none -source 8 -target 8 -Xlint:-options \
-        -d "$STAGE/classes" -bootclasspath "$ANDROID_JAR" "${sources[@]}"
-fi
-mapfile -d '' -t classes < <(find "$STAGE/classes" -type f -name '*.class' -print0 | sort -z)
-(("${#classes[@]}" > 0)) || fail 'no compiled Java host classes'
-"$JAVA" -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.D8 --release \
-    --min-api "$MIN_SDK" --lib "$ANDROID_JAR" --output "$STAGE/dex" "${classes[@]}"
-need_file "$STAGE/dex/classes.dex"
-
 debug_args=()
 case "${DEMIURGE_TEST_DEBUGGABLE:-0}" in
     0) ;;
@@ -105,11 +107,11 @@ esac
     fail 'this retired switch is only supported at the isolated-trial source revision'
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 22 --version-name 0.0.1 \
+    --version-code 41 --version-name 0.1.39-clockwork \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
-printf 'EIDOLITH LEVIATHAN v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
+printf 'EIDOLITH NOOSPHERE v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
 touch -t 198001010000 "$STAGE/pkg/classes.dex" "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so" \
     "$STAGE/pkg/META-INF/"*

@@ -14,6 +14,8 @@ use crate::{
 };
 
 pub const REGION_SIDE: u16 = 32;
+/// A Drain tap can remove at most this much from each of five cells.
+pub const DRAIN_MAX_PER_CELL: u16 = 64;
 pub const REGION_TILES: usize = REGION_SIDE as usize * REGION_SIDE as usize;
 const _: () = assert!((MAX_COORD + 1).is_multiple_of(REGION_SIDE));
 
@@ -51,6 +53,24 @@ impl RainReceipt {
     pub fn rejected(self) -> u32 {
         self.requested - self.accepted
     }
+}
+
+/// Actual accepted material and ignitions from one bounded meteor strike.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeteorReceipt {
+    pub lava_accepted: u16,
+    pub new_fires: u8,
+}
+impl MeteorReceipt {
+    pub fn changed(self) -> bool { self.lava_accepted != 0 || self.new_fires != 0 }
+}
+
+/// Local water removal accounting. Neither the seeded biome nor time changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReceipt {
+    pub removed: u16,
+    pub changed_cells: u8,
+    pub held_by_activation: bool,
 }
 
 /// One row-major checkpoint cell. Elevation is not stored: it is pinned to
@@ -169,7 +189,8 @@ impl SurfaceRegion {
             let y = top + (i / usize::from(REGION_SIDE)) as u16;
             let original = activation_tile(seed, x, y, cell.baseline_biome)?;
             // No successful action adds fuel or has burning with no fuel.
-            // Before the first tick, manual inputs can only add liquid or fire.
+            // Before the first tick, manual Drain only removes water above
+            // the activation floor, so all existing DME readers stay compatible.
             if cell.fuel > original.fuel || (cell.burning && cell.fuel == 0) ||
                 (saved.ticks == 0 && (cell.fuel != original.fuel || cell.stone != 0 ||
                     cell.water < original.water || cell.lava < original.lava))
@@ -261,6 +282,49 @@ impl SurfaceRegion {
             }
         }
         Some(receipt)
+    }
+
+    /// Remove up to DRAIN_MAX_PER_CELL water from each cell of a radius-one
+    /// cross. No tick or reaction occurs. A center outside the region leaves
+    /// every cell untouched, even if its cross would intersect this region.
+    pub fn drain(&mut self, x: u16, y: u16) -> Option<DrainReceipt> {
+        self.local(x, y)?;
+        let brush = Brush::new(BrushMode::Circle, 1).expect("fixed valid radius");
+        let mut receipt = DrainReceipt::default();
+        for cell in brush.tiles(Tile { x, y }).expect("lab center is within world") {
+            let Some((lx, ly)) = self.local(cell.x, cell.y) else { continue; };
+            let tile = self.grid.tile(lx, ly).expect("valid local coordinate");
+            // Older DME readers require original water to remain at tick zero.
+            // A Step makes the pre-tick restriction inapplicable.
+            let floor = if self.ticks == 0 {
+                self.baseline_tile(cell.x, cell.y).expect("valid baseline").water
+            } else { 0 };
+            receipt.held_by_activation |= floor > 0 && tile.water == floor;
+            let limit = tile.water.saturating_sub(floor).min(DRAIN_MAX_PER_CELL);
+            let removed = self.grid.remove_water(lx, ly, limit).expect("valid local coordinate");
+            receipt.removed += removed;
+            receipt.changed_cells += u8::from(removed != 0);
+        }
+        Some(receipt)
+    }
+
+    /// Impact the selected tile and attempt ignition of its four cardinal
+    /// neighbors. Existing fuel, water and lava-capacity rules still apply.
+    /// This changes no elevation and consumes no simulation tick.
+    pub fn meteor(&mut self, x: u16, y: u16) -> Option<MeteorReceipt> {
+        const LAVA: u16 = 96;
+        let lava_accepted = self.inject(x, y, SurfaceInput::Lava, LAVA)?.accepted;
+        let ring = [
+            x.checked_sub(1).map(|v| (v,y)),
+            x.checked_add(1).map(|v| (v,y)),
+            y.checked_sub(1).map(|v| (x,v)),
+            y.checked_add(1).map(|v| (x,v)),
+        ];
+        let new_fires = ring.into_iter().flatten()
+            .filter_map(|(nx,ny)| self.inject(nx,ny,SurfaceInput::Ignite,1))
+            .map(|r| r.accepted as u8)
+            .sum();
+        Some(MeteorReceipt { lava_accepted, new_fires })
     }
 
     /// Apply a bounded manual input independently of the next tick
@@ -448,6 +512,65 @@ mod tests {
     }
 
     #[test]
+    fn drain_cross_clips_and_only_removes_bounded_water() {
+        let mut world = TerrainEdits::new(42);
+        let cross = [(32,32),(32,33),(33,32)];
+        world.paint(cross, Biome::Forest).unwrap();
+        let terrain_snapshot = world.snapshot();
+        let mut lab = SurfaceRegion::new(&world, 32, 32).unwrap();
+        for (x,y) in cross {
+            assert_eq!(lab.inject(x,y,SurfaceInput::Ignite,1).unwrap().accepted, 1);
+            lab.inject(x,y,SurfaceInput::Water,100).unwrap();
+            lab.inject(x,y,SurfaceInput::Lava,20).unwrap();
+        }
+        let before = lab.clone();
+        assert_eq!(lab.drain(31,32), None);
+        assert_eq!(lab, before);
+        assert_eq!(lab.drain(32,32), Some(DrainReceipt {
+            removed: 192, changed_cells: 3, held_by_activation: false,
+        }));
+        for y in 32..64 {
+            for x in 32..64 {
+                let mut expected = *before.tile(x,y).unwrap();
+                if cross.contains(&(x,y)) { expected.water -= DRAIN_MAX_PER_CELL; }
+                assert_eq!(lab.tile(x,y), Some(&expected));
+            }
+        }
+        assert_eq!(lab.drain(32,32).unwrap().removed, 108);
+        assert_eq!(lab.drain(32,32).unwrap(), DrainReceipt::default());
+        assert_eq!(lab.tick_count(), 0);
+        assert_eq!(SurfaceRegion::from_checkpoint(world.seed(), &lab.checkpoint()), Some(lab));
+        assert_eq!(world.snapshot(), terrain_snapshot);
+    }
+
+    #[test]
+    fn drain_preserves_old_checkpoint_guard_at_zero_ticks_and_replays_after_step() {
+        let mut world = TerrainEdits::new(42);
+        world.paint([(32,32),(32,33),(33,32)], Biome::Shallows).unwrap();
+        let mut lab = SurfaceRegion::new(&world,32,32).unwrap();
+        let original = lab.clone();
+        assert_eq!(lab.drain(32,32), Some(DrainReceipt {
+            removed: 0, changed_cells: 0, held_by_activation: true,
+        }));
+        assert_eq!(lab, original);
+        assert_eq!(lab.rain(32,32,20).unwrap().accepted, 60);
+        assert_eq!(lab.drain(32,32).unwrap().removed, 60);
+        assert_eq!(lab, original);
+        let mut forged = lab.checkpoint();
+        forged.cells[0].water -= 1;
+        assert!(SurfaceRegion::from_checkpoint(world.seed(), &forged).is_none());
+        lab.step(Weather { rain_per_tile: 64, evaporation_per_tile: 0 }).unwrap();
+        let mut replay = SurfaceRegion::from_checkpoint(world.seed(), &lab.checkpoint()).unwrap();
+        for _ in 0..4 {
+            assert_eq!(lab.drain(32,32), replay.drain(32,32));
+            assert_eq!(lab, replay);
+        }
+        assert_eq!(lab.tile(32,32).unwrap().water, 0);
+        assert_eq!(lab.tick_count(), 1);
+        assert_eq!(SurfaceRegion::from_checkpoint(world.seed(), &lab.checkpoint()), Some(lab));
+    }
+
+    #[test]
     fn rain_and_point_ignition_replay_from_a_wet_fire_checkpoint() {
         let mut world = TerrainEdits::new(42);
         world.paint([(510, 511), (511, 511)], Biome::Forest).unwrap();
@@ -474,4 +597,34 @@ mod tests {
         assert!(!after.burning);
         assert_eq!(after.fuel, saved_fuel);
     }
+
+    #[test]
+    fn meteor_uses_real_capacity_wet_fuel_and_boundary_rules() {
+        let mut terrain = TerrainEdits::new(4507);
+        terrain.paint([(0,0),(1,0),(0,1),(1,1)],Biome::Forest).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain,0,0).unwrap();
+        assert_eq!(lab.inject(1,0,SurfaceInput::Water,32).unwrap().accepted,32);
+        let original = lab.checkpoint();
+        assert_eq!(lab.meteor(32,0),None);
+        assert_eq!(lab.checkpoint(),original);
+        assert_eq!(lab.meteor(0,0),Some(MeteorReceipt {lava_accepted:96,new_fires:1}));
+        assert_eq!(lab.tile(0,0).unwrap().lava,96);
+        assert!(!lab.tile(1,0).unwrap().burning);
+        assert!(lab.tile(0,1).unwrap().burning);
+        assert!(!lab.tile(1,1).unwrap().burning);
+        assert_eq!(lab.tick_count(),0);
+        assert_eq!(lab.inject(0,0,SurfaceInput::Lava,u16::MAX).unwrap().accepted,928);
+        let full = lab.checkpoint();
+        assert_eq!(lab.meteor(0,0),Some(MeteorReceipt::default()));
+        assert_eq!(lab.checkpoint(),full);
+
+        let mut restored = SurfaceRegion::from_checkpoint(4507,&full).unwrap();
+        for branch in [&mut lab,&mut restored] {
+            assert_eq!(branch.inject(0,0,SurfaceInput::Water,48).unwrap().accepted,48);
+            let step = branch.step(Weather::default()).unwrap();
+            assert!(step.stone_generated>=48);
+        }
+        assert_eq!(lab.checkpoint(),restored.checkpoint());
+    }
+
 }
