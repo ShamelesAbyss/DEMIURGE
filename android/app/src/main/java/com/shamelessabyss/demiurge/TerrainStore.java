@@ -95,6 +95,7 @@ final class TerrainStore {
     private final AtomicFile file;
     private final AtomicFile recovery;
     private final WorldCatalog catalog;
+    private final WorldBackup.Policy policy;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -116,10 +117,17 @@ final class TerrainStore {
     private long currentSession;
 
     private TerrainStore(File directory) {
+        this(directory, WorldBackup.Policy.ORDINARY_ONLY);
+    }
+
+    // Transaction harness and future typed host only: the singleton above
+    // stays ordinary until Android can open both types on all restore paths.
+    TerrainStore(File directory, WorldBackup.Policy policy) {
         this.directory = directory;
+        this.policy = java.util.Objects.requireNonNull(policy);
         file = directory == null ? null : new AtomicFile(new File(directory, SAVE_NAME));
         recovery = directory == null ? null : new AtomicFile(new File(directory, RECOVERY_NAME));
-        catalog = new WorldCatalog(directory);
+        catalog = new WorldCatalog(directory, policy);
     }
 
     long load(LoadListener listener) {
@@ -152,7 +160,9 @@ final class TerrainStore {
     /** Called on main with a fresh JNI byte array; its ownership transfers to this queue. */
     boolean save(long session, byte[] bytes, WriteErrorListener error) {
         if (!isCurrent(session) || bytes == null || bytes.length == 0
-                || bytes.length > MAX_PAYLOAD_BYTES) {
+                || bytes.length > policy.maxBytes()
+                || (policy == WorldBackup.Policy.RESIDENT_AND_ORDINARY && !policy.accepts(bytes))
+                || (policy == WorldBackup.Policy.ORDINARY_ONLY && WorldBackup.kind(bytes).resident())) {
             return false;
         }
         synchronized (writeLock) {
@@ -179,7 +189,7 @@ final class TerrainStore {
      */
     boolean replaceConfirmed(long session, byte[] current, byte[] incoming, RestoreListener callback) {
         if (!isCurrent(session) || callback == null
-                || !WorldBackup.isSnapshot(current) || !WorldBackup.isSnapshot(incoming)
+                || !policy.accepts(current) || !policy.accepts(incoming)
                 || Arrays.equals(current, incoming)) return false;
         synchronized (writeLock) {
             if (writesBlocked || restoreQueued) return false;
@@ -237,7 +247,7 @@ final class TerrainStore {
                              CatalogListener<WorldCatalog.Entry> callback) {
         if (!isCurrent(session) || catalogJobs >= MAX_CATALOG_JOBS
                 || label == null || label.length() > WorldCatalog.MAX_LABEL_BYTES
-                || !WorldBackup.isSnapshot(snapshot) || validate == null || callback == null) return false;
+                || !policy.accepts(snapshot) || validate == null || callback == null) return false;
         synchronized (writeLock) {
             if (restoreQueued) return false;
             byte[] captured = snapshot.clone();
@@ -348,13 +358,15 @@ final class TerrainStore {
             ByteArrayOutputStream payload = new ByteArrayOutputStream();
             int read;
             while ((read = input.read(chunk)) != -1) {
-                if (read > MAX_PAYLOAD_BYTES - payload.size()) {
+                if (read > policy.maxBytes() - payload.size()) {
                     return new ReadResult(State.CORRUPT, null);
                 }
                 payload.write(chunk, 0, read);
             }
             byte[] bytes = payload.toByteArray();
-            return bytes.length == 0 ? new ReadResult(State.CORRUPT, null)
+            return bytes.length == 0
+                    || (policy == WorldBackup.Policy.RESIDENT_AND_ORDINARY && !policy.accepts(bytes))
+                    ? new ReadResult(State.CORRUPT, null)
                     : new ReadResult(State.LOADED, bytes);
         } catch (FileNotFoundException e) {
             return classifyMissing(name);
