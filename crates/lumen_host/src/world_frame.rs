@@ -477,6 +477,9 @@ impl WorldView {
                     }
                 }
             }
+            crate::terrain_atlas::apply_forest_display_variants(
+                self.terrain_state.seed(), key.x, key.y, key.cols, &mut self.terrain[..count],
+            );
             self.composited_surface_revision = self.surface_revision;
             self.data_revision = next_revision;
         }
@@ -591,6 +594,36 @@ mod tests {
     }
 
     #[test]
+    fn forest_display_choice_survives_camera_overlap_and_semantic_save() {
+        use crate::terrain_atlas::FOREST_DISPLAY_IDS;
+        use std::collections::BTreeSet;
+
+        let mut world = WorldView::new(4507);
+        world.terrain_state.paint((241..257)
+            .flat_map(|y| (241..257).map(move |x| (x,y))), Biome::Forest).unwrap();
+        world.terrain_state.paint([(245,245)], Biome::Lava).unwrap();
+        world.terrain_state.paint([(246,245)], Biome::DeepOcean).unwrap();
+        let saved = world.snapshot_edits().unwrap();
+        let v1 = viewport(241,241,14,14,0.,0.);
+        let v2 = viewport(242,243,15,12,-7.,-4.);
+        let a = world.frame_for_viewport(v1).unwrap().terrain_ids.to_vec();
+        let b = world.frame_for_viewport(v2).unwrap().terrain_ids.to_vec();
+        assert_eq!(world.snapshot_edits().unwrap(),saved);
+        assert_eq!(a[4*14+4],climate_view::atlas_id(Biome::Lava));
+        assert_eq!(a[4*14+5],climate_view::atlas_id(Biome::DeepOcean));
+        let found: BTreeSet<_> = a.iter().copied().filter(|id|FOREST_DISPLAY_IDS.contains(id)).collect();
+        assert_eq!(found.len(),4);
+        for row in 0..12 {
+            assert_eq!(&a[(row+2)*14+1..(row+3)*14], &b[row*15..row*15+13]);
+        }
+        let mut reopened = WorldView::new(9);
+        assert!(reopened.restore_edits(&saved));
+        assert_eq!(reopened.terrain_state.biome_at(246,246),Some(Biome::Forest));
+        assert_eq!(reopened.frame_for_viewport(v1).unwrap().terrain_ids,a);
+        assert_eq!(reopened.snapshot_edits().unwrap(),saved);
+    }
+
+    #[test]
     fn same_window_reuses_payload_while_pixels_change() {
         let mut view = WorldView::default();
         let a = view
@@ -633,7 +666,13 @@ mod tests {
         }
         let mut expected = [0; 96];
         assert!(climate_view::project(4507, 129, 173, 12, 8, &mut expected));
-        assert_eq!(b.terrain_ids, expected);
+        for (&actual, semantic) in b.terrain_ids.iter().zip(expected) {
+            if semantic == crate::terrain_atlas::FOREST_BASE_ID {
+                assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&actual));
+            } else {
+                assert_eq!(actual,semantic);
+            }
+        }
     }
 
     #[test]
