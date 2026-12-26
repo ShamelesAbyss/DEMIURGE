@@ -3,7 +3,7 @@
 use demiurge_core::{
     biome_field::MAX_COORD,
     surface_dynamics::Weather as PairWeather,
-    surface_region::REGION_SIDE,
+    surface_region::{DrainReceipt, REGION_SIDE},
     surface_registry::{RegionalTileSample, RegistryError, RegistryRain, RegistryTick, SurfaceRegistry},
     terrain_edits::TerrainEdits,
 };
@@ -117,6 +117,13 @@ impl PilotPair {
     pub fn rain(&mut self, at: (u16, u16), amount: u16) -> Result<RegistryRain, PairError> {
         self.member_origin(at)?;
         self.registry.rain(at.0, at.1, amount).map_err(PairError::Registry)
+    }
+
+    /// Drains only this active region, even beside a live seam. Rain may
+    /// spread its brush across the pair; the closed-lab Drain never does.
+    pub fn drain_local(&mut self, at: (u16, u16)) -> Result<DrainReceipt, PairError> {
+        self.member_origin(at)?;
+        self.registry.drain_local(at.0, at.1).map_err(PairError::Registry)
     }
 
     fn member_origin(&self, at: (u16, u16)) -> Result<(u16, u16), PairError> {
@@ -312,6 +319,7 @@ mod tests {
         for y in 23..41 {
             terrain.paint((23..45).map(|x| (x, y)), Biome::Sand).unwrap();
         }
+        terrain.paint([(26, 26)], Biome::Shallows).unwrap();
         let mut pair = PilotPair::new(seed, (31, 31), (32, 31)).unwrap();
         pair.change_residence(&terrain, (31, 31), Activate).unwrap();
         pair.change_residence(&terrain, (32, 31), Activate).unwrap();
@@ -324,6 +332,7 @@ mod tests {
             assert!((view.offset_y..view.offset_y + view.rows).contains(&y));
             usize::from(y-view.offset_y) * usize::from(view.cols) + usize::from(x-view.offset_x)
         };
+        let center = index((31,31));
         let near = index((32,31));
         let excluded = index((31,32));
         let control = index((36,34));
@@ -351,6 +360,8 @@ mod tests {
         pair.change_residence(&terrain,(32,31),Freeze).unwrap();
         let frozen = pair.registry.checkpoint().dormant_pages;
         assert_eq!(pair.rain((32,31),40), Err(PairError::Registry(RegistryError::InactiveCenter)));
+        assert_eq!(pair.drain_local((32,31)), Err(PairError::Registry(RegistryError::InactiveCenter)));
+        assert_eq!(pair.drain_local((31,32)), Err(PairError::OutsidePair));
         let partial = pair.rain((31,31),40).unwrap();
         assert_eq!(partial, RegistryRain {
             requested:200, accepted:120, inactive:40, frozen:40,
@@ -360,6 +371,23 @@ mod tests {
         pair.change_residence(&terrain,(32,31),Reload).unwrap();
         assert_eq!(pair.registry.tile(32,31).unwrap().water,40);
         assert_eq!(pair.registry.tile(31,31).unwrap().water,80);
+        assert_eq!(pair.drain_local((26,26)).unwrap(), DrainReceipt {
+            held_by_activation: true, ..DrainReceipt::default()
+        });
+        assert_eq!(pair.registry.tile(26,26).unwrap().water,32);
+        assert_eq!(pair.drain_local((31,31)).unwrap(), DrainReceipt {
+            removed:192, changed_cells:3, held_by_activation:false,
+        });
+        assert_eq!(pair.registry.tile(31,31).unwrap().water,16);
+        assert_eq!(pair.drain_local((31,31)).unwrap(), DrainReceipt {
+            removed:48, changed_cells:3, held_by_activation:false,
+        });
+        assert_eq!(pair.registry.tile(31,31).unwrap().water,0);
+        assert_eq!(pair.registry.tile(32,31).unwrap().water,40);
+        let final_frame = pair.project(&camera,320,320,&terrain).unwrap().1;
+        assert!(crate::shoreline_atlas::is_shore(final_frame[center]));
+        assert_eq!(final_frame[near], atlas_id(Biome::Shallows));
+        assert_eq!(final_frame[control], sand);
         assert_eq!(pair.residency(), Residency { active:2, frozen:0 });
         assert_eq!(pair.registry.checkpoint().epoch,0);
     }
