@@ -1,0 +1,33 @@
+name: Settlement host checks
+
+on:
+  pull_request:
+    paths:
+      - "core/**"
+      - "crates/**"
+      - "Cargo.*"
+      - "android/app/src/main/java/**"
+      - "verification/m4-save/**"
+      - ".github/workflows/settlement-host.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: settlement-host-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select Rust
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Replay world and native host tests
+        run: cargo +1.100.1 test --locked --offline --workspace
+      - name: Exercise Android save failure handling on the JVM
+        run: JAVA_HOME="$JAVA_HOME_21_X64" bash verification/m4-save/run.sh

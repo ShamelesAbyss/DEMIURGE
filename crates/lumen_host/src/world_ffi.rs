@@ -84,7 +84,7 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
         && crate::settlement_atlas::compose_settlement_atlas(bytes))
 }
 
-/// Returns 1 for a biome edit, 2 for tool selection, 3 for an
+/// Returns 1 for a biome edit, 2 for a tool or inspector change, 3 for an
 /// experiment edit/step/spawn, 4 for a time-mode change, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
 /// changing time without an active patch, -4 for an out-of-lab weather
@@ -104,10 +104,13 @@ pub unsafe extern "C" fn dm_world_tap(
         }
         return if tool.is_some_and(|t| world.select_tool(t)) { 2 } else { 0 };
     }
+    if world.dismiss_camp_inspector_at_pixel(width, height, x, y) { return 2; }
     let tool = world.selected_tool();
-    if tool == 0 { return 0; }
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
+    if matches!(tool, 0 | terrain_toolbar::TOOL_CAMP)
+        && world.toggle_camp_inspector_at_tile(x, y) { return 2; }
+    if tool == 0 { return 0; }
     if tool == terrain_toolbar::TOOL_STEP {
         return if world.step_surface(x, y).is_some() { 3 } else { -1 };
     }
@@ -159,9 +162,13 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32;16]>(), quads as usize) };
     let flags = unsafe { core::slice::from_raw_parts_mut(flags, quads.len()) };
     flags.fill(0);
-    let fauna_cap = quads.len().saturating_sub(terrain_toolbar::TOOLBAR_MAX_QUADS + 8);
+    let tool = world.selected_tool();
+    let rate = world.clock_state();
+    let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate);
+    let inspector_budget = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS } else { 0 };
+    let fauna_cap = quads.len().saturating_sub(toolbar_budget + inspector_budget + 8);
     let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
-    let camp_end = (used + 4).min(quads.len().saturating_sub(terrain_toolbar::TOOLBAR_MAX_QUADS + 4));
+    let camp_end = (used + 4).min(quads.len().saturating_sub(toolbar_budget + inspector_budget + 4));
     if camp_end > used {
         used += world.emit_camp(width, height, &mut quads[used..camp_end], &mut flags[used..camp_end]);
     }
@@ -191,8 +198,9 @@ pub unsafe extern "C" fn dm_world_toolbar(
         box_quad(x0,y0-1.0,x1,y0+1.0);
         box_quad(x0,y1-1.0,x1,y1+1.0);
     }
-    let count = terrain_toolbar::compose(width, height, world.selected_tool(), world.clock_state(), &mut quads[used..]);
-    (used + count) as i32
+    used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..]);
+    used += world.emit_camp_inspector(width, height, &mut quads[used..]);
+    used as i32
 }
 
 /// Advance the active lab using a caller-owned monotonic timestamp in
@@ -331,7 +339,7 @@ mod tests {
             assert_eq!(tap(view), 3);
             choose(view, terrain_toolbar::TOOL_CAMP);
             assert_eq!(tap(view), 3);
-            assert_eq!(tap(view), -5);
+            assert_eq!(tap(view), 2); // toggles the existing camp without a simulation edit
             choose(view, terrain_toolbar::TOOL_STEP);
             for _ in 0..3 { assert_eq!(tap(view), 3); }
             let dry = save(view);
@@ -371,6 +379,59 @@ mod tests {
             assert_eq!(tap(reopened), 3);
             assert_eq!(restore(&save(reopened)).unwrap().camp.unwrap().ledger().food.stored, 18);
             dm_world_destroy(reopened);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn inspect_existing_camp_from_pan_without_mutating_the_save_and_show_live_hazard() {
+        use demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
+        const H: i32 = 1174;
+        const W: i32 = 588;
+        unsafe {
+            let view = dm_world_create();
+            let choose = |id| {
+                let (x, y) = (0..H).rev().step_by(4).find_map(|y|
+                    (0..W).step_by(4).find_map(|x|
+                        (terrain_toolbar::hit(W, H, x as f32, y as f32) == Some(Some(id)))
+                            .then_some((x as f32, y as f32)))).unwrap();
+                assert_eq!(dm_world_tap(view, W, H, x, y), 2);
+            };
+            let capture = || {
+                let mut bytes = vec![0; MAX_WORLD_SNAPSHOT_BYTES];
+                let n = dm_world_snapshot(view, bytes.as_mut_ptr(), bytes.len() as i32);
+                assert!(n > 0);
+                bytes.truncate(n as usize);
+                bytes
+            };
+            let panel = |w, h| {
+                let mut quads = vec![[0.; 16]; crate::camp_panel::MAX_QUADS];
+                let n = (&*view).emit_camp_inspector(w, h, &mut quads);
+                quads.truncate(n);
+                quads
+            };
+            let center = || dm_world_tap(view, W, H, W as f32 * 0.5, H as f32 * 0.5);
+            choose(terrain_toolbar::TOOL_CAMP);
+            assert_eq!(center(), 3);
+            let original = capture();
+            let open = panel(W, H);
+            assert!(!open.is_empty());
+            assert!(!panel(2076, 2152).is_empty());
+            let (x, y) = (W as f32 * 0.5, (0..H).find(|&y|
+                crate::camp_panel::contains(W, H, W as f32 * 0.5, y as f32)).unwrap() as f32);
+            assert_eq!(dm_world_tap(view, W, H, x, y), 2);
+            assert!(panel(W, H).is_empty());
+            choose(0);
+            assert_eq!(center(), 2);
+            assert_eq!(capture(), original);
+            assert_eq!(panel(W, H), open);
+            choose(terrain_toolbar::TOOL_RAIN);
+            assert_eq!(center(), 3);
+            // Rain is immediate and does not imply a tick or change stored food.
+            let dry = demiurge_core::settlement_snapshot::restore(&original).unwrap();
+            let wet = demiurge_core::settlement_snapshot::restore(&capture()).unwrap();
+            assert_eq!(dry.camp, wet.camp);
+            assert_ne!(panel(W, H), open);
             dm_world_destroy(view);
         }
     }

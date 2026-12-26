@@ -180,6 +180,14 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
     }
 }
 
+pub(crate) fn quad_count(width:i32,height:i32,selected:u8,rate:Option<SimRate>)->usize {
+    let Some(l)=layout(width,height) else {return 0};
+    if selected>=TOOL_COUNT || selected==ACTION_TIME {return 0;}
+    let mut size=Writer {out:None,count:0};
+    emit(&l,selected,rate,&mut size);
+    if size.count>TOOLBAR_MAX_QUADS {0} else {size.count}
+}
+
 /// Returns zero and leaves the destination untouched on invalid or short input.
 pub fn compose(width:i32,height:i32,selected:u8,rate:Option<SimRate>,out:&mut [[f32;16]])->usize {
     let Some(l)=layout(width,height) else {return 0};

@@ -10,7 +10,7 @@ use crate::{
 use demiurge_core::{
     biome_field::Biome,
     lab_snapshot, settlement_snapshot,
-    settlement::Settlement,
+    settlement::{CampCondition, Settlement},
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
     sim_clock::{SimClock, SimRate},
@@ -73,6 +73,7 @@ pub struct WorldView {
     surface: Option<SurfaceRegion>,
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
     camp: Option<Settlement>,
+    camp_inspector_open: bool,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
@@ -99,6 +100,7 @@ impl WorldView {
             surface: None,
             wildlife: None,
             camp: None,
+            camp_inspector_open: false,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
@@ -158,6 +160,7 @@ impl WorldView {
         self.surface = surface;
         self.wildlife = wildlife;
         self.camp = restored.camp;
+        self.camp_inspector_open = false;
         self.camera = camera;
         self.surface_revision = 0;
         self.clock = SimClock::default();
@@ -192,7 +195,49 @@ impl WorldView {
             self.camp = Some(camp);
             self.surface_revision = revision;
         }
+        self.camp_inspector_open = true;
         Some(())
+    }
+
+    pub(crate) fn toggle_camp_inspector_at_tile(&mut self, x: u16, y: u16) -> bool {
+        if self.camp.as_ref().is_some_and(|camp| camp.site() == (x, y)) {
+            self.camp_inspector_open = !self.camp_inspector_open;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn dismiss_camp_inspector_at_pixel(
+        &mut self, width: i32, height: i32, x: f32, y: f32,
+    ) -> bool {
+        if self.camp_inspector_open && crate::camp_panel::contains(width, height, x, y) {
+            self.camp_inspector_open = false;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }
+
+    pub(crate) fn emit_camp_inspector(
+        &self, width: i32, height: i32, out: &mut [[f32; 16]],
+    ) -> usize {
+        if !self.camp_inspector_open { return 0; }
+        let (Some(camp), Some(region)) = (&self.camp, &self.surface) else { return 0; };
+        let status: &[u8] = match camp.condition(region) {
+            CampCondition::Safe => b"CAMP SAFE",
+            CampCondition::Flooded => b"FLOODED",
+            CampCondition::Fire => b"FIRE",
+            CampCondition::Lava => b"LAVA",
+            CampCondition::StoresEmpty => b"FOOD EMPTY",
+            CampCondition::Empty => b"CAMP EMPTY",
+            CampCondition::NoStocks => b"NO STOCKS",
+            CampCondition::RouteCut => b"ROUTE CUT",
+            CampCondition::Unavailable => return 0,
+        };
+        let ledger = camp.ledger();
+        crate::camp_panel::compose(width, height, camp.population(), camp.houses(),
+            ledger.food.stored, ledger.wood.stored, status, out)
     }
 
     pub(crate) fn emit_camp(

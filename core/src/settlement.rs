@@ -31,6 +31,22 @@ pub enum SettlementError {
     NonconsecutiveTick,
 }
 
+/// Read-only assessment of the site and current gathering access, not the
+/// outcome of the last turn or a prediction of the next turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CampCondition {
+    Safe,
+    Flooded,
+    Fire,
+    Lava,
+    /// The camp can gather something but currently has no stored food.
+    StoresEmpty,
+    Empty,
+    NoStocks,
+    RouteCut,
+    Unavailable,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResourceLedger {
     pub initial: u16,
@@ -78,11 +94,18 @@ impl Stock {
         self.initial - self.lost - self.gathered
     }
 
+    fn observed_loss(self, live_capacity: u16) -> u16 {
+        // Fire can remove only material that has not already been taken.
+        self.initial.saturating_sub(live_capacity)
+            .min(self.initial - self.gathered).max(self.lost)
+    }
+
     fn observe(&mut self, live_capacity: u16) {
-        // Terrain and the camp share the physical substrate. If a fire
-        // destroys part of it, it can only remove material not already taken.
-        self.lost = (self.initial - live_capacity.min(self.initial))
-            .min(self.initial - self.gathered).max(self.lost);
+        self.lost = self.observed_loss(live_capacity);
+    }
+
+    fn available_at(self, live_capacity: u16) -> u16 {
+        self.initial - self.gathered - self.observed_loss(live_capacity)
     }
 
     fn take(&mut self, limit: u16) -> u16 {
@@ -171,13 +194,52 @@ impl Settlement {
     pub fn population(&self) -> u8 { self.population }
     pub fn houses(&self) -> u8 { self.houses }
 
+    /// Inspect live tiles at the camp's current tick, including paused brush
+    /// edits. Precedence: wrong lab/tick; site lava, flames, or deep water;
+    /// no residents; no useful field stock; all such stock cut off; no
+    /// stored food; safe. Wood only counts if another shelter can be built.
+    /// A cut route is diagnosed using the same four-connected traversal as
+    /// gathering. No history is advanced and no stock ledger is changed.
+    pub fn condition(&self, region: &SurfaceRegion) -> CampCondition {
+        use CampCondition::*;
+        if !self.lab_matches(region) || self.tick != region.tick_count() {
+            return Unavailable;
+        }
+        let Some(site) = region.tile(self.site.0, self.site.1) else { return Unavailable; };
+        if site.lava > 0 { return Lava; }
+        if site.burning { return Fire; }
+        if site.water > u16::from(WADE_MAX) { return Flooded; }
+        if self.population == 0 { return Empty; }
+
+        let eligible = self.cells.map(|cell| cell.and_then(|cell| region.tile(cell.x, cell.y))
+            .is_some_and(passable));
+        let reachable = Self::gathering_routes(eligible);
+        let mut any_stock = false;
+        for (i, cell) in self.cells.iter().enumerate() {
+            let Some(cell) = cell else { continue; };
+            let Some(tile) = region.tile(cell.x, cell.y) else { return Unavailable; };
+            let (food, wood) = capacity(cell.biome, tile);
+            let useful = cell.food.available_at(food) > 0
+                || (self.houses < MAX_HOUSES && cell.wood.available_at(wood) > 0);
+            if useful && reachable[i] {
+                return if self.ledger().food.stored == 0 { StoresEmpty } else { Safe };
+            }
+            any_stock |= useful;
+        }
+        if any_stock { RouteCut } else { NoStocks }
+    }
+
+    fn lab_matches(&self, region: &SurfaceRegion) -> bool {
+        region.origin() == self.origin && self.cells.iter().flatten().all(|cell| {
+            region.baseline_biome(cell.x, cell.y) == Some(cell.biome)
+                && region.baseline_tile(cell.x, cell.y) == Some(&cell.activation)
+        })
+    }
+
     /// Consume one already-completed Surface Lab tick. Rejected calls make
     /// no mutation; polling and rendering cannot advance the economy.
     pub fn step(&mut self, region: &SurfaceRegion) -> Result<SettlementTick, SettlementError> {
-        if region.origin() != self.origin || self.cells.iter().flatten().any(|cell| {
-            region.baseline_biome(cell.x, cell.y) != Some(cell.biome)
-                || region.baseline_tile(cell.x, cell.y) != Some(&cell.activation)
-        }) {
+        if !self.lab_matches(region) {
             return Err(SettlementError::WrongLab);
         }
         if self.tick.checked_add(1) != Some(region.tick_count()) {
@@ -239,6 +301,10 @@ impl Settlement {
             }
         }
 
+        Self::gathering_routes(eligible)
+    }
+
+    fn gathering_routes(eligible: [bool; CELLS]) -> [bool; CELLS] {
         let mut seen = [false; CELLS];
         if !eligible[CENTER] { return seen; }
         let mut queue = [0; CELLS];
@@ -324,6 +390,56 @@ mod tests {
         let y1 = (y + 5).min(511);
         terrain.paint((y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x,y))), biome).unwrap();
         SurfaceRegion::new(&terrain, x, y).unwrap()
+    }
+
+    #[test]
+    fn inspection_reads_paused_hazards_and_does_not_consume_stocks() {
+        use CampCondition::*;
+        let mut lab = painted(14, (X,Y), Biome::Forest);
+        let mut camp = Settlement::found(&lab, X, Y).unwrap();
+        assert_eq!(camp.condition(&lab), StoresEmpty);
+        lab.step(Weather::default()).unwrap();
+        assert_eq!(camp.condition(&lab), Unavailable);
+        camp.step(&lab).unwrap();
+        assert_eq!(camp.condition(&lab), Safe);
+        let pristine = camp.checkpoint_bytes();
+        let mut flooded = lab.clone();
+        flooded.rain(X, Y, 40).unwrap();
+        assert_eq!(camp.condition(&flooded), Flooded);
+        let mut burning = lab.clone();
+        burning.inject(X, Y, SurfaceInput::Ignite, 1).unwrap();
+        assert_eq!(camp.condition(&burning), Fire);
+        lab.inject(X, Y, SurfaceInput::Lava, 12).unwrap();
+        assert_eq!(camp.condition(&lab), Lava);
+        assert_eq!(camp.checkpoint_bytes(), pristine);
+        assert_eq!(camp.condition(&painted(14, (X,Y), Biome::Grass)), Unavailable);
+    }
+
+    #[test]
+    fn route_cut_requires_live_stocks_and_no_reachable_stock() {
+        use CampCondition::*;
+        let mut terrain = TerrainEdits::new(77);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
+        let lab = SurfaceRegion::new(&terrain, X, Y).unwrap();
+        let mut empty = Settlement::found(&lab, X, Y).unwrap();
+        assert_eq!(empty.condition(&lab), NoStocks);
+        empty.population = 0;
+        assert_eq!(empty.condition(&lab), Empty);
+
+        terrain.paint([(X+1,Y+1),(X+2,Y+1)], Biome::Forest).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain, X, Y).unwrap();
+        let camp = Settlement::found(&lab, X, Y).unwrap();
+        assert_eq!(camp.condition(&lab), StoresEmpty);
+        for (x,y) in [(X-1,Y),(X+1,Y),(X,Y-1)] {
+            lab.inject(x, y, SurfaceInput::Water, 40).unwrap();
+        }
+        // The dry south approach still reaches both trees.
+        assert_eq!(camp.condition(&lab), StoresEmpty);
+        lab.inject(X, Y+1, SurfaceInput::Water, 40).unwrap();
+        assert!(passable(lab.tile(X+1,Y+1).unwrap()));
+        assert_eq!(camp.condition(&lab), RouteCut);
+        assert_eq!(camp.tick_count(), 0);
+        assert_eq!(camp.ledger().wood.harvested, 0);
     }
 
     #[test]

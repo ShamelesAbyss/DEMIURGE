@@ -63,3 +63,17 @@ The existing example's 300-unit Rain is a separate stress fixture, not a
 phone input. Tool dispatch, Vulkan-bound quad data and native save/restore
 are exercised in host tests. This branch by itself does not establish
 Android presentation, Home-return, or physical foldable behavior.
+
+## Camp inspector
+
+Founding a camp opens its read-only Vulkan HUD. With **PAN** or **CAMP**
+selected, tap the camp tile to reopen it; tap the panel to dismiss it.
+With **RAIN**, **IGNITE**, or **STEP** selected, tapping the ground still
+uses the selected world tool. The panel shows residents, shelters, food,
+wood and the current camp or supply condition. Rain can show **FLOODED**
+before Step: it reports current hazards, not a harvest that has already
+happened. **ROUTE CUT** means stock survives somewhere in the nearby
+field, but no stock-bearing tile is reachable now. **NO STOCKS** means
+no useful harvest remains, not necessarily that stored supplies are gone.
+Opening and closing the panel does not tick or write world state. It is
+closed on reload, and the DME3 save format is unchanged.
