@@ -101,6 +101,15 @@ impl SurfaceGrid {
         self.pour(x, y, amount, Fluid::Water)
     }
 
+    /// Remove water only from one valid cell, returning the exact quantity.
+    pub(crate) fn remove_water(&mut self, x: u16, y: u16, limit: u16) -> Option<u16> {
+        if x >= self.width || y >= self.height { return None; }
+        let tile = &mut self.tiles[usize::from(x) + usize::from(y) * usize::from(self.width)];
+        let removed = tile.water.min(limit);
+        tile.water -= removed;
+        Some(removed)
+    }
+
     /// Add lava to one valid cell, returning the quantity accepted.
     pub fn pour_lava(&mut self, x: u16, y: u16, amount: u16) -> Option<u16> {
         self.pour(x, y, amount, Fluid::Lava)

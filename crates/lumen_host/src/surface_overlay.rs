@@ -1,6 +1,6 @@
 //! Convert a changed local simulation cell to a real procedural atlas tile.
 use demiurge_core::{biome_field::Biome, surface_dynamics::SurfaceTile};
-use crate::climate_view::atlas_id;
+use crate::{climate_view::atlas_id, terrain_atlas::{blend, field}};
 
 pub const FIRE_ID: i16 = 41;
 pub const ASH_ID: i16 = 42;
@@ -19,6 +19,50 @@ pub fn visible_tile(base: &SurfaceTile, now: &SurfaceTile) -> Option<i16> {
     if now.water == 0 && base.water > 0 { return Some(atlas_id(Biome::Sand)); }
     if now.lava == 0 && base.lava > 0 { return Some(COOLED_STONE_ID); }
     None
+}
+
+fn exposed_ground(x: usize, y: usize, grain: u8, ash: bool) -> [u8; 4] {
+    // Periodic multi-scale fields only run while the startup atlas is filled.
+    // Keep cooled crust blue-slate and ash warmer and drier; neither borrows
+    // the living hazard colors. Vary tone across flakes instead of flat fill.
+    let broad = field(x, y, 8, if ash { 201 } else { 321 });
+    let detail = field(x, y, 4, if ash { 263 } else { 347 });
+    let variation = i32::from(grain) - 11;
+    let color = if ash {
+        let loam = blend([58, 54, 50], [125, 111, 91],
+            (broad * 3 + detail * 2) / 5 + variation);
+        let crease = (detail - broad).abs();
+        if crease > 54 {
+            blend(loam, [60, 49, 43], (crease - 53).min(75))
+        } else {
+            loam
+        }
+    } else {
+        let depth = (broad * 2 + detail * 3) / 5;
+        let band = match depth {
+            0..=103 => 57,
+            104..=133 => 91,
+            134..=161 => 123,
+            _ => 151,
+        };
+        let plate = blend([53, 67, 80], [130, 147, 156], band + variation / 2);
+        // Deliberately broken hairline fissures, not a repeating full-width
+        // diagonal. Each tuple is a native (x,y), with a one-pixel bevel below.
+        let cracks = [(3,4),(4,5),(5,5),(6,6),(6,7),
+                      (14,3),(15,3),(15,4),(16,5),(17,5),
+                      (9,11),(9,12),(10,13),(11,13),(12,14),
+                      (19,14),(20,15),(21,15),(22,16),(22,17),
+                      (2,19),(3,19),(4,20),(4,21),(5,22),
+                      (14,20),(15,20),(16,19),(17,19)];
+        if cracks.contains(&(x,y)) {
+            blend(plate, [46, 58, 69], 121)
+        } else if y > 0 && cracks.contains(&(x,y-1)) {
+            blend(plate, [133, 150, 155], 75)
+        } else {
+            plate
+        }
+    };
+    [color[0], color[1], color[2], 255]
 }
 
 /// Patterned opaque texture cells for burning, ash and cooled lava. The
@@ -40,9 +84,7 @@ pub fn compose(rgba: &mut [u8]) -> bool {
                     FIRE_ID if (x * 7 + y * 3 + y * y) % 19 < 5 => [238, 98 + grain, 26, 255],
                     FIRE_ID if (x * 11 + y * 13) % 31 < 4 => [245, 176 + grain, 62, 255],
                     FIRE_ID => [61 + grain, 32 + grain / 2, 37, 255],
-                    ASH_ID => [39 + grain, 35 + grain, 44 + grain, 255],
-                    _ if (x * 3 + y * 2 + x / 3) % 17 < 2 => [41, 46, 61, 255],
-                    _ => [74 + grain, 81 + grain, 96 + grain, 255],
+                    _ => exposed_ground(x, y, grain, id == ASH_ID),
                 };
                 let offset = ((oy + ay) * W + ox + ax) * 4;
                 rgba[offset..offset + 4].copy_from_slice(&pixel);
@@ -72,6 +114,31 @@ mod tests {
         assert_eq!(rgba(a, b)[3], 255);
         let (a, b) = origin(40);
         assert_eq!(rgba(a, b), [0; 4]);
+    }
+
+    #[test]
+    fn ash_and_cool_crust_have_distinct_color_temperature_and_depth() {
+        let mut a = vec![0x19; 448 * 420 * 4];
+        let mut b = a.clone();
+        assert!(compose(&mut a));
+        assert!(compose(&mut b));
+        assert_eq!(a, b);
+        for (id, warm) in [(ASH_ID, true),(COOLED_STONE_ID,false)] {
+            let ox = id as usize % 16 * 28;
+            let oy = id as usize / 16 * 28;
+            let mut values = [false; 256];
+            for y in 0..28 {
+                for x in 0..28 {
+                    let p = ((oy + y) * 448 + ox + x) * 4;
+                    let q = ((oy + y.clamp(2,25)) * 448 + ox + x.clamp(2,25)) * 4;
+                    assert_eq!(&a[p..p+4], &a[q..q+4]);
+                    assert_eq!(a[p+3], 255);
+                    assert_eq!(a[p] >= a[p+2], warm);
+                    values[a[p] as usize] = true;
+                }
+            }
+            assert!(values.into_iter().filter(|&x| x).count() >= 24);
+        }
     }
 
     #[test]

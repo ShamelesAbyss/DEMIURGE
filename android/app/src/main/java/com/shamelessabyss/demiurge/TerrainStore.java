@@ -19,6 +19,7 @@ import java.util.concurrent.ThreadFactory;
 /** App-private, ordered world persistence. This class never owns or calls a JNI handle. */
 final class TerrainStore {
     static final int MAX_PAYLOAD_BYTES = 98_116; // DME3 Rust envelope maximum; DME1 and DME2 still readable
+    static final String RECOVERY_NAME = "demiurge-before-restore-v1.dme";
     private static final String SAVE_NAME = "demiurge-terrain-v1.dme";
     private static TerrainStore instance;
 
@@ -38,6 +39,12 @@ final class TerrainStore {
             this.bytes = bytes;
             this.writeBlocked = writeBlocked;
         }
+    }
+
+    enum RestoreResult { REPLACED, RECOVERY_FAILED, ROLLED_BACK, UNCERTAIN, BLOCKED }
+
+    interface RestoreListener {
+        void onRestored(long session, RestoreResult result);
     }
 
     interface LoadListener {
@@ -76,6 +83,7 @@ final class TerrainStore {
 
     private final File directory;
     private final AtomicFile file;
+    private final AtomicFile recovery;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -90,12 +98,14 @@ final class TerrainStore {
     // Kept for this process; a true cold start revalidates the on-disk bytes.
     private boolean writesBlocked;
     private boolean drainScheduled;
+    private boolean restoreQueued;
     // Read and written only on the main looper.
     private long currentSession;
 
     private TerrainStore(File directory) {
         this.directory = directory;
         file = directory == null ? null : new AtomicFile(new File(directory, SAVE_NAME));
+        recovery = directory == null ? null : new AtomicFile(new File(directory, RECOVERY_NAME));
     }
 
     long load(LoadListener listener) {
@@ -132,7 +142,7 @@ final class TerrainStore {
             return false;
         }
         synchronized (writeLock) {
-            if (writesBlocked) return false;
+            if (writesBlocked || restoreQueued) return false;
             pendingWrite = new Write(session, bytes, error);
             if (!drainScheduled) {
                 drainScheduled = true;
@@ -147,6 +157,65 @@ final class TerrainStore {
         return true;
     }
 
+    /**
+     * Queue a confirmed replacement. Both arrays must have already been
+     * validated by Rust; ownership transfers and the caller must not mutate them.
+     * Earlier saves and later loaders are serialized on the same worker. A
+     * later Activity sees the committed disk state, never applies the old callback.
+     */
+    boolean replaceConfirmed(long session, byte[] current, byte[] incoming, RestoreListener callback) {
+        if (!isCurrent(session) || callback == null
+                || !WorldBackup.isSnapshot(current) || !WorldBackup.isSnapshot(incoming)
+                || Arrays.equals(current, incoming)) return false;
+        synchronized (writeLock) {
+            if (writesBlocked || restoreQueued) return false;
+            restoreQueued = true;
+            io.execute(new Runnable() {
+                @Override public void run() {
+                    final RestoreResult result = replaceOnWorker(current, incoming);
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            synchronized (writeLock) { restoreQueued = false; }
+                            if (isCurrent(session)) callback.onRestored(session, result);
+                        }
+                    });
+                }
+            });
+        }
+        return true;
+    }
+
+    private RestoreResult replaceOnWorker(byte[] current, byte[] incoming) {
+        synchronized (writeLock) {
+            if (writesBlocked) return RestoreResult.BLOCKED;
+        }
+        if (!write(recovery, RECOVERY_NAME, current)) return RestoreResult.RECOVERY_FAILED;
+        if (write(file, SAVE_NAME, incoming)) return RestoreResult.REPLACED;
+        // A rename or readback can fail after bytes have reached the primary
+        // path. Put back the exact verified old live world, not an older save.
+        if (write(file, SAVE_NAME, current)) return RestoreResult.ROLLED_BACK;
+        synchronized (writeLock) {
+            writesBlocked = true;
+            pendingWrite = null;
+        }
+        return RestoreResult.UNCERTAIN;
+    }
+
+    /** Read only the last prior live world, never an external path. */
+    void inspectRecovery(long session, LoadListener callback) {
+        if (!isCurrent(session) || callback == null) return;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                final ReadResult result = read(recovery, RECOVERY_NAME);
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        if (isCurrent(session)) callback.onLoaded(session, result);
+                    }
+                });
+            }
+        });
+    }
+
     private void drainWrites() {
         // Drain all coalesced writes before a newer Activity's queued load can run.
         for (;;) {
@@ -159,7 +228,7 @@ final class TerrainStore {
                     return;
                 }
             }
-            if (!write(work.bytes)) {
+            if (!write(file, SAVE_NAME, work.bytes)) {
                 synchronized (writeLock) {
                     writesBlocked = true;
                     pendingWrite = null;
@@ -179,9 +248,11 @@ final class TerrainStore {
         }
     }
 
-    private ReadResult read() {
-        if (file == null) return new ReadResult(State.UNREADABLE, null);
-        try (FileInputStream input = file.openRead()) {
+    private ReadResult read() { return read(file, SAVE_NAME); }
+
+    private ReadResult read(AtomicFile target, String name) {
+        if (target == null) return new ReadResult(State.UNREADABLE, null);
+        try (FileInputStream input = target.openRead()) {
             byte[] chunk = new byte[8192];
             ByteArrayOutputStream payload = new ByteArrayOutputStream();
             int read;
@@ -195,21 +266,21 @@ final class TerrainStore {
             return bytes.length == 0 ? new ReadResult(State.CORRUPT, null)
                     : new ReadResult(State.LOADED, bytes);
         } catch (FileNotFoundException e) {
-            return classifyMissing();
+            return classifyMissing(name);
         } catch (IOException | SecurityException e) {
             return new ReadResult(State.UNREADABLE, null);
         }
     }
 
-    private ReadResult classifyMissing() {
+    private ReadResult classifyMissing(String filename) {
         // openRead() also reports inaccessible files as FileNotFoundException.
         // Only a readable directory with no AtomicFile entries proves absence.
         try {
             String[] names = directory.list();
             if (names != null) {
                 for (String name : names) {
-                    if (name.equals(SAVE_NAME) || name.equals(SAVE_NAME + ".new")
-                            || name.equals(SAVE_NAME + ".bak")) {
+                    if (name.equals(filename) || name.equals(filename + ".new")
+                            || name.equals(filename + ".bak")) {
                         return new ReadResult(State.UNREADABLE, null);
                     }
                 }
@@ -221,20 +292,20 @@ final class TerrainStore {
         return new ReadResult(State.UNREADABLE, null);
     }
 
-    private boolean write(byte[] bytes) {
-        if (file == null) return false;
+    private boolean write(AtomicFile target, String filename, byte[] bytes) {
+        if (target == null) return false;
         FileOutputStream stream = null;
         try {
-            stream = file.startWrite();
+            stream = target.startWrite();
             stream.write(bytes);
             stream.getFD().sync();
-            file.finishWrite(stream);
+            target.finishWrite(stream);
             stream = null;
             // AtomicFile reports some rename/fsync failures only in its own log.
-            ReadResult verify = read();
+            ReadResult verify = read(target, filename);
             return verify.state == State.LOADED && Arrays.equals(bytes, verify.bytes);
         } catch (IOException | SecurityException e) {
-            if (stream != null) file.failWrite(stream);
+            if (stream != null) target.failWrite(stream);
             return false;
         }
     }

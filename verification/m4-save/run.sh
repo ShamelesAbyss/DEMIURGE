@@ -15,3 +15,4 @@ mapfile -d '' -t stubs < <(find "$here/src" -type f -name '*.java' -print0 | sor
 "$java" -cp "$out" com.shamelessabyss.demiurge.TestStore
 "$java" -cp "$out" com.shamelessabyss.demiurge.TestBackup
 "$java" -cp "$out" com.shamelessabyss.demiurge.TestBackupInspector
+"$java" -cp "$out" com.shamelessabyss.demiurge.TestRestore

@@ -3,7 +3,7 @@
 pub const TOOLBAR_MAX_QUADS: usize = 752;
 use demiurge_core::sim_clock::SimRate;
 
-pub const TOOL_COUNT: u8 = 12;
+pub const TOOL_COUNT: u8 = 13;
 pub const ACTION_TIME: u8 = 7;
 pub const TOOL_STEP: u8 = 4;
 pub const TOOL_GRAZER: u8 = 5;
@@ -13,6 +13,7 @@ pub const TOOL_IGNITE: u8 = 9;
 pub const TOOL_CAMP: u8 = 10;
 /// Momentary file-picker action; never a selected world brush.
 pub const ACTION_BACKUP: u8 = 11;
+pub const TOOL_DRAIN: u8 = 12;
 
 pub(crate) fn is_selectable(tool: u8) -> bool {
     tool < TOOL_COUNT && !matches!(tool, ACTION_TIME | ACTION_BACKUP)
@@ -25,14 +26,14 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP", b"BACKUP"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP", b"BACKUP", b"DRAIN"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
     [1.00, 0.75, 0.40, 1.0], [0.94, 0.82, 0.54, 1.0],
     [0.87, 0.60, 0.87, 1.0], [0.51, 0.81, 0.85, 1.0],
     [0.54, 0.84, 1.00, 1.0], [1.00, 0.66, 0.32, 1.0], [0.87, 0.71, 0.52, 1.0],
-    [0.60, 0.83, 0.89, 1.0],
+    [0.60, 0.83, 0.89, 1.0], [0.51, 0.96, 0.78, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
@@ -55,6 +56,9 @@ const ICONS: [[u16; 9]; COUNT] = [
     [0b000010000, 0b000010000, 0b010010010,    // down arrow into an archive tray
      0b001010100, 0b000111000, 0b000010000,
      0b100000001, 0b100000001, 0b111111111],
+    [0b111111111, 0b011111110, 0b001111100,    // funnel with drops below its outlet
+     0b000111000, 0b000010000, 0b000010000,
+     0b000000000, 0b001010100, 0b000101000],
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -72,16 +76,17 @@ struct Layout { panel: Rect, buttons: [Rect; COUNT], bw: i32, bh: i32 }
 fn layout(w: i32, h: i32) -> Option<Layout> {
     if !(128..=65_536).contains(&w) || !(110..=65_536).contains(&h) { return None; }
     let short = w.min(h);
-    // Six 48px-wide hit targets fit a 320px phone with the tight margins.
     let (edge, pad, gap) = if w < 360 || h < 120 { (4, 3, 3) } else {
         ((short/30).clamp(5,28), (short/78).clamp(4,15), (short/88).clamp(3,14))
     };
-    // Preserve finger-sized targets on compact phones. Extremely small test
-    // surfaces still get clipping-free icon-only tools.
     let inner_width = (w-2*edge).min(940) - 2*pad;
     let wide_bw = (inner_width-(COUNT as i32-1)*gap) / COUNT as i32;
-    let rows = if w >= 600 && wide_bw >= 48 { 1 } else { 2 };
-    let count = if rows == 1 { COUNT as i32 } else { 6 };
+    // Keep the old tools and Drain available together without a hidden mode.
+    // In compact portrait, the old two rows stay in their original places;
+    // Drain sits in the centered top row. Very short windows stay two rows.
+    let compact = wide_bw < 48 && h >= 288;
+    let count = if wide_bw >= 48 { COUNT as i32 } else if compact { 6 } else { 7 };
+    let rows = (COUNT as i32 + count - 1) / count;
     let gaps = (count-1)*gap;
     let bw = (inner_width - gaps) / count;
     let bh = (short*11/100).clamp(49,117).min((h-edge-2*pad-(rows-1)*gap)/rows);
@@ -93,10 +98,14 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     let panel = Rect { x0, y0, x1:x0+pw, y1 };
     let buttons = core::array::from_fn(|i| {
         let i=i as i32;
-        let row=i/count;
-        let row_count=count.min(COUNT as i32-row*count);
+        let (row, col, row_count) = if compact {
+            if i == i32::from(TOOL_DRAIN) { (0,0,1) } else { (i/count+1,i%count,count) }
+        } else {
+            let row = i / count;
+            (row, i % count, count.min(COUNT as i32 - row * count))
+        };
         let row_width=row_count*bw+(row_count-1)*gap;
-        let x0=(w-row_width)/2+i%count*(bw+gap);
+        let x0=(w-row_width)/2+col*(bw+gap);
         let y0=panel.y0+pad+row*(bh+gap);
         Rect { x0, y0, x1:x0+bw, y1:y0+bh }
     });
@@ -145,7 +154,7 @@ impl Writer<'_> {
 
 fn letter(c:u8)->[u16;7] {
     match c {
-        b'A'=>[14,17,17,31,17,17,17], b'B'=>[30,17,17,30,17,17,30], b'C'=>[14,17,16,16,16,17,14], b'E'=>[31,16,16,30,16,16,31],
+        b'A'=>[14,17,17,31,17,17,17], b'B'=>[30,17,17,30,17,17,30], b'C'=>[14,17,16,16,16,17,14], b'D'=>[30,17,17,17,17,17,30], b'E'=>[31,16,16,30,16,16,31],
         b'F'=>[31,16,16,30,16,16,16], b'K'=>[17,18,20,24,20,18,17], b'L'=>[16,16,16,16,16,16,31],
         b'N'=>[17,25,25,21,19,19,17], b'O'=>[14,17,17,17,17,17,14],
         b'P'=>[30,17,17,30,16,16,16], b'R'=>[30,17,17,30,20,18,17],
@@ -362,9 +371,9 @@ mod tests {
     }
 
     #[test]
-    fn backup_is_an_unselected_action_with_six_targets_per_compact_row() {
+    fn backup_stays_an_unselected_action_in_all_layouts() {
         let i = usize::from(ACTION_BACKUP);
-        assert_eq!(i, COUNT - 1);
+        assert_eq!(i, 11);
         assert_eq!(NAMES[i], b"BACKUP");
         assert!(!is_selectable(ACTION_BACKUP));
         assert!(ICONS[..i].iter().all(|icon| *icon != ICONS[i]));
@@ -373,11 +382,6 @@ mod tests {
             let l = layout(w, h).unwrap();
             let b = l.buttons[i];
             assert!(b.x1-b.x0 >= 48 && b.y1-b.y0 >= 48);
-            if w <= 588 {
-                assert_eq!(l.buttons.iter().filter(|k| k.y0 == l.buttons[0].y0).count(), 6);
-                assert_eq!(l.buttons.iter().filter(|k| k.y0 == b.y0).count(), 6);
-                assert_ne!(l.buttons[0].y0, b.y0);
-            }
             assert_eq!(hit(w,h,(b.x0+b.x1) as f32/2.,(b.y0+b.y1) as f32/2.),
                 Some(Some(ACTION_BACKUP)));
             let mut quads = [[0.;16];TOOLBAR_MAX_QUADS];
@@ -388,6 +392,32 @@ mod tests {
                 && q[1]>=b.y0 as f32 && q[3]<=b.y1 as f32));
             assert_eq!(quad_count(w,h,ACTION_BACKUP,None), 0);
             assert_eq!(compose(w,h,ACTION_BACKUP,None,&mut quads), 0);
+        }
+    }
+
+    #[test]
+    fn drain_label_and_icon_are_distinct_and_every_tool_remains_reachable() {
+        let i = usize::from(TOOL_DRAIN);
+        assert_eq!(NAMES[i], b"DRAIN");
+        assert!(NAMES[i].iter().all(|&c| letter(c) != [0;7]));
+        assert!(ICONS[..i].iter().all(|x| *x != ICONS[i]));
+        for (w,h) in [(320,640), (588,1174), (600,110), (900,320), (1076,1631), (2076,2152)] {
+            let l = layout(w,h).unwrap();
+            let mut quads = [[0.;16];TOOLBAR_MAX_QUADS];
+            let n = compose(w,h,TOOL_DRAIN,Some(SimRate::Paused),&mut quads);
+            assert!(n > 0);
+            if w <= 588 {
+                assert!(l.buttons[i].y1 < l.buttons[0].y0);
+                assert_eq!(l.buttons[0].y0, l.buttons[5].y0);
+                assert_eq!(l.buttons[6].y0, l.buttons[11].y0);
+            }
+            for (tool,b) in l.buttons.iter().enumerate() {
+                assert!(b.x1-b.x0>=48 && b.y1-b.y0>=48);
+                assert_eq!(hit(w,h,(b.x0+b.x1) as f32/2.,(b.y0+b.y1) as f32/2.),
+                    Some(Some(tool as u8)));
+            }
+            assert!(quads[..n].iter().any(|q| q[..4]==border(l.buttons[i]) && q[8..12]==AMBER));
+            assert!(quads[..n].iter().any(|q| q[8..12]==COLORS[i]));
         }
     }
 

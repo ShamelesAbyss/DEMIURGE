@@ -1,8 +1,8 @@
 //! Small, read-only camp HUD drawn with the existing Vulkan solid-quad path.
 
-pub(crate) const MAX_QUADS: usize = 260;
+pub(crate) const MAX_QUADS: usize = 380;
 const CELLS_W: i32 = 88;
-const CELLS_H: i32 = 27;
+const CELLS_H: i32 = 34;
 const BORDER: [f32; 4] = [0.67, 0.53, 0.31, 1.0];
 const PANEL: [f32; 4] = [0.042, 0.057, 0.073, 1.0];
 const LABEL: [f32; 4] = [0.72, 0.78, 0.82, 1.0];
@@ -154,7 +154,22 @@ const HAZARDS: [&[u8]; 8] = [
     b"NO STOCKS", b"ROUTE CUT", b"NO FORAGE",
 ];
 
-fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8]) {
+fn supply_label(supply: demiurge_core::settlement::CampSupply) -> &'static [u8] {
+    use demiurge_core::settlement::CampSupply::*;
+    match supply {
+        Open(_) => b"ROUTE OPEN",
+        NoStock => b"NO STOCK",
+        FloodCut => b"FLOOD CUT",
+        RouteCut => b"ROUTE CUT",
+        ShelterCap => b"HOMES FULL",
+        SiteUnsafe => b"UNSAFE",
+        NoResidents => b"NO PEOPLE",
+        Unavailable => b"NO DATA",
+    }
+}
+
+fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>) {
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, CELLS_H);
     w.quad([l.x, l.y, right, bottom], BORDER);
@@ -170,18 +185,25 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
         w.word(x, y, label, LABEL);
         w.number(right, y, value);
     }
+    if let Some(traces) = traces {
+        use demiurge_core::settlement::CampSupply;
+        for (x, supply, rgba) in [(4, traces.food, crate::camp_routes::FOOD), (47, traces.wood, crate::camp_routes::WOOD)] {
+            let color = if matches!(supply, CampSupply::Open(_)) { rgba } else { HAZARD };
+            w.word(x, 20, supply_label(supply), color);
+        }
+    }
     let (status, color) = if HAZARDS.contains(&status) {
         (status, HAZARD)
     } else {
         (&b"CAMP SAFE"[..], SAFE)
     };
     let center = (CELLS_W - (status.len() as i32 * 4 - 1)) / 2;
-    w.word(center, 20, status, color);
+    w.word(center, 27, status, color);
 }
 
 /// Solid Lumen quads only. Return 0 for a viewport or buffer too small,
 /// leaving the caller's buffer unchanged.
-pub(crate) fn compose(
+pub(crate) fn compose_supply(
     width: i32,
     height: i32,
     population: u8,
@@ -189,19 +211,25 @@ pub(crate) fn compose(
     food: u16,
     wood: u16,
     status: &[u8],
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>,
     out: &mut [[f32; 16]],
 ) -> usize {
     let Some(layout) = Layout::new(width, height) else {
         return 0;
     };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw(&mut count, population, houses, food, wood, status);
+    draw(&mut count, population, houses, food, wood, status, traces);
     if count.count > MAX_QUADS || count.count > out.len() {
         return 0;
     }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw(&mut writer, population, houses, food, wood, status);
+    draw(&mut writer, population, houses, food, wood, status, traces);
     writer.count
+}
+
+#[cfg(test)]
+fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood: u16, status: &[u8], out: &mut [[f32; 16]]) -> usize {
+    compose_supply(width, height, population, houses, food, wood, status, None, out)
 }
 
 #[cfg(test)]
@@ -230,6 +258,21 @@ mod tests {
         }
         assert_eq!(compose(280, 240, 0, 0, 0, 0, b"", &mut []), 0);
         assert!(!contains(320, 200, 160., 12.));
+    }
+
+    #[test]
+    fn supply_captions_fit_width_and_foreground_budget() {
+        use demiurge_core::settlement::{CampSupply::*, CampSupplyTraces};
+        let options = [NoStock,FloodCut,RouteCut,ShelterCap,SiteUnsafe,NoResidents,Unavailable];
+        let mut quads = [[0.;16];MAX_QUADS];
+        for a in options {
+            for b in options {
+                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),&mut quads);
+                assert!(count>100 && count <= MAX_QUADS);
+                let panel=quads[0];
+                assert!(quads[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
+            }
+        }
     }
 
     #[test]

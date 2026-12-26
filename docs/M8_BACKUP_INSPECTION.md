@@ -18,3 +18,5 @@ row and a usable world, the row disappears rather than covering the game.
 Host tests cover read failures, cancellation before reading, oversized inputs,
 strict native save validation, and preserving the file and live world bytes.
 The Android picker and fold/unfold interaction still need a device check.
+
+See [Restore a portable world backup](GENESIS_WORLD_RESTORE.md) for the optional confirmed restore flow.
