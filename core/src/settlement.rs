@@ -12,6 +12,8 @@ use crate::{
 };
 
 mod checkpoint;
+mod trail_kitchen;
+pub use trail_kitchen::{CampTrailKitchen, KitchenError, KitchenReport, KITCHEN_COST, MAX_KITCHEN_HARVEST};
 pub use checkpoint::{SETTLEMENT_CHECKPOINT_BYTES, SettlementCheckpointError};
 
 const RADIUS: u16 = 3;
@@ -327,6 +329,12 @@ impl Settlement {
     /// Consume one already-completed Surface Lab tick. Rejected calls make
     /// no mutation; polling and rendering cannot advance the economy.
     pub fn step(&mut self, region: &SurfaceRegion) -> Result<SettlementTick, SettlementError> {
+        self.step_with_kitchen(region, None).map(|(turn, _)| turn)
+    }
+
+    fn step_with_kitchen(&mut self, region: &SurfaceRegion, kitchen_cell: Option<usize>)
+        -> Result<(SettlementTick, u16), SettlementError>
+    {
         if !self.lab_matches(region) {
             return Err(SettlementError::WrongLab);
         }
@@ -337,7 +345,7 @@ impl Settlement {
         let reachable = self.observe_terrain(region);
         let mut report = SettlementTick { site_safe: reachable[CENTER], ..SettlementTick::default() };
         if self.population == 0 {
-            return Ok(report);
+            return Ok((report, 0));
         }
 
         if report.site_safe {
@@ -351,6 +359,13 @@ impl Settlement {
                     report.gathered_wood += cell.wood.take(wood_goal - report.gathered_wood);
                 }
             }
+        }
+
+        let mut extra_food = 0;
+        if let Some(i) = kitchen_cell.filter(|&i| reachable[i]) {
+            let target = self.cells[i].as_mut().expect("reachable kitchen cell");
+            extra_food = target.food.take(MAX_KITCHEN_HARVEST);
+            report.gathered_food += extra_food;
         }
 
         let food = self.ledger().food.stored;
@@ -374,7 +389,7 @@ impl Settlement {
             }
         }
         debug_assert!(self.validate());
-        Ok(report)
+        Ok((report, extra_food))
     }
 
     fn observe_terrain(&mut self, region: &SurfaceRegion) -> [bool; CELLS] {
