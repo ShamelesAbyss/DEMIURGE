@@ -1,0 +1,260 @@
+//! Opt-in resident work trial. Native gameplay still calls Settlement::step.
+//! One authoritative settlement owns stocks; residents authorize real quotas,
+//! not independently editable copies or simulated walk paths.
+
+use super::{capacity, passable, Settlement, SettlementCheckpointError, SettlementError,
+    SettlementTick, SurfaceRegion, CENTER, FOUNDER_POP, MAX_HOUSES,
+    POP_PER_HOUSE, SETTLEMENT_CHECKPOINT_BYTES, WOOD_PER_HOUSE};
+
+const CAP: usize = (FOUNDER_POP + MAX_HOUSES * POP_PER_HOUSE) as usize;
+const FOOD_PER_WORKER: u16 = 6;
+const WOOD_PER_WORKER: u16 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role { Rest, Forage, Timber }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resident {
+    pub id: u64,
+    pub last_role: Role,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub id: u64,
+    pub role: Role,
+    pub authorized: u16,
+    pub gathered: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkforceStep {
+    pub settlement: SettlementTick,
+    pub work: Vec<Work>,
+    pub deaths: Vec<u64>,
+    pub birth: Option<u64>,
+}
+
+/// Typed checkpoint only. It intentionally has no on-disk or JNI format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkforceCheckpoint {
+    pub settlement: [u8; SETTLEMENT_CHECKPOINT_BYTES],
+    pub residents: Vec<Resident>,
+    pub next_id: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkforceError {
+    Settlement(SettlementError),
+    Checkpoint(SettlementCheckpointError),
+    InvalidRoster,
+    IdExhausted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workforce {
+    camp: Settlement,
+    residents: Vec<Resident>,
+    next_id: u64,
+}
+
+impl Workforce {
+    /// Explicit opt-in, never used by the current native game.
+    pub fn attach(camp: Settlement, region: &SurfaceRegion) -> Result<Self, WorkforceError> {
+        let count = camp.population();
+        let residents = (1..=u64::from(count)).map(|id| Resident { id, last_role: Role::Rest }).collect();
+        Self::restore(WorkforceCheckpoint {
+            settlement: camp.checkpoint_bytes(), residents, next_id: u64::from(count)+1,
+        }, region)
+    }
+
+    pub fn settlement(&self) -> &Settlement { &self.camp }
+    pub fn residents(&self) -> &[Resident] { &self.residents }
+
+    pub fn checkpoint(&self) -> WorkforceCheckpoint {
+        WorkforceCheckpoint { settlement: self.camp.checkpoint_bytes(), residents: self.residents.clone(), next_id: self.next_id }
+    }
+
+    pub fn restore(saved: WorkforceCheckpoint, region: &SurfaceRegion) -> Result<Self, WorkforceError> {
+        if saved.residents.len() > CAP || saved.next_id == 0 {
+            return Err(WorkforceError::InvalidRoster);
+        }
+        let camp = Settlement::from_checkpoint_bytes(region,&saved.settlement).map_err(WorkforceError::Checkpoint)?;
+        if saved.residents.len() != usize::from(camp.population())
+            || saved.residents.first().is_some_and(|r| r.id == 0)
+            || saved.residents.last().is_some_and(|r| r.id >= saved.next_id)
+            || saved.residents.windows(2).any(|w| w[0].id >= w[1].id)
+        {
+            return Err(WorkforceError::InvalidRoster);
+        }
+        Ok(Self { camp, residents:saved.residents, next_id:saved.next_id })
+    }
+
+    /// After the terrain tick, assign one action per resident in stable ID
+    /// order against current pantry, routes, and shelter costs. Report actual
+    /// ledger intake, apportioned in that same order within each role.
+    pub fn step(&mut self, region: &SurfaceRegion) -> Result<WorkforceStep, WorkforceError> {
+        if !self.camp.lab_matches(region) { return Err(WorkforceError::Settlement(SettlementError::WrongLab)); }
+        if self.camp.tick_count().checked_add(1) != Some(region.tick_count()) {
+            return Err(WorkforceError::Settlement(SettlementError::NonconsecutiveTick));
+        }
+        let camp = &self.camp;
+        let site = region.tile(camp.site.0,camp.site.1).expect("matched camp");
+        let dry = passable(site);
+        let sheltered = camp.shelter_food_access(site);
+        let mut reachable = camp.cells.map(|cell| cell.and_then(|cell| region.tile(cell.x,cell.y)).is_some_and(passable));
+        reachable[CENTER] |= sheltered;
+        let routes = Settlement::gathering_routes(reachable);
+        let mut food = 0u16;
+        let mut wood = 0u16;
+        for (i, cell) in camp.cells.iter().enumerate() {
+            if !routes[i] || (sheltered && i == CENTER) { continue; }
+            if let Some(cell) = cell {
+                let (f,w) = capacity(cell.biome,region.tile(cell.x,cell.y).expect("matched cell"));
+                food += cell.food.available_at(f);
+                if dry { wood += cell.wood.available_at(w); }
+            }
+        }
+        let stored = camp.ledger();
+        let people = u16::from(camp.population());
+        let food_target = if sheltered {
+            people
+        } else {
+            // If a bed is empty, build the actual reserve required for the
+            // next resident. Otherwise keep a second meal in reserve.
+            people + camp.next_resident_food_requirement().unwrap_or(people)
+        };
+        let mut food_left = food.min(food_target.saturating_sub(stored.food.stored)).min(people*3);
+        let construction = u16::from(MAX_HOUSES-camp.houses()) * WOOD_PER_HOUSE;
+        let mut wood_left = if dry && stored.food.stored+food_left >= people {
+            wood.min(construction.saturating_sub(stored.wood.stored)).min(people*2)
+        } else { 0 };
+        let mut work = Vec::with_capacity(self.residents.len());
+        let mut quota = (0,0);
+        for resident in &self.residents {
+            let (role,authorized) = if food_left != 0 {
+                let amount=food_left.min(FOOD_PER_WORKER); food_left-=amount; quota.0+=amount;
+                (Role::Forage,amount)
+            } else if wood_left != 0 {
+                let amount=wood_left.min(WOOD_PER_WORKER); wood_left-=amount; quota.1+=amount;
+                (Role::Timber,amount)
+            } else { (Role::Rest,0) };
+            work.push(Work {id:resident.id,role,authorized,gathered:0});
+        }
+        // A future ID-exhaustion failure cannot publish a partial camp tick.
+        let mut staged=self.camp.clone();
+        let settlement=staged.step_with_work(region, Some(quota)).map_err(WorkforceError::Settlement)?;
+        let birth=if settlement.births==0 { None } else { Some(self.next_id) };
+        let next_id=if birth.is_some() {
+            self.next_id.checked_add(1).ok_or(WorkforceError::IdExhausted)?
+        } else { self.next_id };
+        let mut food_harvest=settlement.gathered_food;
+        let mut wood_harvest=settlement.gathered_wood;
+        for (resident, action) in self.residents.iter_mut().zip(&mut work) {
+            resident.last_role=action.role;
+            let stock=match action.role { Role::Forage=>&mut food_harvest, Role::Timber=>&mut wood_harvest, Role::Rest=>continue };
+            action.gathered=(*stock).min(action.authorized);
+            *stock-=action.gathered;
+        }
+        debug_assert_eq!((food_harvest,wood_harvest),(0,0));
+        let deaths=self.residents.drain(usize::from(settlement.fed)..).map(|r|r.id).collect();
+        if let Some(id)=birth { self.residents.push(Resident {id,last_role:Role::Rest}); }
+        self.camp=staged;
+        self.next_id=next_id;
+        debug_assert_eq!(usize::from(self.camp.population()),self.residents.len());
+        Ok(WorkforceStep {settlement,work,deaths,birth})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{biome_field::Biome, surface_dynamics::Weather, surface_region::SurfaceInput, terrain_edits::TerrainEdits};
+
+    #[test]
+    fn residents_authorize_real_work_change_roles_after_drain_and_replay_births_and_deaths() {
+        const SEED: u64 = 1;
+        const X: u16 = 80;
+        const Y: u16 = 79;
+        let mut terrain=TerrainEdits::new(SEED);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))),Biome::Forest).unwrap();
+        let mut lab=SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let camp=Settlement::found(&lab,X,Y).unwrap();
+        let mut legacy=camp.clone();
+        let mut people=Workforce::attach(camp,&lab).unwrap();
+        lab.step(Weather::default()).unwrap();
+        let old=legacy.step(&lab).unwrap();
+        let first=people.step(&lab).unwrap();
+        assert_eq!((old.gathered_food,first.settlement.gathered_food),(6,4)); // quotas actually change stocks
+        assert_eq!(first.work,vec![
+            Work{id:1,role:Role::Forage,authorized:4,gathered:4},
+            Work{id:2,role:Role::Timber,authorized:4,gathered:4},
+        ]);
+        assert_eq!(first.settlement.fed,2);
+
+        // A player floods the anchor BEFORE the normal tick. Only pantry
+        // meals are available until a later Drain actually opens the route.
+        assert_eq!(lab.rain(X,Y,32).unwrap().accepted,160);
+        lab.step(Weather::default()).unwrap();
+        let hold=people.step(&lab).unwrap();
+        assert!(!hold.settlement.site_safe);
+        assert!(hold.work.iter().all(|w|w.role==Role::Rest && w.gathered==0));
+        assert_eq!(hold.settlement.fed,2);
+        for (x,y) in [(X,Y),(X-1,Y),(X+1,Y),(X,Y-1),(X,Y+1)] {
+            while lab.tile(x,y).unwrap().water!=0 { assert!(lab.drain(x,y).unwrap().removed>0); }
+        }
+        lab.step(Weather::default()).unwrap();
+        let back=people.step(&lab).unwrap();
+        assert!(back.settlement.site_safe);
+        assert_eq!((back.work[0].id,back.work[0].role,back.work[0].gathered),(1,Role::Forage,4));
+        assert_eq!((back.work[1].id,back.work[1].role,back.work[1].gathered),(2,Role::Timber,4));
+
+        let saved=people.checkpoint();
+        let mut broken=saved.clone();
+        broken.residents[1].id=1;
+        assert_eq!(Workforce::restore(broken,&lab),Err(WorkforceError::InvalidRoster));
+        let mut broken=saved.clone();
+        broken.next_id=2;
+        assert_eq!(Workforce::restore(broken,&lab),Err(WorkforceError::InvalidRoster));
+        let mut other_lab=SurfaceRegion::from_checkpoint(SEED,&lab.checkpoint()).unwrap();
+        let mut other=Workforce::restore(saved.clone(),&other_lab).unwrap();
+        assert_eq!(people.checkpoint(),other.checkpoint());
+        let mut born=Vec::new();
+        for _ in 0..12 {
+            let mut spent_ids=people.checkpoint();
+            spent_ids.next_id=u64::MAX;
+            let mut overflow=Workforce::restore(spent_ids.clone(),&lab).unwrap();
+            lab.step(Weather::default()).unwrap();
+            other_lab.step(Weather::default()).unwrap();
+            let actual=people.step(&lab).unwrap();
+            assert_eq!(actual,other.step(&other_lab).unwrap());
+            assert_eq!(people.checkpoint(),other.checkpoint());
+            if let Some(id)=actual.birth {
+                assert_eq!(overflow.step(&lab),Err(WorkforceError::IdExhausted));
+                assert_eq!(overflow.checkpoint(),spent_ids);
+                born.push(id);
+            }
+        }
+        assert_eq!(born.first(),Some(&3));
+
+        let mut losses=Vec::new();
+        for _ in 0..24 {
+            for l in [&mut lab,&mut other_lab] {
+                l.inject(X,Y,SurfaceInput::Water,40).unwrap();
+                l.step(Weather::default()).unwrap();
+            }
+            let actual=people.step(&lab).unwrap();
+            assert_eq!(actual,other.step(&other_lab).unwrap());
+            assert_eq!(people.checkpoint(),other.checkpoint());
+            losses.extend(actual.deaths);
+            let ledger=people.settlement().ledger();
+            assert!(ledger.food.balanced() && ledger.wood.balanced());
+        }
+        assert!(losses.contains(&3));
+        assert_eq!(people.settlement().population(),0);
+        assert!(people.residents().is_empty());
+        assert!(people.checkpoint().next_id>3);
+        println!("resident roles dry {:?}; rain {:?}; drain {:?}; born {:?}; losses {:?}",
+            first.work,hold.work,back.work,born,losses);
+    }
+}
