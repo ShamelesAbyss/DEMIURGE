@@ -165,6 +165,17 @@ public final class IsolatedSceneTest {
         assert restoration.presented == 1;
         next.event(PRESENT, 1, 1, 1);
         assert restoration.presented == 2;
+        // Delayed readiness from the retired worker must not disarm
+        // the now-live replacement or satisfy its next outstanding draw.
+        final int newArmed = restoration.armed;
+        assert restore.offer(FRAME);
+        prior.event(ATTACHED, 6, 0, 500);
+        prior.event(REARMED, 6, 0, 501);
+        prior.event(PRESENT, 6, 1, 502);
+        assert restoration.armed == newArmed && restoration.presented == 2
+            && !restore.offer(FRAME);
+        next.event(PRESENT, 1, 1, 2);
+        assert restoration.presented == 3 && restore.offer(FRAME);
         restore.close();
         next.event(DEATH, 0, 0, 0);
 
