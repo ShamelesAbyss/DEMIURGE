@@ -26,3 +26,7 @@ cargo build --locked --offline --release -p demiurge-lumen-host --target aarch64
 The exact EIDOLITH pin is in the objective. Keep tested work on private main
 with independent readback. Publish only verified installable builds as private
 releases; never commit signing keys or credentials.
+
+The latest source also builds a [Surface Lab](docs/M3_SURFACE_LAB.md): step a
+bounded water/lava/fire experiment directly on the terrain. It is a separate
+untested package, not the frozen terrain-tools device test.

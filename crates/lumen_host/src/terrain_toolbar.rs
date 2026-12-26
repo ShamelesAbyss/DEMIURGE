@@ -1,7 +1,7 @@
 //! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
 
 pub const TOOLBAR_MAX_QUADS: usize = 512;
-const COUNT: usize = 4;
+const COUNT: usize = 5;
 const EDGE: [f32; 4] = [0.31, 0.30, 0.39, 1.0];
 const PANEL: [f32; 4] = [0.062, 0.075, 0.10, 1.0];
 const INACTIVE: [f32; 4] = [0.22, 0.26, 0.31, 1.0];
@@ -9,16 +9,18 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
+    [1.00, 0.75, 0.40, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
     [16,56,124,222,222,511,511,254,124],         // water droplet
     [16,56,124,56,124,254,124,511,56],           // conifer
     [18,64,40,108,124,222,206,455,511],         // erupting volcano
+    [1,129,193,225,241,225,193,129,1],          // advance one step: arrow and stop line
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -39,9 +41,11 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     let edge = (short/30).clamp(5,28);
     let pad = (short/78).clamp(4,15);
     let gap = (short/88).clamp(3,14);
-    let bw = ((w-2*edge).min(940) - 2*pad - 3*gap) / 4;
+    let count = COUNT as i32;
+    let gaps = (count-1)*gap;
+    let bw = ((w-2*edge).min(940) - 2*pad - gaps) / count;
     let bh = (short*11/100).clamp(49,117);
-    let pw = 2*pad + 4*bw + 3*gap;
+    let pw = 2*pad + count*bw + gaps;
     let x0 = (w-pw)/2;
     let y1 = h-edge;
     let y0 = y1-bh-2*pad;
@@ -170,7 +174,7 @@ mod tests {
     fn gaps_padding_and_edges_are_half_open() {
         let l=layout(720,1600).unwrap();
         let y=l.buttons[0].y0 as f32;
-        for i in 0..3 {
+        for i in 0..COUNT {
             let x=l.buttons[i].x1 as f32;
             assert_eq!(hit(720,1600,x-0.1,y),Some(Some(i as u8)));
             assert_eq!(hit(720,1600,x,y),Some(None));
@@ -179,6 +183,24 @@ mod tests {
         assert_eq!(hit(720,1600,l.panel.x0 as f32,l.panel.y1 as f32),None);
         assert_eq!(hit(720,1600,f32::NAN,y),None);
         assert_eq!(hit(0,1600,0.,y),None);
+    }
+
+    #[test]
+    fn step_has_a_roomy_hit_target_and_its_own_icon() {
+        for (w,h) in [(320,640),(588,1174),(2400,1800)] {
+            let l=layout(w,h).unwrap();
+            let b=l.buttons[4];
+            assert!(b.x1-b.x0>=48 && b.y1-b.y0>=48);
+            assert_eq!(NAMES[4],b"STEP");
+            assert!(ICONS[..4].iter().all(|icon| *icon!=ICONS[4]));
+            let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+            let n=compose(w,h,4,&mut quads);
+            assert!((1..=TOOLBAR_MAX_QUADS).contains(&n));
+            assert!(quads[..n].iter().any(|q| {
+                q[8..12]==COLORS[4] && q[0]>=b.x0 as f32 && q[2]<=b.x1 as f32
+                    && q[1]>=b.y0 as f32 && q[3]<=b.y1 as f32
+            }));
+        }
     }
 
     #[test]

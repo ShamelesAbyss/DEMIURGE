@@ -20,7 +20,7 @@ import android.widget.Toast;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step.";
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
 
@@ -163,6 +163,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         int result = tapWorld(host, event.getX() * surfaceScaleX(),
                                 event.getY() * surfaceScaleY());
+                        if (result == -1) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "Tap inside the amber experiment boundary to advance it.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
                         if (result == 1) queueTerrainSave();
                         if (result > 0) requestDraw();
                         return result > 0;

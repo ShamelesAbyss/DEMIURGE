@@ -11,6 +11,8 @@ use demiurge_core::{
     biome_field::Biome,
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
+    surface_dynamics::Weather,
+    surface_region::{SurfaceInput, SurfaceRegion},
 };
 
 pub const DEFAULT_WORLD_SEED: u64 = 4507;
@@ -64,9 +66,13 @@ pub struct WorldFrame<'a> {
 pub struct WorldView {
     terrain_state: TerrainEdits,
     composited_edit_revision: u64,
+    surface: Option<SurfaceRegion>,
+    surface_revision: u64,
+    composited_surface_revision: u64,
     camera: WorldCamera,
     selected_tool: u8,
     window: Option<Window>,
+    base_terrain: Box<[i16]>,
     terrain: Box<[i16]>,
     light: Box<[u8]>,
     data_revision: u64,
@@ -83,9 +89,13 @@ impl WorldView {
         Self {
             terrain_state: TerrainEdits::new(seed),
             composited_edit_revision: 0,
+            surface: None,
+            surface_revision: 0,
+            composited_surface_revision: 0,
             camera: WorldCamera::default(),
             selected_tool: 0,
             window: None,
+            base_terrain: vec![0; MAX_CELLS].into_boxed_slice(),
             terrain: vec![0; MAX_CELLS].into_boxed_slice(),
             light: vec![FULL_LIGHT; MAX_CELLS].into_boxed_slice(),
             data_revision: 0,
@@ -113,8 +123,14 @@ impl WorldView {
     pub(crate) fn restore_edits(&mut self, snapshot: &[u8]) -> bool {
         let Ok(validated) = TerrainEdits::from_snapshot(snapshot) else { return false; };
         self.terrain_state = validated;
+        self.surface = None;
+        self.surface_revision = 0;
         self.window = None; // even equivalent revision numbers can describe different cells
         true
+    }
+
+    pub(crate) fn region_origin(&self) -> Option<(u16, u16)> {
+        self.surface.as_ref().map(SurfaceRegion::origin)
     }
 
     pub(crate) fn viewport(&self, width: i32, height: i32) -> Option<WorldViewport> {
@@ -124,9 +140,33 @@ impl WorldView {
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if tool > 3 || self.selected_tool == tool { return false; }
+        if tool > 4 || self.selected_tool == tool { return false; }
         self.selected_tool = tool;
         true
+    }
+
+    /// The first explicit step anchors a 32x32 experiment; later steps must
+    /// address that same patch. No implicit ticking or relocation.
+    pub(crate) fn step_surface(&mut self, x: u16, y: u16) -> Option<()> {
+        let revision = self.surface_revision.checked_add(1)?;
+        if self.surface.is_none() {
+            self.surface = Some(SurfaceRegion::new(&self.terrain_state, x, y)?);
+        }
+        let surface = self.surface.as_mut()?;
+        if !surface.contains(x, y) { return None; }
+        surface.step(Weather::default())?;
+        self.surface_revision = revision;
+        Some(())
+    }
+
+    /// Some(false) means the active physical tile received no additional mass.
+    /// None means this tile is not in the active experiment.
+    pub(crate) fn inject_surface(&mut self, x: u16, y: u16, kind: SurfaceInput) -> Option<bool> {
+        let revision = self.surface_revision.checked_add(1)?;
+        let receipt = self.surface.as_mut()?.inject(x, y, kind, 64)?;
+        let changed = receipt.accepted != 0;
+        if changed { self.surface_revision = revision; }
+        Some(changed)
     }
 
     pub fn paint(&mut self, tile: Tile, brush: Brush, biome: Biome) -> Result<EditReceipt, EditError> {
@@ -143,17 +183,19 @@ impl WorldView {
         let key = Window::from_viewport(&viewport);
         let count = key.count()?;
         let edit_revision = self.terrain_state.revision();
-        if self.window != Some(key) || self.composited_edit_revision != edit_revision {
-            let next_revision = self.data_revision.checked_add(1)?;
+        let base_dirty = self.window != Some(key) || self.composited_edit_revision != edit_revision;
+        let dirty = base_dirty || self.composited_surface_revision != self.surface_revision;
+        let next_revision = if dirty { self.data_revision.checked_add(1)? } else { self.data_revision };
+        if base_dirty {
             if self.terrain_state.edit_count() == 0 {
                 if !climate_view::project(
                     self.terrain_state.seed(), key.x, key.y, key.cols, key.rows,
-                    &mut self.terrain[..count],
+                    &mut self.base_terrain[..count],
                 ) {
                     return None;
                 }
             } else {
-                for (i, slot) in self.terrain[..count].iter_mut().enumerate() {
+                for (i, slot) in self.base_terrain[..count].iter_mut().enumerate() {
                     let x = key.x + (i % usize::from(key.cols)) as u16;
                     let y = key.y + (i / usize::from(key.cols)) as u16;
                     *slot = climate_view::atlas_id(self.terrain_state.biome_at(x, y)?);
@@ -161,6 +203,21 @@ impl WorldView {
             }
             self.window = Some(key);
             self.composited_edit_revision = edit_revision;
+        }
+        if dirty {
+            self.terrain[..count].copy_from_slice(&self.base_terrain[..count]);
+            if let Some(surface) = &self.surface {
+                for (i, slot) in self.terrain[..count].iter_mut().enumerate() {
+                    let x = key.x + (i % usize::from(key.cols)) as u16;
+                    let y = key.y + (i / usize::from(key.cols)) as u16;
+                    if let (Some(base), Some(now)) = (surface.baseline_tile(x,y), surface.tile(x,y))
+                        && let Some(id) = crate::surface_overlay::visible_tile(base, now)
+                    {
+                        *slot = id;
+                    }
+                }
+            }
+            self.composited_surface_revision = self.surface_revision;
             self.data_revision = next_revision;
         }
         Some(WorldFrame {
@@ -186,6 +243,23 @@ mod tests {
             origin_y: oy,
             tile_pitch: 12.0,
         }
+    }
+
+    #[test]
+    fn local_step_and_mass_injection_refresh_pixels_without_touching_autosave() {
+        let mut world = WorldView::default();
+        let anchor = (250, 250);
+        let v = viewport(220, 220, 64, 64, 0.0, 0.0);
+        let saved = world.snapshot_edits();
+        let before = world.frame_for_viewport(v).unwrap().data_revision;
+        assert_eq!(world.step_surface(anchor.0, anchor.1), Some(()));
+        assert_eq!(world.step_surface(20,20), None);
+        assert_eq!(world.inject_surface(20,20,SurfaceInput::Lava), None);
+        assert_eq!(world.inject_surface(anchor.0,anchor.1,SurfaceInput::Lava), Some(true));
+        let after = world.frame_for_viewport(v).unwrap();
+        assert!(after.data_revision > before);
+        assert_eq!(after.terrain_ids[30 * 64 + 30], climate_view::atlas_id(Biome::Lava));
+        assert_eq!(world.snapshot_edits(), saved);
     }
 
     #[test]

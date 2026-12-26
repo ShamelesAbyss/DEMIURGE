@@ -3,7 +3,7 @@ use crate::{
     ATLAS_BYTES, terrain_atlas::compose_terrain_atlas, terrain_toolbar,
     world_frame::WorldView, world_pick::pick_world_tile,
 };
-use demiurge_core::{biome_field::Biome, brush_mask::{Brush, BrushMode, Tile}};
+use demiurge_core::{biome_field::Biome, brush_mask::{Brush, BrushMode, Tile}, surface_region::SurfaceInput};
 
 #[repr(C)]
 pub struct DmWorldPacket {
@@ -80,10 +80,11 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
     if out.is_null() || len != ATLAS_BYTES as i32 { return 0; }
     let bytes = unsafe { core::slice::from_raw_parts_mut(out, ATLAS_BYTES) };
     bytes.fill(0);
-    compose_terrain_atlas(bytes) as i32
+    i32::from(compose_terrain_atlas(bytes) && crate::surface_overlay::compose(bytes))
 }
 
-/// Returns 1 for a changed terrain stroke, 2 for tool selection, otherwise 0.
+/// Returns 1 for a saved biome edit, 2 for tool selection, 3 for an
+/// ephemeral physical edit/step, -1 when stepping outside the active patch, or 0.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -96,14 +97,24 @@ pub unsafe extern "C" fn dm_world_tap(
     if let Some(tool) = terrain_toolbar::hit(width, height, x, y) {
         return if tool.is_some_and(|t| world.select_tool(t)) { 2 } else { 0 };
     }
-    let biome = match world.selected_tool() {
-        1 => Biome::DeepOcean,
-        2 => Biome::Forest,
-        3 => Biome::Lava,
-        _ => return 0,
-    };
+    let tool = world.selected_tool();
+    if tool == 0 { return 0; }
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
+    if tool == 4 {
+        return if world.step_surface(x, y).is_some() { 3 } else { -1 };
+    }
+    let (biome, fluid) = match tool {
+        1 => (Biome::DeepOcean, Some(SurfaceInput::Water)),
+        2 => (Biome::Forest, None),
+        3 => (Biome::Lava, Some(SurfaceInput::Lava)),
+        _ => return 0,
+    };
+    if let Some(fluid) = fluid
+        && let Some(changed) = world.inject_surface(x, y, fluid)
+    {
+        return if changed { 3 } else { 0 };
+    }
     let brush = Brush::new(BrushMode::Circle, 1).expect("bounded default brush");
     i32::from(world.paint(Tile { x, y }, brush, biome).is_ok_and(|result| result.changed != 0))
 }
@@ -118,7 +129,35 @@ pub unsafe extern "C" fn dm_world_toolbar(
     if out.is_null() || !(1..=512).contains(&quads) { return 0; }
     let Some(world) = (unsafe { view.as_ref() }) else { return 0; };
     let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32;16]>(), quads as usize) };
-    terrain_toolbar::compose(width, height, world.selected_tool(), quads) as i32
+    // Draw the physical patch border behind the toolbar.
+    let mut used = 0;
+    if quads.len() >= 4
+        && let Some((x, y)) = world.region_origin()
+        && let Some(v) = world.viewport(width, height)
+    {
+        let side = demiurge_core::surface_region::REGION_SIDE;
+        let px = |x: u16| (i32::from(x) - i32::from(v.offset_x)) as f32;
+        let py = |y: u16| (i32::from(y) - i32::from(v.offset_y)) as f32;
+        let x0 = px(x).mul_add(v.tile_pitch, v.origin_x).floor();
+        let x1 = px(x + side).mul_add(v.tile_pitch, v.origin_x).floor();
+        let y0 = py(y).mul_add(v.tile_pitch, v.origin_y).floor();
+        let y1 = py(y + side).mul_add(v.tile_pitch, v.origin_y).floor();
+        let w = width as f32;
+        let h = height as f32;
+        let mut box_quad = |l: f32, t: f32, r: f32, b: f32| {
+            let l = l.clamp(0.0, w); let r = r.clamp(0.0, w);
+            let t = t.clamp(0.0, h); let b = b.clamp(0.0, h);
+            if l >= r || t >= b { return; }
+            quads[used] = [l,t,r,b,0.,0.,0.,0.,0.98,0.69,0.27,0.93,0.98,0.69,0.27,0.93];
+            used += 1;
+        };
+        box_quad(x0-1.0,y0,x0+1.0,y1);
+        box_quad(x1-1.0,y0,x1+1.0,y1);
+        box_quad(x0,y0-1.0,x1,y0+1.0);
+        box_quad(x0,y1-1.0,x1,y1+1.0);
+    }
+    let count = terrain_toolbar::compose(width, height, world.selected_tool(), &mut quads[used..]);
+    (used + count) as i32
 }
 
 /// # Safety

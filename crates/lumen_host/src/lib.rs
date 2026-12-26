@@ -4,6 +4,7 @@
 pub mod climate_view;
 pub mod terrain_atlas;
 pub mod terrain_toolbar;
+pub mod surface_overlay;
 pub mod world_camera;
 pub mod world_frame;
 pub mod world_pick;

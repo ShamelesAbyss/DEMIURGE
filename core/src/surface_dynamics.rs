@@ -96,6 +96,40 @@ impl SurfaceGrid {
         self.tiles.get(usize::from(x) + usize::from(y) * usize::from(self.width))
     }
 
+    /// Add water to one valid cell, returning the quantity accepted.
+    pub fn pour_water(&mut self, x: u16, y: u16, amount: u16) -> Option<u16> {
+        self.pour(x, y, amount, Fluid::Water)
+    }
+
+    /// Add lava to one valid cell, returning the quantity accepted.
+    pub fn pour_lava(&mut self, x: u16, y: u16, amount: u16) -> Option<u16> {
+        self.pour(x, y, amount, Fluid::Lava)
+    }
+
+    fn pour(&mut self, x: u16, y: u16, amount: u16, fluid: Fluid) -> Option<u16> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let tile = &mut self.tiles[usize::from(x) + usize::from(y) * usize::from(self.width)];
+        let current = fluid.amount(tile);
+        let added = amount.min(FLUID_CAPACITY - current);
+        fluid.set(tile, current + added);
+        Some(added)
+    }
+
+    /// Ignite a dry cell with fuel. Returns whether its state changed.
+    pub fn ignite(&mut self, x: u16, y: u16) -> Option<bool> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let tile = &mut self.tiles[usize::from(x) + usize::from(y) * usize::from(self.width)];
+        if tile.water != 0 || tile.fuel == 0 || tile.burning {
+            return Some(false);
+        }
+        tile.burning = true;
+        Some(true)
+    }
+
     pub fn step(&mut self, weather: Weather) -> SurfaceTick {
         let width = usize::from(self.width);
         let height = usize::from(self.height);
