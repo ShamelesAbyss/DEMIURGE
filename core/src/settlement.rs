@@ -4,6 +4,8 @@
 //! field, not physical fuel units. Harvest depletes their own ledger; terrain
 //! fire loss reduces remaining economic stock. The camp never writes tiles.
 
+pub mod workforce;
+
 use crate::{
     WADE_MAX,
     biome_field::Biome,
@@ -418,6 +420,10 @@ impl Settlement {
     /// Consume one already-completed Surface Lab tick. Rejected calls make
     /// no mutation; polling and rendering cannot advance the economy.
     pub fn step(&mut self, region: &SurfaceRegion) -> Result<SettlementTick, SettlementError> {
+        self.step_with_work(region, None)
+    }
+
+    fn step_with_work(&mut self, region: &SurfaceRegion, quota: Option<(u16,u16)>) -> Result<SettlementTick, SettlementError> {
         if !self.lab_matches(region) {
             return Err(SettlementError::WrongLab);
         }
@@ -437,6 +443,7 @@ impl Settlement {
         if report.site_safe || sheltered {
             let people = u16::from(self.population);
             let food_goal = if sheltered { people.saturating_sub(opening.food.stored) } else { people * 3 };
+            let food_goal = quota.map_or(food_goal, |(food,_)| food_goal.min(food));
             let pressure = self.fields_in_fire_path(region);
             // Save threatened forage first; retain stable row-major ties
             // within each group. Capacity and gathering quota are unchanged.
@@ -453,6 +460,7 @@ impl Settlement {
                 // Leave timber in the forest when already covered by stores.
                 let remaining = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
                 let goal = remaining.saturating_sub(opening.wood.stored).min(u16::from(self.population) * 2);
+                let goal = quota.map_or(goal, |(_,wood)| goal.min(wood));
                 for (i, cell) in self.cells.iter_mut().enumerate() {
                     if !reachable[i] { continue; }
                     if let Some(cell) = cell {

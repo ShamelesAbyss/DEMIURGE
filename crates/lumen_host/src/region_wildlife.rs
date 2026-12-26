@@ -18,6 +18,7 @@ struct Visual {
 }
 
 /// The experimental patch can be uninhabitable and contain no animals.
+#[derive(Clone)]
 pub struct RegionWildlife {
     grid: WildlifeGrid,
     origin: (u16, u16),

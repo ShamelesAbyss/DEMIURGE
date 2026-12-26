@@ -10,7 +10,7 @@ use crate::{
 use demiurge_core::{
     biome_field::Biome,
     lab_snapshot, settlement_snapshot,
-    settlement::{CampCondition, Settlement},
+    settlement::{CampCondition, Settlement, workforce::{Resident, Workforce, world_codec}},
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
     sim_clock::{SimClock, SimRate},
@@ -91,6 +91,22 @@ impl PreparedRestore {
     }
 }
 
+enum CampAuthority {
+    Legacy(Settlement),
+    Residents(Workforce),
+}
+
+impl std::ops::Deref for CampAuthority {
+    type Target = Settlement;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Legacy(camp) => camp,
+            Self::Residents(workforce) => workforce.settlement(),
+        }
+    }
+}
+
 /// A seeded terrain with bounded player edits and a mutable camera, with
 /// preallocated host buffers. Construct outside the frame hot path.
 pub struct WorldView {
@@ -98,7 +114,8 @@ pub struct WorldView {
     composited_edit_revision: u64,
     surface: Option<SurfaceRegion>,
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
-    camp: Option<Settlement>,
+    camp: Option<CampAuthority>,
+    resident_trial: bool,
     camp_inspector_open: bool,
     wildlife_inspection: Option<AnimalId>,
     surface_revision: u64,
@@ -129,6 +146,7 @@ impl WorldView {
             surface: None,
             wildlife: None,
             camp: None,
+            resident_trial: false,
             camp_inspector_open: false,
             wildlife_inspection: None,
             surface_revision: 0,
@@ -162,7 +180,53 @@ impl WorldView {
             .zoom_at(factor, anchor_x, anchor_y, width, height)
     }
 
+    /// Rust-host experiment only. Must opt in before founding a camp.
+    pub fn enable_resident_trial(&mut self) -> bool {
+        if self.camp.is_some() { return false; }
+        self.resident_trial = true;
+        true
+    }
+
+    pub fn resident_roster(&self) -> Option<&[Resident]> {
+        match self.camp.as_ref()? {
+            CampAuthority::Residents(workforce) => Some(workforce.residents()),
+            CampAuthority::Legacy(_) => None,
+        }
+    }
+
+    pub fn snapshot_resident_trial(&self) -> Option<Vec<u8>> {
+        let CampAuthority::Residents(workforce) = self.camp.as_ref()? else { return None; };
+        world_codec::snapshot_resident_world(&self.terrain_state, self.surface.as_ref()?,
+            self.wildlife.as_ref()?.grid(), workforce).ok()
+    }
+
+    /// Explicit opt-in load; a failed decode never changes the active world.
+    pub fn restore_resident_trial(&mut self, bytes: &[u8]) -> bool {
+        let Ok(state) = world_codec::restore_resident_world(bytes) else { return false; };
+        let Some(wildlife) = crate::region_wildlife::RegionWildlife::restore(state.wildlife, &state.region)
+            else { return false; };
+        let (x, y) = state.region.origin();
+        let Some(camera) = WorldCamera::centered_on(x + REGION_SIDE / 2, y + REGION_SIDE / 2)
+            else { return false; };
+        self.install_restore(PreparedRestore {
+            terrain: state.terrain, surface: Some(state.region), wildlife: Some(wildlife),
+            camp: None, camera: Some(camera),
+        });
+        self.camp = Some(CampAuthority::Residents(state.workforce));
+        self.resident_trial = true;
+        true
+    }
+
+    fn camp_authority(&self, camp: Settlement, region: &SurfaceRegion) -> Option<CampAuthority> {
+        if self.resident_trial {
+            Some(CampAuthority::Residents(Workforce::attach(camp, region).ok()?))
+        } else {
+            Some(CampAuthority::Legacy(camp))
+        }
+    }
+
     pub(crate) fn snapshot_edits(&self) -> Option<Vec<u8>> {
+        if self.resident_trial { return None; }
         match (&self.surface, &self.wildlife, &self.camp) {
             (None, None, None) => Some(self.terrain_state.snapshot()),
             (Some(surface), Some(wildlife), Some(camp)) =>
@@ -184,7 +248,8 @@ impl WorldView {
         self.terrain_state = prepared.terrain;
         self.surface = prepared.surface;
         self.wildlife = prepared.wildlife;
-        self.camp = prepared.camp;
+        self.camp = prepared.camp.map(CampAuthority::Legacy);
+        self.resident_trial = false;
         self.camp_inspector_open = false;
         self.wildlife_inspection = None; // Stable IDs are scoped to one loaded world.
         if let Some(camera) = prepared.camera { self.camera = camera; }
@@ -224,13 +289,17 @@ impl WorldView {
     pub(crate) fn found_camp(&mut self, x: u16, y: u16) -> Option<()> {
         if let Some(camp) = &mut self.camp {
             if camp.site() != (x, y) { return None; }
-            camp.reoccupy(self.surface.as_ref()?).ok()?;
+            let region = self.surface.as_ref()?;
+            match camp {
+                CampAuthority::Legacy(camp) => { camp.reoccupy(region).ok()?; }
+                CampAuthority::Residents(workforce) => workforce.reoccupy(region).ok()?,
+            }
         } else if let Some(region) = &self.surface {
-            self.camp = Some(Settlement::found(region, x, y).ok()?);
+            self.camp = Some(self.camp_authority(Settlement::found(region, x, y).ok()?, region)?);
         } else {
             let revision = self.surface_revision.checked_add(1)?;
             let region = SurfaceRegion::new(&self.terrain_state, x, y)?;
-            let camp = Settlement::found(&region, x, y).ok()?;
+            let camp = self.camp_authority(Settlement::found(&region, x, y).ok()?, &region)?;
             let wildlife = crate::region_wildlife::RegionWildlife::new(self.terrain_state.seed(), &region)?;
             self.surface = Some(region);
             self.wildlife = Some(wildlife);
@@ -497,10 +566,23 @@ impl WorldView {
 
     fn tick_lab(&mut self) -> Option<()> {
         let revision = self.surface_revision.checked_add(1)?;
+        if let Some(CampAuthority::Residents(workforce)) = &mut self.camp {
+            // Experimental path only: preflight the full bounded next tick.
+            // Failed workforce authorization must not advance surface or wildlife.
+            let mut surface = self.surface.as_ref()?.clone();
+            let mut wildlife = self.wildlife.as_ref()?.clone();
+            surface.step(Weather::default())?;
+            wildlife.step(&surface)?;
+            workforce.step(&surface).ok()?;
+            self.surface = Some(surface);
+            self.wildlife = Some(wildlife);
+            self.surface_revision = revision;
+            return Some(());
+        }
         let surface = self.surface.as_mut()?;
         surface.step(Weather::default())?;
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
-        if let Some(camp) = &mut self.camp { camp.step(surface).ok()?; }
+        if let Some(CampAuthority::Legacy(camp)) = &mut self.camp { camp.step(surface).ok()?; }
         self.surface_revision = revision;
         Some(())
     }
@@ -909,6 +991,37 @@ mod tests {
         }
         assert_eq!(world.emit_camp_routes(800,800,&mut next),0);
         assert_eq!(world.surface.as_ref().unwrap().tick_count(),0);
+    }
+
+    #[test]
+    fn opt_in_residents_replay_native_step_and_never_enter_ordinary_saves() {
+        let (x,y)=(80,79);
+        let mut active=WorldView::new(1);
+        active.terrain_state.paint((y-4..=y+4).flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))),Biome::Forest).unwrap();
+        let legacy=active.snapshot_edits().unwrap();
+        assert!(active.enable_resident_trial());
+        active.found_camp(x,y).unwrap();
+        assert_eq!(active.resident_roster().unwrap().iter().map(|r|r.id).collect::<Vec<_>>(),[1,2]);
+        active.step_surface(x,y).unwrap();
+        assert_eq!(active.camp.as_ref().unwrap().ledger().food.harvested,4);
+        assert_eq!(active.camp.as_ref().unwrap().ledger().wood.harvested,4);
+        assert_eq!(active.resident_roster().unwrap()[0].last_role,demiurge_core::settlement::workforce::Role::Forage);
+        let checkpoint=active.snapshot_resident_trial().unwrap();
+        assert!(active.snapshot_edits().is_none());
+        assert!(!active.restore_edits(&checkpoint));
+        assert_eq!(active.snapshot_resident_trial().unwrap(),checkpoint);
+        let mut reopened=WorldView::new(123);
+        assert!(reopened.restore_resident_trial(&checkpoint));
+        assert_eq!(reopened.snapshot_resident_trial().unwrap(),checkpoint);
+        for _ in 0..12 {
+            active.step_surface(x,y).unwrap();
+            reopened.step_surface(x,y).unwrap();
+            assert_eq!(active.snapshot_resident_trial(),reopened.snapshot_resident_trial());
+        }
+        assert!(reopened.resident_roster().unwrap().iter().any(|r|r.id==3));
+        assert!(reopened.restore_edits(&legacy));
+        assert_eq!(reopened.snapshot_edits().unwrap(),legacy);
+        assert!(reopened.resident_roster().is_none());
     }
 
     #[test]
