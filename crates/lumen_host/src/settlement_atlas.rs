@@ -8,6 +8,8 @@ pub const SETTLEMENT_ATLAS_LAST_ID: i16 = 61;
 // Noncontiguous: 62–73 belong to shoreline and forest art.
 pub const RIDGE_COTTAGE_ATLAS_ID: i16 = 74;
 pub const CAMP_TIMBER_ATLAS_ID: i16 = 75;
+pub const ABANDONED_FIRST_ID: i16 = 113;
+pub const ABANDONED_LAST_ID: i16 = 116;
 const COLS: usize = ATLAS_WIDTH / STRIDE;
 type Rgba = [u8; 4];
 type Sprite = [[Rgba; TILE]; TILE];
@@ -19,6 +21,10 @@ pub enum SettlementSprite {
     CampWithTimber,
     TimberShelter,
     RidgeCottage,
+    EmptyCamp,
+    EmptyCampWithTimber,
+    UnlitTimberShelter,
+    UnlitRidgeCottage,
 }
 
 pub const fn settlement_atlas_id(kind: SettlementSprite) -> i16 {
@@ -27,6 +33,10 @@ pub const fn settlement_atlas_id(kind: SettlementSprite) -> i16 {
         SettlementSprite::CampWithTimber => CAMP_TIMBER_ATLAS_ID,
         SettlementSprite::TimberShelter => SETTLEMENT_ATLAS_LAST_ID,
         SettlementSprite::RidgeCottage => RIDGE_COTTAGE_ATLAS_ID,
+        SettlementSprite::EmptyCamp => ABANDONED_FIRST_ID,
+        SettlementSprite::EmptyCampWithTimber => ABANDONED_FIRST_ID + 1,
+        SettlementSprite::UnlitTimberShelter => ABANDONED_FIRST_ID + 2,
+        SettlementSprite::UnlitRidgeCottage => ABANDONED_LAST_ID,
     }
 }
 
@@ -248,7 +258,31 @@ fn ridge_cottage() -> Sprite {
     sprite
 }
 
-/// Modify only slots 60–61 and 74–75, extending the nearest edge into each 2 px gutter.
+// An empty settlement keeps its standing architecture and real timber.
+// Cool the structures and explicitly extinguish their light sources; no
+// damage, smoke, scavenging or new game status is implied by these pixels.
+fn cool_empty(mut sprite: Sprite, tent: bool, kept_timber: bool) -> Sprite {
+    for (y,row) in sprite.iter_mut().enumerate() {
+        for (x,pixel) in row.iter_mut().enumerate() {
+            if *pixel == EMPTY || kept_timber && (16..=20).contains(&y) && x<=7 { continue; }
+            let [r,g,b,_]=*pixel;
+            let gray=(u16::from(r)*2+u16::from(g)*5+u16::from(b))/8;
+            *pixel=rgb((gray*2/3+u16::from(r)/8) as u8,
+                       (gray*2/3+u16::from(g)/7+6) as u8,
+                       (gray*2/3+u16::from(b)/7+15) as u8);
+            if tent && x>=19 && y<20 { *pixel=EMPTY; }
+        }
+    }
+    if tent {
+        // Flat pale ash, broken above the dark fire ring. Folded canvas
+        // stays on its existing footprint; no extra structure is drawn.
+        sprite[19][19..=21].copy_from_slice(&[rgb(54,53,56),rgb(117,123,119),rgb(68,70,73)]);
+        sprite[20][20]=rgb(74,74,74);
+    }
+    sprite
+}
+
+/// Modify only settlement-owned slots, extending the nearest edge into each 2 px gutter.
 /// Reject a wrong-size buffer without touching its contents.
 pub fn compose_settlement_atlas(rgba: &mut [u8]) -> bool {
     if rgba.len() != ATLAS_BYTES {
@@ -259,6 +293,10 @@ pub fn compose_settlement_atlas(rgba: &mut [u8]) -> bool {
         (SettlementSprite::CampWithTimber, camp_with_timber()),
         (SettlementSprite::TimberShelter, timber_shelter()),
         (SettlementSprite::RidgeCottage, ridge_cottage()),
+        (SettlementSprite::EmptyCamp, cool_empty(camp(), true, false)),
+        (SettlementSprite::EmptyCampWithTimber, cool_empty(camp_with_timber(), true, true)),
+        (SettlementSprite::UnlitTimberShelter, cool_empty(timber_shelter(), false, false)),
+        (SettlementSprite::UnlitRidgeCottage, cool_empty(ridge_cottage(), false, false)),
     ] {
         let (left, top) = origin(settlement_atlas_id(kind));
         for ay in 0..STRIDE {
@@ -292,7 +330,8 @@ mod tests {
                 let at = (y * ATLAS_WIDTH + x) * 4;
                 let pixel = &atlas[at..at + 4];
                 if (SETTLEMENT_ATLAS_FIRST_ID..=SETTLEMENT_ATLAS_LAST_ID).contains(&id)
-                    || matches!(id, RIDGE_COTTAGE_ATLAS_ID | CAMP_TIMBER_ATLAS_ID) {
+                    || matches!(id, RIDGE_COTTAGE_ATLAS_ID | CAMP_TIMBER_ATLAS_ID)
+                    || (ABANDONED_FIRST_ID..=ABANDONED_LAST_ID).contains(&id) {
                     let px = x / STRIDE * STRIDE + (x % STRIDE).clamp(2, 25);
                     let py = y / STRIDE * STRIDE + (y % STRIDE).clamp(2, 25);
                     let edge = (py * ATLAS_WIDTH + px) * 4;
@@ -308,6 +347,19 @@ mod tests {
         assert_eq!(atlas, expected);
         assert!(!compose_settlement_atlas(&mut atlas[..ATLAS_BYTES - 1]));
         assert_eq!(atlas, expected);
+    }
+
+    #[test]
+    fn empty_camp_keeps_real_logs_and_has_no_live_light() {
+        let full=camp_with_timber();
+        let empty=cool_empty(full,true,true);
+        for y in 16..=20 { assert_eq!(&empty[y][..=7],&full[y][..=7]); }
+        assert_eq!(empty[18][20], EMPTY);
+        assert_eq!(empty[19][20], rgb(117,123,119));
+        let house=timber_shelter();
+        let unlit=cool_empty(house,false,false);
+        assert_eq!(house.map(|row|row.map(|p|p[3])),unlit.map(|row|row.map(|p|p[3])));
+        assert!(house[14][16][0] > unlit[14][16][0]+70);
     }
 
     #[test]

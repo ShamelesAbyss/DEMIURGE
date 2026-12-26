@@ -1376,6 +1376,19 @@ mod tests {
         unsafe {
             let world=dm_world_create();
             assert_eq!(dm_world_restore(world,abandoned.as_ptr(),abandoned.len() as i32),1);
+            let camp_art = |kind| {
+                let uv=crate::settlement_atlas::texturing_uv(kind);
+                for (w,h) in [(288,640),(588,1174),(2076,2152)] {
+                    let mut q=[[0.;16];4]; let mut flags=[0;4];
+                    let n=(&*world).emit_camp(w,h,&mut q,&mut flags);
+                    assert_eq!(n, usize::from(camp.houses())+1);
+                    assert_eq!(q[..n].iter().filter(|item|item[4..8]==uv).count(),1);
+                    assert!(flags[..n].iter().all(|&f|f==1));
+                }
+            };
+            use crate::settlement_atlas::SettlementSprite;
+            camp_art(if camp.ledger().wood.stored>0 { SettlementSprite::EmptyCampWithTimber } else { SettlementSprite::EmptyCamp });
+            camp_art(SettlementSprite::UnlitTimberShelter);
             let bytes=|| {
                 let mut b=vec![0;MAX_WORLD_SNAPSHOT_BYTES];
                 let n=dm_world_snapshot(world,b.as_mut_ptr(),b.len() as i32);
@@ -1411,6 +1424,8 @@ mod tests {
             assert_eq!(bytes(),drained);
             assert_eq!(tap(X,Y),3);
             let renewed=bytes();
+            camp_art(if camp.ledger().wood.stored>0 { SettlementSprite::CampWithTimber } else { SettlementSprite::Camp });
+            camp_art(SettlementSprite::TimberShelter);
             let restored=settlement_snapshot::restore(&renewed).unwrap();
             let recovered=restored.camp.unwrap();
             let recovered_lab=restored.lab.experiment.unwrap().0;

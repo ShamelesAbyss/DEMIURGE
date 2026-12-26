@@ -387,19 +387,26 @@ impl WorldView {
             .mul_add(v.tile_pitch, v.origin_x);
         let foot_y = ((i32::from(y) - i32::from(v.offset_y)) as f32 + 0.85)
             .mul_add(v.tile_pitch, v.origin_y);
-        let camp_kind = if camp.ledger().wood.stored > 0 {
-            SettlementSprite::CampWithTimber
+        let abandoned = camp.population() == 0;
+        let camp_kind = match (abandoned, camp.ledger().wood.stored > 0) {
+            (false, false) => SettlementSprite::Camp,
+            (false, true) => SettlementSprite::CampWithTimber,
+            (true, false) => SettlementSprite::EmptyCamp,
+            (true, true) => SettlementSprite::EmptyCampWithTimber,
+        };
+        let (first_home, second_home) = if abandoned {
+            (SettlementSprite::UnlitTimberShelter,SettlementSprite::UnlitRidgeCottage)
         } else {
-            SettlementSprite::Camp
+            (SettlementSprite::TimberShelter,SettlementSprite::RidgeCottage)
         };
         let mut count = 0;
         for i in (0..=camp.houses()).rev() {
             if count == quads.len().min(flags.len()) { break; }
             let (dx, dy, size, kind): (f32, f32, f32, SettlementSprite) = match i {
                 0 => (0.0, 0.0, 1.4, camp_kind),
-                1 => (-0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
-                2 => (0.9, -0.4, 1.2, SettlementSprite::RidgeCottage),
-                _ => (0.0, -1.0, 1.2, SettlementSprite::TimberShelter),
+                1 => (-0.9, -0.4, 1.2, first_home),
+                2 => (0.9, -0.4, 1.2, second_home),
+                _ => (0.0, -1.0, 1.2, first_home),
             };
             let edge = (v.tile_pitch * size).floor().max(1.0);
             let left = (dx.mul_add(v.tile_pitch, foot_x) - edge / 2.0).floor();
