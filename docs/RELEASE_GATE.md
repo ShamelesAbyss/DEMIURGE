@@ -36,7 +36,12 @@ release. Do not generate a new identity for a normal update.
   build computer, with verified recovery. Verify the signed bytes and
   alignment using Android Build-Tools (`apksigner verify --verbose --print-certs`
   and `zipalign -c -P 16 4`). Require v2/v3 and the compatible release
-  certificate. If only a disposable identity is available, hold the release.
+  certificate. Run the [static upgrade preflight](../verification/android-upgrade-preflight)
+  on the exact published First Life APK and exact signed candidate. Match their
+  reported SHA-256 digests to the release/build receipts. The preflight checks
+  same application ID, strictly increasing versionCode and the same single
+  signer; it does not exercise Android installation. If only a disposable
+  identity is available, hold the release.
 
 ## 2. Test the signed candidate in place
 
@@ -52,13 +57,16 @@ public APK installed under its normal package:
    test pass. Cold-launch and confirm the same world, paused Lab, terrain
    footprint and control tile, wildlife, and camp if present. Resume and step
    to verify that the loaded state still responds.
-3. If the candidate exposes world replacement, use separate test snapshots.
-   Confirm that **Inspect Backup** and cancelling an activation leave the
-   active world unchanged. Confirm a replacement, reopen the selected world
-   paused, and verify **Previous World** recovers the original. Run the
-   rollback/failure cases in the save harness; don't induce storage failures
-   with an owner's only copy. On First Life, export and inspection are
-   available but import is not.
+3. For world replacement, use distinguishable disposable snapshots A and B.
+   While A is active, use **Inspect Backup** or **World Copies** to preview B
+   and cancel once, then check that A stays active. Repeat and explicitly
+   confirm the replacement; cold-reopen paused and verify B. Open **Previous
+   world** from **Backup**, or **Recovery…** from **World Copies**, and verify
+   that it describes A without activating it or replacing B. If testing the
+   return to A, choose **Restore…** and confirm separately, then verify active
+   A and that Previous World now describes B. Run rollback/failure cases in the
+   save harness; don't induce storage failures with an owner's only copy.
+   First Life supports export and inspection, but not import.
 4. Test **Home → return** separately from cold launch. Verify real EIDOLITH
    Vulkan output, touch edits affecting the intended cell and not its control,
    and pinch/rotation on the target layouts. For new tile effects, collect

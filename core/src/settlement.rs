@@ -29,6 +29,8 @@ pub enum SettlementError {
     Impassable,
     WrongLab,
     NonconsecutiveTick,
+    AlreadyOccupied,
+    InsufficientFood,
 }
 
 /// Read-only assessment of the site and current gathering access, not the
@@ -228,6 +230,33 @@ impl Settlement {
             site: (x, y), origin: region.origin(), tick: region.tick_count(),
             cells, population: FOUNDER_POP, houses: 0, food_used: 0,
         }
+    }
+
+    /// Explicitly reopen the same abandoned site with two founders. Charge
+    /// their first meals against real local stores and reachable finite forage;
+    /// retain all previous structures and depletion. Rejection is atomic.
+    pub fn reoccupy(&mut self, region: &SurfaceRegion) -> Result<(), SettlementError> {
+        if !self.lab_matches(region) { return Err(SettlementError::WrongLab); }
+        if self.tick != region.tick_count() { return Err(SettlementError::NonconsecutiveTick); }
+        if self.population != 0 { return Err(SettlementError::AlreadyOccupied); }
+        let mut staged = self.clone();
+        let reachable = staged.observe_terrain(region);
+        if !reachable[CENTER] { return Err(SettlementError::Impassable); }
+        let mut missing = u16::from(FOUNDER_POP).saturating_sub(staged.ledger().food.stored);
+        for (i, cell) in staged.cells.iter_mut().enumerate() {
+            if missing == 0 { break; }
+            if reachable[i] {
+                if let Some(cell) = cell {
+                    missing -= cell.food.take(missing);
+                }
+            }
+        }
+        if missing != 0 { return Err(SettlementError::InsufficientFood); }
+        staged.food_used += u16::from(FOUNDER_POP);
+        staged.population = FOUNDER_POP;
+        debug_assert!(staged.validate());
+        *self = staged;
+        Ok(())
     }
 
     pub fn site(&self) -> (u16, u16) { self.site }

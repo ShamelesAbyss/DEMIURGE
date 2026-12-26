@@ -219,8 +219,10 @@ impl WorldView {
     }
 
     pub(crate) fn found_camp(&mut self, x: u16, y: u16) -> Option<()> {
-        if self.camp.is_some() { return None; }
-        if let Some(region) = &self.surface {
+        if let Some(camp) = &mut self.camp {
+            if camp.site() != (x, y) { return None; }
+            camp.reoccupy(self.surface.as_ref()?).ok()?;
+        } else if let Some(region) = &self.surface {
             self.camp = Some(Settlement::found(region, x, y).ok()?);
         } else {
             let revision = self.surface_revision.checked_add(1)?;
@@ -235,6 +237,10 @@ impl WorldView {
         self.camp_inspector_open = true;
         self.wildlife_inspection = None;
         Some(())
+    }
+
+    pub(crate) fn abandoned_camp_at(&self, x: u16, y: u16) -> bool {
+        self.camp.as_ref().is_some_and(|camp| camp.site() == (x,y) && camp.population() == 0)
     }
 
     pub(crate) fn toggle_camp_inspector_at_tile(&mut self, x: u16, y: u16) -> bool {

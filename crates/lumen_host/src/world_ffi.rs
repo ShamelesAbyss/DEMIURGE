@@ -116,6 +116,9 @@ pub unsafe extern "C" fn dm_world_tap(
     let tool = world.selected_tool();
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
+    if tool == terrain_toolbar::TOOL_CAMP && world.abandoned_camp_at(x, y) {
+        return if world.found_camp(x, y).is_some() { 3 } else { -5 };
+    }
     if matches!(tool, 0 | terrain_toolbar::TOOL_CAMP)
         && world.toggle_camp_inspector_at_tile(x, y) { return 2; }
     if tool == 0 { return i32::from(world.inspect_wildlife_at_tile(x, y)) * 2; }
@@ -935,6 +938,105 @@ mod tests {
             assert_eq!(dry.camp, wet.camp);
             assert_ne!(panel(W, H), open);
             dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn camp_tool_reoccupies_an_abandoned_shelter_only_after_drain_restores_real_food() {
+        use demiurge_core::{
+            settlement::Settlement, settlement_snapshot::{self, MAX_WORLD_SNAPSHOT_BYTES},
+            surface_dynamics::Weather, surface_region::{SurfaceRegion, REGION_SIDE, REGION_TILES},
+            terrain_edits::TerrainEdits,
+            wildlife_grid::WildlifeGrid,
+        };
+        const SEED: u64 = 1;
+        const X: u16 = 80;
+        const Y: u16 = 80;
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        let mut terrain=TerrainEdits::new(SEED);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))),Biome::Sand).unwrap();
+        terrain.paint([(X+1,Y)],Biome::Forest).unwrap();
+        terrain.paint([(X-2,Y)],Biome::Grass).unwrap();
+        let mut lab=SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let mut wildlife=WildlifeGrid::new(SEED,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let mut camp=Settlement::found(&lab,X,Y).unwrap();
+        // Let the east grove provision early shelter work. Real repeated
+        // high water blocks only the western forage tile while residents
+        // consume the finite eastern stock and eventually abandon the camp.
+        for _ in 0..8 {
+            lab.step(Weather {rain_per_tile:0,evaporation_per_tile:120}).unwrap();
+            assert_eq!(lab.inject(X-2,Y,SurfaceInput::Water,40).unwrap().accepted,40);
+            camp.step(&lab).unwrap();
+            wildlife.step(|_,_| true).unwrap(); // no wildlife occupy this seeded fixture
+        }
+        assert_eq!(camp.population(),0);
+        assert!(camp.houses()>0);
+        assert_eq!(camp.ledger().food.stored,0);
+        let abandoned=settlement_snapshot::snapshot(&terrain,&lab,&wildlife,&camp).unwrap();
+
+        unsafe {
+            let world=dm_world_create();
+            assert_eq!(dm_world_restore(world,abandoned.as_ptr(),abandoned.len() as i32),1);
+            let bytes=|| {
+                let mut b=vec![0;MAX_WORLD_SNAPSHOT_BYTES];
+                let n=dm_world_snapshot(world,b.as_mut_ptr(),b.len() as i32);
+                assert!(n>0);
+                b.truncate(n as usize);
+                b
+            };
+            let choose=|tool| {
+                let point=(0..H).rev().step_by(4).find_map(|y| (0..W).step_by(4).find_map(|x| {
+                    let p=(x as f32,y as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(tool))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(world,W,H,point.0,point.1),2);
+            };
+            let tap=|x:u16,y:u16| {
+                let viewport=(&*world).viewport(W,H).unwrap();
+                let px=viewport.origin_x+(f32::from(x-viewport.offset_x)+0.5)*viewport.tile_pitch;
+                let py=viewport.origin_y+(f32::from(y-viewport.offset_y)+0.5)*viewport.tile_pitch;
+                assert_eq!(pick_world_tile(&viewport,W,H,px,py),Some((x,y)));
+                dm_world_tap(world,W,H,px,py)
+            };
+            assert_eq!(tap(X,Y),2); // Pan remains inspection-only.
+            assert_eq!(bytes(),abandoned);
+            choose(terrain_toolbar::TOOL_CAMP);
+            assert_eq!(tap(X,Y),-5); // Still no food.
+            assert_eq!(bytes(),abandoned);
+            choose(terrain_toolbar::TOOL_DRAIN);
+            assert_eq!(tap(X-2,Y),3);
+            let drained=bytes();
+            assert_eq!(settlement_snapshot::restore(&drained).unwrap().camp.unwrap(),camp);
+            choose(terrain_toolbar::TOOL_CAMP);
+            assert_eq!(tap(X+1,Y),-5);
+            assert_eq!(bytes(),drained);
+            assert_eq!(tap(X,Y),3);
+            let renewed=bytes();
+            let restored=settlement_snapshot::restore(&renewed).unwrap();
+            let recovered=restored.camp.unwrap();
+            let recovered_lab=restored.lab.experiment.unwrap().0;
+            assert_eq!((recovered.population(),recovered.houses()),(2,camp.houses()));
+            assert_eq!(recovered_lab.tick_count(),lab.tick_count());
+            assert_eq!(recovered.ledger().wood,camp.ledger().wood);
+            let before=camp.ledger().food;
+            let after=recovered.ledger().food;
+            assert!(after.balanced());
+            assert_eq!((after.initial,after.harvested,after.used,after.remaining),
+                (before.initial,before.harvested+2,before.used+2,before.remaining-2));
+            assert_eq!(tap(X,Y),2); // Occupied camps still only inspect.
+            assert_eq!(bytes(),renewed);
+            assert_eq!(dm_world_restore(world,renewed.as_ptr(),renewed.len() as i32),1);
+            assert_eq!(bytes(),renewed);
+            choose(terrain_toolbar::TOOL_STEP);
+            for _ in 0..16 { assert_eq!(tap(X,Y),3); }
+            let spent=bytes();
+            let exhausted=settlement_snapshot::restore(&spent).unwrap().camp.unwrap();
+            assert_eq!((exhausted.population(),exhausted.ledger().food.remaining),(0,0));
+            choose(terrain_toolbar::TOOL_CAMP);
+            assert_eq!(tap(X,Y),-5);
+            assert_eq!(bytes(),spent); // No renewal from already used stocks.
+            dm_world_destroy(world);
         }
     }
 
