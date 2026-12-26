@@ -45,15 +45,18 @@ fn forest_display_id(seed: u64, x: u32, y: u32) -> i16 {
 
 /// Only mutate the final render packet, after authoritative surface overlays.
 pub(crate) fn apply_terrain_display_variants(seed: u64, x: u16, y: u16, cols: u16, ids: &mut [i16]) {
-    use crate::surface_overlay::{ASH_ID, ASH_DISPLAY_IDS};
+    use crate::surface_overlay::{ASH_ID, ASH_DISPLAY_IDS, FIRE_ID, FIRE_DISPLAY_IDS};
     debug_assert!(cols > 0);
     let width = usize::from(cols);
     for (i,id) in ids.iter_mut().enumerate() {
-        if !matches!(*id, FOREST_BASE_ID | HILLS_BASE_ID | ASH_ID) { continue; }
+        if !matches!(*id, FOREST_BASE_ID | HILLS_BASE_ID | ASH_ID | FIRE_ID) { continue; }
         let x = u32::from(x) + (i % width) as u32;
         let y = u32::from(y) + (i / width) as u32;
         if *id == FOREST_BASE_ID {
             *id = forest_display_id(seed,x,y);
+        } else if *id == FIRE_ID {
+            let salt = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(17) ^ 0x99c2_b4ef;
+            *id = FIRE_DISPLAY_IDS[usize::from(hash(x as usize,y as usize,salt) >> 6)];
         } else if *id == ASH_ID {
             let salt = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(13) ^ 0x87d1_c4e3;
             *id = ASH_DISPLAY_IDS[usize::from(hash(x as usize,y as usize,salt) >> 6)];
@@ -428,7 +431,7 @@ mod tests {
             assert_eq!(a[(row+2)*12+2..(row+3)*12],b[row*10..(row+1)*10]);
         }
         for id in HILL_DISPLAY_IDS { assert!(a.contains(&id)); }
-        let mut unaffected = [32,33,34,35,38,39,40,41,42,43,62,69];
+        let mut unaffected = [32,33,34,35,38,39,40,43,62,69];
         let old = unaffected;
         apply_terrain_display_variants(4507,124,118,12,&mut unaffected);
         assert_eq!(unaffected,old);
@@ -498,7 +501,7 @@ mod tests {
         assert!((85..181).contains(&sparse));
         let mut scene=[32,33,35,36,37,40,41,42,43];
         apply_terrain_display_variants(4507,26,42,9,&mut scene);
-        assert_eq!([scene[0],scene[1],scene[2],scene[5],scene[6],scene[8]], [32,33,35,40,41,43]);
+        assert_eq!([scene[0],scene[1],scene[2],scene[5],scene[8]], [32,33,35,40,43]);
         assert!(HILL_DISPLAY_IDS.contains(&scene[4]));
         assert!(FOREST_DISPLAY_IDS.contains(&forest_canopy_display_id(scene[3])));
     }
@@ -584,5 +587,18 @@ fn ash_variants_are_world_anchored_and_preserve_other_reactions() {
     for y in 0..4 { assert_eq!(&narrow[y*4..y*4+4], &wide[(y+2)*8+3..(y+2)*8+7]); }
     let mut control = [FIRE_ID, COOLED_STONE_ID, 40, 35];
     apply_terrain_display_variants(4507,250,210,4,&mut control);
-    assert_eq!(control, [FIRE_ID, COOLED_STONE_ID, 40, 35]);
+    assert!(crate::surface_overlay::FIRE_DISPLAY_IDS.contains(&control[0]));
+    assert_eq!(&control[1..], &[COOLED_STONE_ID, 40, 35]);
+}
+
+#[cfg(test)]
+#[test]
+fn active_fire_variants_are_world_anchored() {
+    use crate::surface_overlay::{FIRE_ID, FIRE_DISPLAY_IDS};
+    let mut all = [FIRE_ID; 64];
+    apply_terrain_display_variants(4507, 250, 210, 8, &mut all);
+    for id in FIRE_DISPLAY_IDS { assert!(all.contains(&id)); }
+    let mut crop = [FIRE_ID; 16];
+    apply_terrain_display_variants(4507, 253, 212, 4, &mut crop);
+    for y in 0..4 { assert_eq!(&crop[y*4..y*4+4], &all[(y+2)*8+3..(y+2)*8+7]); }
 }

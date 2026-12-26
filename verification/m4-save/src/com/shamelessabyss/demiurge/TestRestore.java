@@ -148,6 +148,40 @@ final class TestRestore {
         check(Arrays.equals(Files.readAllBytes(recovery),live));
         final byte[] inspectedA = loaded.bytes;
 
+        // Recreating the Activity invalidates a previously inspected result
+        // and even an old previous-copy reply already in flight. Resuming the
+        // same active checkpoint does not implicitly confirm either preview.
+        final long obsoleteSession = session;
+        final CountDownLatch previewEntered = new CountDownLatch(1);
+        final CountDownLatch finishPreview = new CountDownLatch(1);
+        AtomicFile.writePolicy = new AtomicFile.WritePolicy() {
+            @Override public void start(File file) {
+                throw new AssertionError("stale inspection/confirmation wrote " + file);
+            }
+            @Override public void read(File file) throws IOException {
+                if (!file.getName().equals(RECOVERY)) return;
+                previewEntered.countDown();
+                try {
+                    if (!finishPreview.await(5,TimeUnit.SECONDS)) throw new IOException("preview deadline");
+                } catch (InterruptedException e) {
+                    throw new IOException(e);
+                }
+            }
+        };
+        store.inspectRecovery(obsoleteSession,(who, prior) -> {
+            throw new AssertionError("obsolete Activity received previous-copy bytes");
+        });
+        check(previewEntered.await(5,TimeUnit.SECONDS));
+        session = store.load((who,current) -> loaded=current);
+        check(session != obsoleteSession);
+        check(!store.replaceConfirmed(obsoleteSession,incoming,inspectedA,result));
+        finishPreview.countDown();
+        callback(); // validates but suppresses the stale inspection reply
+        callback(); // replacement Activity reads B, not inspected A
+        check(loaded.state==TerrainStore.State.LOADED && Arrays.equals(loaded.bytes,incoming));
+        check(Arrays.equals(Files.readAllBytes(primary),incoming));
+        check(Arrays.equals(Files.readAllBytes(recovery),live));
+
         AtomicFile.writePolicy = file -> {};
         restored = null;
         check(store.replaceConfirmed(session,incoming,inspectedA,result));

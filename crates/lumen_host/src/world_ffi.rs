@@ -466,11 +466,27 @@ mod tests {
                     (&*view).snapshot_edits().unwrap())
             };
             choose(terrain_toolbar::TOOL_RAIN);
+            let empty = state();
+            assert!(empty.2.starts_with(b"DME1"));
             assert_eq!(tap(), -4);
+            assert_eq!(state(), empty);
             choose(terrain_toolbar::TOOL_STEP);
             assert_eq!(tap(), 3);
             choose(terrain_toolbar::TOOL_RAIN);
             let dry = state();
+            assert!(dry.2.starts_with(b"DME2"));
+            let lab = demiurge_core::lab_snapshot::restore(&dry.2).unwrap().experiment.unwrap().0;
+            let v = (&*view).viewport(W,H).unwrap();
+            // The same native -4 after Lab creation can mean outside the
+            // boundary. The live save envelope disambiguates the two cases.
+            let outside = (0..H).step_by(8).find_map(|y| (0..W).step_by(8).find_map(|x| {
+                let p = (x as f32,y as f32);
+                (terrain_toolbar::hit(W,H,p.0,p.1).is_none()
+                    && pick_world_tile(&v,W,H,p.0,p.1).is_some_and(|(tx,ty)| !lab.contains(tx,ty)))
+                    .then_some(p)
+            })).expect("one visible tile outside the lab");
+            assert_eq!(dm_world_tap(view,W,H,outside.0,outside.1),-4);
+            assert_eq!(state(), dry);
             let mut committed = 0;
             for _ in 0..33 {
                 let before = state();
@@ -1243,7 +1259,7 @@ mod tests {
                 (packet.cols * packet.rows) as usize);
             let tile_id = |x,y| terrain[usize::from(y-v.offset_y)*usize::from(v.cols)
                 + usize::from(x-v.offset_x)];
-            assert_eq!(tile_id(fire_x,fire_y), crate::surface_overlay::FIRE_ID);
+            assert!(crate::surface_overlay::FIRE_DISPLAY_IDS.contains(&tile_id(fire_x,fire_y)));
             assert_eq!(tile_id(rain_x,rain_y), crate::climate_view::atlas_id(Biome::Shallows));
             let saved = bytes();
             let reopened = dm_world_create();
