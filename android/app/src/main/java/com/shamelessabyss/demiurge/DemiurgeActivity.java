@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
@@ -20,9 +22,10 @@ import android.widget.Toast;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time.";
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
+    private static final int SIMULATION_POLL_MS = 25;
 
     static {
         System.loadLibrary("demiurge");
@@ -39,6 +42,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native void zoom(long host, float factor, float anchorX, float anchorY);
     // 1 saved terrain edit, 2 tool selection, 3 temporary change; not render evidence.
     private static native int tapWorld(long host, float physicalX, float physicalY);
+    private static native int pumpSimulation(long host, long nowNanos);
+    private static native void resetSimulationElapsed(long host);
+    private static native int simulationRate(long host);
     private static native byte[] snapshotEdits(long host);
     private static native boolean restoreEdits(long host, byte[] payload);
     private static native long[] proof(long host);
@@ -47,6 +53,16 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private SurfaceView view;
     private Choreographer choreographer;
     private long host;
+    private final Handler simulationHandler = new Handler(Looper.getMainLooper());
+    private boolean simulationPosted;
+    private boolean simulationDirty;
+    private boolean simulationDrawPending;
+    private boolean worldTouchActive;
+    private int simulationSpeed;
+    private final Runnable simulationPump = new Runnable() {
+        @Override
+        public void run() { onSimulationPump(); }
+    };
     private TerrainStore terrainStore;
     private long saveSession;
     private boolean terrainReady;
@@ -154,7 +170,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
                     @Override
                     public boolean onSingleTapUp(MotionEvent event) {
-                        if (!drawable() || proofPending || !tapSceneReady || blockedTouchStream
+                        if (!drawable() || (proofPending && !simulationDrawPending) || !tapSceneReady || blockedTouchStream
                                 || !touchBeganReady || touchPanned || scale.isInProgress()
                                 || terrainStore == null || !terrainStore.isCurrent(saveSession)
                                 || event.getActionMasked() != MotionEvent.ACTION_UP
@@ -175,6 +191,17 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
+                        if (result == -3) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "Start a Surface Lab with Step, Grazer or Prowler first.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == 4) {
+                            simulationSpeed = simulationRate(host);
+                            if (simulationSpeed == 0) stopSimulationPump();
+                            describeRenderer(WORLD_DESCRIPTION);
+                        }
                         if (result == 1) queueTerrainSave();
                         if (result > 0) requestDraw();
                         return result > 0;
@@ -185,8 +212,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             public boolean onTouch(View v, MotionEvent event) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
+                    worldTouchActive = true;
+                    stopSimulationPump();
                     blockedTouchStream = false;
-                    touchBeganReady = drawable() && !proofPending && tapSceneReady;
+                    touchBeganReady = drawable() && (!proofPending || simulationDrawPending) && tapSceneReady;
                     touchPanned = false;
                 }
                 if (!blockedTouchStream && (event.getPointerCount() != 1
@@ -201,6 +230,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 }
                 scale.onTouchEvent(event);
                 if (!blockedTouchStream) scroll.onTouchEvent(event);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    worldTouchActive = false;
+                    scheduleSimulationPump();
+                }
                 return true;
             }
         });
@@ -210,7 +243,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     private void describeRenderer(String description) {
         rendererDescription = description;
-        view.setContentDescription(description + (saveWarning == null ? "" : ". " + saveWarning));
+        String speed = simulationSpeed == 0 ? "paused" : simulationSpeed + "x";
+        view.setContentDescription(description + " Simulation " + speed + "."
+                + (saveWarning == null ? "" : " " + saveWarning));
     }
 
     private void disableAutosave(String warning) {
@@ -398,10 +433,17 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         if (host != 0) describeRenderer("DEMIURGE world surface unavailable");
     }
 
-    private void requestDraw() {
+    private void requestDraw() { requestDraw(false); }
+
+    private void requestDraw(boolean simulationOnly) {
         if (!drawable()) return;
-        tapSceneReady = false;
-        touchBeganReady = false;
+        simulationDrawPending = simulationOnly;
+        // Time changes material/actors, never the projection. An in-flight
+        // time-only frame may not lock out the controls used to stop time.
+        if (!simulationOnly) {
+            tapSceneReady = false;
+            touchBeganReady = false;
+        }
         submitNeeded = true;
         if (!proofPending) {
             long[] p = proof(host);
@@ -419,7 +461,37 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
+    private void scheduleSimulationPump() {
+        if (!simulationPosted && simulationSpeed > 0 && !worldTouchActive && drawable()
+                && tapSceneReady) {
+            simulationPosted = simulationHandler.postDelayed(simulationPump, SIMULATION_POLL_MS);
+        }
+    }
+
+    private void stopSimulationPump() {
+        if (simulationPosted) simulationHandler.removeCallbacks(simulationPump);
+        simulationPosted = false;
+        if (host != 0 && simulationSpeed > 0) resetSimulationElapsed(host);
+    }
+
+    private void onSimulationPump() {
+        simulationPosted = false;
+        if (simulationSpeed == 0 || worldTouchActive || !drawable()) return;
+        if (!tapSceneReady && !proofPending) return; // fail-closed presentation timeout
+        if (pumpSimulation(host, System.nanoTime()) > 0) simulationDirty = true;
+        // Keep at most one pending draw; never reset a stuck proof deadline with ticks.
+        if (simulationDirty && tapSceneReady && !proofPending) {
+            simulationDirty = false;
+            requestDraw(true);
+        }
+        simulationPosted = simulationHandler.postDelayed(simulationPump, SIMULATION_POLL_MS);
+    }
+
     private void cancelFrames() {
+        stopSimulationPump();
+        worldTouchActive = false;
+        simulationDirty = false;
+        simulationDrawPending = false;
         if (posted) choreographer.removeFrameCallback(frameCallback);
         posted = false;
         tapSceneReady = false;
@@ -461,6 +533,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             retryAtMs = now + RETRY_DELAY_MS;
         } else if (p != null && p.length == 4 && p[0] == 1 && p[3] != baselinePresent) {
             proofPending = false;
+            simulationDrawPending = false;
             tapSceneReady = true;
             describeRenderer(WORLD_DESCRIPTION + " EIDOLITH Vulkan present accepted.");
             if (p[1] != reportedEpoch || p[2] != reportedGeneration) {
@@ -470,12 +543,16 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         + " generation=" + p[2] + " count=" + p[3]
                         + " (not panel timing or pixel proof)");
             }
+            scheduleSimulationPump();
             return;
         } else if (now >= deadlineMs) {
             describeRenderer("DEMIURGE: Vulkan present not confirmed");
             Log.w(TAG, "No fresh EIDOLITH present proof before retry deadline; backend="
                     + backendStatus(host));
             proofPending = false;
+            simulationDrawPending = false;
+            tapSceneReady = false;
+            stopSimulationPump();
             return;
         } else if (now >= retryAtMs) {
             draw(host);

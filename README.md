@@ -11,9 +11,8 @@ Pan a seeded 512×512 climate world, select a procedural Vulkan terrain tool,
 and paint the world. Android autosave routes through the Rust sparse-edit
 schema. The [earlier device smoke](docs/M1_ANDROID_RESULT.md) verified Vulkan
 pixels and drag but caught a black-screen return from Home. This build's
-[Android terrain smoke](verification/m3-terrain/README.md) verified visible
-lava painting and persistence after a full restart. Returning from Home still
-went black on the test device. There is no owner-installable release yet.
+terrain tools, foreground recovery and autosave still need Android
+verification. There is no owner-installable release yet.
 
 ## Verify Rust
 
@@ -39,3 +38,6 @@ code-generated grazer and prowler poses.
 [Wildlife placement](docs/M4_WILDLIFE_TOOLS.md) adds Grazer and Prowler tools:
 start with a single creature on safe ground or add to an existing experiment.
 STEP advances the experiment. This source build has not been tested on a phone.
+
+[Surface Lab time controls](docs/M4_LAB_TIME.md) let the lab run at its own
+fixed rate or pause for individual steps. That Android build is not device-tested.

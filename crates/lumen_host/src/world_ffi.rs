@@ -84,8 +84,9 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 }
 
 /// Returns 1 for a saved biome edit, 2 for tool selection, 3 for an
-/// ephemeral edit/step/spawn, -1 when stepping outside the active patch,
-/// -2 when a spawn cannot be placed, or 0 for no change.
+/// ephemeral edit/step/spawn, 4 for a time-mode change, -1 when stepping
+/// outside the active patch, -2 when a spawn cannot be placed, -3 when
+/// changing time without an active patch, or 0 for no change.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -96,6 +97,9 @@ pub unsafe extern "C" fn dm_world_tap(
 ) -> i32 {
     let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
     if let Some(tool) = terrain_toolbar::hit(width, height, x, y) {
+        if tool == Some(terrain_toolbar::ACTION_TIME) {
+            return if world.cycle_clock() { 4 } else { -3 };
+        }
         return if tool.is_some_and(|t| world.select_tool(t)) { 2 } else { 0 };
     }
     let tool = world.selected_tool();
@@ -138,7 +142,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32;16]>(), quads as usize) };
     let flags = unsafe { core::slice::from_raw_parts_mut(flags, quads.len()) };
     flags.fill(0);
-    let fauna_cap = quads.len().saturating_sub(516);
+    let fauna_cap = quads.len().saturating_sub(terrain_toolbar::TOOLBAR_MAX_QUADS + 4);
     let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
     // Draw the physical patch border behind the toolbar and in front of fauna.
     if quads.len() - used >= 4
@@ -166,8 +170,38 @@ pub unsafe extern "C" fn dm_world_toolbar(
         box_quad(x0,y0-1.0,x1,y0+1.0);
         box_quad(x0,y1-1.0,x1,y1+1.0);
     }
-    let count = terrain_toolbar::compose(width, height, world.selected_tool(), &mut quads[used..]);
+    let count = terrain_toolbar::compose(width, height, world.selected_tool(), world.clock_state(), &mut quads[used..]);
     (used + count) as i32
+}
+
+/// Advance the active lab using a caller-owned monotonic timestamp in
+/// nanoseconds. Returns actual simulation ticks completed (0 through 8).
+///
+/// # Safety
+/// Non-null view must be live and exclusively accessed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_pump(view: *mut WorldView, now_ns: u64) -> i32 {
+    (unsafe { view.as_mut() }).map_or(0, |v| i32::from(v.pump_clock(now_ns)))
+}
+
+/// Drop elapsed time at a lifecycle boundary. Keeps the selected speed; the
+/// first active pump re-anchors. The host must not pump while inactive.
+///
+/// # Safety
+/// Non-null view must be live and exclusively accessed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_pause_clock(view: *mut WorldView) {
+    if let Some(view) = unsafe { view.as_mut() } { view.pause_clock(); }
+}
+
+/// Selected clock multiplier: 0 (paused/no lab), 1, 2, 5 or 10 (Fast).
+///
+/// # Safety
+/// Non-null view must be a live readable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_clock_rate(view: *const WorldView) -> i32 {
+    (unsafe { view.as_ref() }).and_then(WorldView::clock_state)
+        .map_or(0, |rate| i32::from(rate.multiplier()))
 }
 
 /// # Safety
@@ -279,6 +313,59 @@ mod tests {
             assert_eq!(flags[..used as usize].iter().filter(|&&f| f == crate::fauna_quad::FAUNA_QUAD_FLAG).count(), 1);
             assert_eq!(dm_world_snapshot(view, snapshot.as_mut_ptr(), snapshot.len() as i32), len);
             assert_eq!(&snapshot[..len as usize], before.as_slice());
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn time_button_requires_lab_and_advances_without_saving_or_consuming_manual_step() {
+        use demiurge_core::sim_clock::BASE_TICK_NS as T;
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        let find_button = |id| {
+            (0..H).rev().step_by(4).find_map(|y| {
+                (0..W).step_by(4).find_map(|x| {
+                    let p = (x as f32, y as f32);
+                    (terrain_toolbar::hit(W, H, p.0, p.1) == Some(Some(id))).then_some(p)
+                })
+            }).expect("visible toolbar button")
+        };
+        unsafe {
+            let view = dm_world_create();
+            let button = find_button(terrain_toolbar::ACTION_TIME);
+            let time = |view| dm_world_tap(view, W, H, button.0, button.1);
+            assert_eq!(time(view), -3);
+            assert_eq!(dm_world_pump(view, T), 0);
+            let step = find_button(terrain_toolbar::TOOL_STEP);
+            assert_eq!(dm_world_tap(view, W, H, step.0, step.1), 2);
+            assert_eq!(dm_world_tap(view, W, H, 294., 500.), 3);
+            assert_eq!(dm_world_pump(view, 8*T), 0);
+            assert_eq!(time(view), 4);
+            assert_eq!(dm_world_clock_rate(view), 1);
+            let frame_revision = |view| {
+                let mut out = MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(view, W, H, out.as_mut_ptr()), 1);
+                out.assume_init().revision
+            };
+            let snapshot = (&*view).snapshot_edits();
+            let before = frame_revision(view);
+            assert_eq!(dm_world_pump(view, 9*T), 0);
+            assert_eq!(dm_world_pump(view, 10*T-1), 0);
+            assert_eq!(dm_world_pump(view, 10*T), 1);
+            assert!(frame_revision(view) > before);
+            dm_world_pause_clock(view);
+            assert_eq!(dm_world_clock_rate(view), 1);
+            assert_eq!(dm_world_pump(view, 1000*T), 0);
+            assert_eq!(dm_world_pump(view, 1001*T), 1);
+            for target in [2, 5, 10, 0] {
+                assert_eq!(time(view), 4);
+                assert_eq!(dm_world_clock_rate(view), target);
+                assert_eq!(dm_world_pump(view, 1001*T), 0);
+                assert_eq!(dm_world_pump(view, 1002*T), target.min(8));
+            }
+            assert_eq!((&*view).selected_tool(), terrain_toolbar::TOOL_STEP);
+            assert_eq!(dm_world_tap(view, W, H, 294., 500.), 3);
+            assert_eq!((&*view).snapshot_edits(), snapshot);
             dm_world_destroy(view);
         }
     }

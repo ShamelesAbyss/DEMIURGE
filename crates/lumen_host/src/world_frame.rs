@@ -11,6 +11,7 @@ use demiurge_core::{
     biome_field::Biome,
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
+    sim_clock::{SimClock, SimRate},
     wildlife_grid::{AnimalId, SpawnError, Species},
     surface_dynamics::Weather,
     surface_region::{SurfaceInput, SurfaceRegion},
@@ -73,6 +74,7 @@ pub struct WorldView {
     composited_surface_revision: u64,
     camera: WorldCamera,
     selected_tool: u8,
+    clock: SimClock,
     window: Option<Window>,
     base_terrain: Box<[i16]>,
     terrain: Box<[i16]>,
@@ -97,6 +99,7 @@ impl WorldView {
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
             selected_tool: 0,
+            clock: SimClock::default(),
             window: None,
             base_terrain: vec![0; MAX_CELLS].into_boxed_slice(),
             terrain: vec![0; MAX_CELLS].into_boxed_slice(),
@@ -129,6 +132,7 @@ impl WorldView {
         self.surface = None;
         self.wildlife = None;
         self.surface_revision = 0;
+        self.clock = SimClock::default();
         self.window = None; // even equivalent revision numbers can describe different cells
         true
     }
@@ -153,22 +157,59 @@ impl WorldView {
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if tool >= crate::terrain_toolbar::TOOL_COUNT || self.selected_tool == tool { return false; }
+        if tool >= crate::terrain_toolbar::ACTION_TIME || self.selected_tool == tool { return false; }
         self.selected_tool = tool;
         true
     }
 
     /// The first explicit step anchors a 32x32 experiment; later steps must
-    /// address that same patch. No implicit ticking or relocation.
+    /// address that same patch, and never relocates it.
     pub(crate) fn step_surface(&mut self, x: u16, y: u16) -> Option<()> {
-        let revision = self.surface_revision.checked_add(1)?;
+        self.surface_revision.checked_add(1)?;
         if self.surface.is_none() {
             let region = SurfaceRegion::new(&self.terrain_state, x, y)?;
             self.wildlife = crate::region_wildlife::RegionWildlife::new(self.terrain_state.seed(), &region);
             self.surface = Some(region);
         }
+        if !self.surface.as_ref()?.contains(x, y) { return None; }
+        self.tick_lab()
+    }
+
+    pub(crate) fn clock_state(&self) -> Option<SimRate> {
+        self.surface.as_ref().map(|_| self.clock.rate())
+    }
+
+    pub(crate) fn cycle_clock(&mut self) -> bool {
+        let Some(rate) = self.clock_state() else { return false; };
+        let next = match rate {
+            SimRate::Paused => SimRate::X1,
+            SimRate::X1 => SimRate::X2,
+            SimRate::X2 => SimRate::X5,
+            SimRate::X5 => SimRate::Fast,
+            SimRate::Fast => SimRate::Paused,
+        };
+        self.clock.reset_elapsed();
+        self.clock.set_rate(next, 0);
+        self.clock.reset_elapsed(); // First active pump supplies the clock origin.
+        true
+    }
+
+    pub(crate) fn pause_clock(&mut self) { self.clock.reset_elapsed(); }
+
+    pub(crate) fn pump_clock(&mut self, now_ns: u64) -> u8 {
+        if self.surface.is_none() { return 0; }
+        let due = self.clock.advance(now_ns);
+        let mut ticks = 0;
+        for _ in 0..due {
+            if self.tick_lab().is_none() { break; }
+            ticks += 1;
+        }
+        ticks
+    }
+
+    fn tick_lab(&mut self) -> Option<()> {
+        let revision = self.surface_revision.checked_add(1)?;
         let surface = self.surface.as_mut()?;
-        if !surface.contains(x, y) { return None; }
         surface.step(Weather::default())?;
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
         self.surface_revision = revision;

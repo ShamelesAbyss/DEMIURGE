@@ -1,7 +1,10 @@
 //! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
 
-pub const TOOLBAR_MAX_QUADS: usize = 512;
-pub const TOOL_COUNT: u8 = 7;
+pub const TOOLBAR_MAX_QUADS: usize = 640;
+use demiurge_core::sim_clock::SimRate;
+
+pub const TOOL_COUNT: u8 = 8;
+pub const ACTION_TIME: u8 = 7;
 pub const TOOL_STEP: u8 = 4;
 pub const TOOL_GRAZER: u8 = 5;
 pub const TOOL_PROWLER: u8 = 6;
@@ -13,12 +16,12 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
     [1.00, 0.75, 0.40, 1.0], [0.94, 0.82, 0.54, 1.0],
-    [0.87, 0.60, 0.87, 1.0],
+    [0.87, 0.60, 0.87, 1.0], [0.51, 0.81, 0.85, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
@@ -28,6 +31,7 @@ const ICONS: [[u16; 9]; COUNT] = [
     [1,129,193,225,241,225,193,129,1],          // advance one step: arrow and stop line
     [18,21,23,31,127,254,510,330,330],         // horned grazer profile
     [0,5,7,15,31,255,510,146,292],             // long-tailed prowler profile
+    [124,130,273,273,285,257,257,130,124],      // clock face
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -50,11 +54,11 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     let gap = (short/88).clamp(3,14);
     // Preserve finger-sized targets on compact phones. Extremely small test
     // surfaces still get clipping-free icon-only tools.
-    let rows = if w < 430 && h >= 186 { 2 } else { 1 };
+    let rows = if w < 500 { 2 } else { 1 };
     let count = if rows == 1 { COUNT as i32 } else { 4 };
     let gaps = (count-1)*gap;
     let bw = ((w-2*edge).min(940) - 2*pad - gaps) / count;
-    let bh = (short*11/100).clamp(49,117);
+    let bh = (short*11/100).clamp(49,117).min((h-edge-2*pad-(rows-1)*gap)/rows);
     let pw = 2*pad + count*bw + gaps;
     let x0 = (w-pw)/2;
     let y1 = h-edge;
@@ -116,11 +120,14 @@ fn letter(c:u8)->[u16;7] {
         b'S'=>[15,16,16,14,1,1,30], b'T'=>[31,4,4,4,4,4,4],
         b'G'=>[14,17,16,23,17,17,15], b'Z'=>[31,1,2,4,8,16,31],
         b'V'=>[17,17,17,17,17,10,4], b'W'=>[17,17,17,21,21,21,10],
+        b'I'=>[14,4,4,4,4,4,14], b'M'=>[17,27,21,21,17,17,17],
+        b'U'=>[17,17,17,17,17,17,14], b'X'=>[17,17,10,4,10,17,17],
+        b'1'=>[4,12,4,4,4,4,14], b'2'=>[14,17,1,2,4,8,31], b'5'=>[31,16,30,1,1,17,14],
         _=>[0;7],
     }
 }
 
-fn emit(l:&Layout, selected:u8, p:&mut Writer<'_>) {
+fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
     p.solid(l.panel,EDGE);
     p.solid(l.panel.inset(1),PANEL);
     // Common scale for all labels; icon-only on very narrow surfaces.
@@ -129,16 +136,27 @@ fn emit(l:&Layout, selected:u8, p:&mut Writer<'_>) {
     let gap=if letters>0 {(l.bh/14).clamp(3,7)} else {0};
     let icon=((l.bw-10)/9).min((l.bh-text_height-gap-10)/9).clamp(1,6);
     for (i,&b) in l.buttons.iter().enumerate() {
-        let on=i==usize::from(selected);
+        let time=i==usize::from(ACTION_TIME);
+        let on=if time { rate.is_some_and(|r| r != SimRate::Paused) } else { i==usize::from(selected) };
         let border=if on {(l.bh/28).clamp(2,4)} else {1};
         p.solid(b,if on {AMBER} else {INACTIVE});
         p.solid(b.inset(border),if on {ACTIVE} else {BUTTON});
         let y=b.y0+(l.bh-9*icon-gap-text_height)/2;
         p.pattern(b.x0+(l.bw-9*icon)/2,y,icon,9,&ICONS[i],COLORS[i]);
         if letters>0 {
-            let label_width=(NAMES[i].len() as i32 * 6-1)*letters;
+            let name: &[u8] = if time {
+                match rate {
+                    None => b"TIME",
+                    Some(SimRate::Paused) => b"PAUSE",
+                    Some(SimRate::X1) => b"1X",
+                    Some(SimRate::X2) => b"2X",
+                    Some(SimRate::X5) => b"5X",
+                    Some(SimRate::Fast) => b"FAST",
+                }
+            } else { NAMES[i] };
+            let label_width=(name.len() as i32 * 6-1)*letters;
             let x=b.x0+(l.bw-label_width)/2;
-            for (j,&ch) in NAMES[i].iter().enumerate() {
+            for (j,&ch) in name.iter().enumerate() {
                 p.pattern(x+j as i32*6*letters,y+9*icon+gap,letters,5,&letter(ch),
                     if on {AMBER} else {LABEL});
             }
@@ -147,14 +165,14 @@ fn emit(l:&Layout, selected:u8, p:&mut Writer<'_>) {
 }
 
 /// Returns zero and leaves the destination untouched on invalid or short input.
-pub fn compose(width:i32,height:i32,selected:u8,out:&mut [[f32;16]])->usize {
+pub fn compose(width:i32,height:i32,selected:u8,rate:Option<SimRate>,out:&mut [[f32;16]])->usize {
     let Some(l)=layout(width,height) else {return 0};
-    if usize::from(selected)>=COUNT {return 0;}
+    if selected>=ACTION_TIME {return 0;}
     let mut size=Writer {out:None,count:0};
-    emit(&l,selected,&mut size);
+    emit(&l,selected,rate,&mut size);
     if size.count>TOOLBAR_MAX_QUADS || out.len()<size.count {return 0;}
     let mut writer=Writer {out:Some(out),count:0};
-    emit(&l,selected,&mut writer);
+    emit(&l,selected,rate,&mut writer);
     writer.count
 }
 
@@ -169,7 +187,7 @@ mod tests {
             let l=layout(w,h).unwrap();
             assert!(l.panel.x0>=0 && l.panel.x1<=w && l.panel.y0>=0 && l.panel.y1<=h);
             let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
-            let n=compose(w,h,2,&mut quads);
+            let n=compose(w,h,2,None,&mut quads);
             assert!((1..=TOOLBAR_MAX_QUADS).contains(&n));
             for (i,&b) in l.buttons.iter().enumerate() {
                 let x=(b.x0+b.x1) as f32*0.5;
@@ -211,7 +229,7 @@ mod tests {
             assert_eq!(NAMES[4],b"STEP");
             assert!(ICONS[..4].iter().all(|icon| *icon!=ICONS[4]));
             let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
-            let n=compose(w,h,4,&mut quads);
+            let n=compose(w,h,4,None,&mut quads);
             assert!((1..=TOOLBAR_MAX_QUADS).contains(&n));
             assert!(quads[..n].iter().any(|q| {
                 q[8..12]==COLORS[4] && q[0]>=b.x0 as f32 && q[2]<=b.x1 as f32
@@ -230,7 +248,7 @@ mod tests {
                 let center=((b.x0+b.x1) as f32*0.5,(b.y0+b.y1) as f32*0.5);
                 assert_eq!(hit(w,h,center.0,center.1),Some(Some(i as u8)));
                 let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
-                let n=compose(w,h,i as u8,&mut quads);
+                let n=compose(w,h,i as u8,None,&mut quads);
                 assert!(quads[..n].iter().any(|q|q[..4]==border(b)&&q[8..12]==AMBER));
                 assert!(quads[..n].iter().any(|q|q[8..12]==COLORS[i]));
                 assert!(ICONS[..i].iter().all(|icon| *icon!=ICONS[i]));
@@ -241,22 +259,22 @@ mod tests {
     #[test]
     fn malformed_or_short_output_is_untouched() {
         let mut marker=[[-7.;16];1];
-        assert_eq!(compose(720,1600,1,&mut marker),0);
-        assert_eq!(compose(720,1600,9,&mut marker),0);
-        assert_eq!(compose(0,1600,1,&mut marker),0);
+        assert_eq!(compose(720,1600,1,None,&mut marker),0);
+        assert_eq!(compose(720,1600,9,None,&mut marker),0);
+        assert_eq!(compose(0,1600,1,None,&mut marker),0);
         assert_eq!(marker,[[-7.;16];1]);
         let mut all=[[0.;16];TOOLBAR_MAX_QUADS];
-        let n=compose(720,1600,1,&mut all);
+        let n=compose(720,1600,1,None,&mut all);
         assert!(n>1);
-        assert_eq!(compose(720,1600,1,&mut all[..n]),n);
+        assert_eq!(compose(720,1600,1,None,&mut all[..n]),n);
     }
 
     #[test]
     fn every_tool_has_an_amber_active_border() {
         let l=layout(1080,2340).unwrap();
         let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
-        for active in 0..COUNT {
-            let n=compose(1080,2340,active as u8,&mut quads);
+        for active in 0..usize::from(ACTION_TIME) {
+            let n=compose(1080,2340,active as u8,None,&mut quads);
             assert!(quads[..n].iter().any(|q|q[..4]==border(l.buttons[active])&&q[8..12]==AMBER));
         }
     }

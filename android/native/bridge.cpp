@@ -25,6 +25,9 @@ std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
 std::int32_t dm_world_tap(DmWorld*, std::int32_t, std::int32_t, float, float);
+std::int32_t dm_world_pump(DmWorld*, std::uint64_t);
+void dm_world_pause_clock(DmWorld*);
+std::int32_t dm_world_clock_rate(const DmWorld*);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
 std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
 std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
@@ -213,6 +216,27 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_tapWorld(
     host->renderer.proofSnapshot(proof);
     if (proof[0] != 1) return 0;
     return dm_world_tap(host->world, host->width, host->height, x, y);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_pumpSimulation(
+    JNIEnv*, jclass, jlong handle, jlong now_ns) {
+    auto* host = from_handle(handle);
+    return host && host->drawable()
+        ? dm_world_pump(host->world, static_cast<std::uint64_t>(now_ns)) : 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_resetSimulationElapsed(
+    JNIEnv*, jclass, jlong handle) {
+    if (auto* host = from_handle(handle)) dm_world_pause_clock(host->world);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_simulationRate(
+    JNIEnv*, jclass, jlong handle) {
+    auto* host = from_handle(handle);
+    return host ? dm_world_clock_rate(host->world) : 0;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
