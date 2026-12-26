@@ -4,7 +4,7 @@ use demiurge_core::{
     biome_field::MAX_COORD,
     surface_dynamics::Weather as PairWeather,
     surface_region::{DrainReceipt, REGION_SIDE},
-    surface_registry::{RegionalTileSample, RegistryError, RegistryRain, RegistryTick, SurfaceRegistry},
+    surface_registry::{RegionalTileSample, RegistryError, RegistryRain, RegistryTick, RegistryWorkspace, SurfaceRegistry},
     terrain_edits::TerrainEdits,
 };
 use crate::{
@@ -44,6 +44,7 @@ pub fn project(
 pub struct PilotPair {
     origins: [(u16, u16); 2],
     registry: SurfaceRegistry,
+    workspace: RegistryWorkspace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +78,7 @@ impl PilotPair {
         Ok(Self {
             origins: [a, b],
             registry: SurfaceRegistry::new(seed),
+            workspace: RegistryWorkspace::default(),
         })
     }
 
@@ -132,7 +134,7 @@ impl PilotPair {
     }
 
     pub fn step(&mut self, weather: PairWeather) -> Result<RegistryTick, RegistryError> {
-        self.registry.step(weather)
+        self.registry.step_with_workspace(weather, &mut self.workspace)
     }
 
     pub fn project(

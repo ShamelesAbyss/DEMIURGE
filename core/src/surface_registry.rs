@@ -92,6 +92,60 @@ fn owner(x: u16, y: u16) -> Point {
     (y / REGION_SIDE * REGION_SIDE, x / REGION_SIDE * REGION_SIDE)
 }
 
+/// Reusable scratch for an explicit host lane. This is an optimization
+/// only: it is neither part of a registry nor serialized into checkpoints.
+#[derive(Default)]
+pub struct RegistryWorkspace {
+    origins: Vec<Point>,
+    cells: Vec<TopologyCell>,
+    neighbors: Vec<[Option<usize>; 4]>,
+    tiles: Vec<SurfaceTile>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+struct TopologyCell {
+    point: Point,
+    owner: Point,
+    local_index: usize,
+}
+
+impl RegistryWorkspace {
+    fn refresh(&mut self, active: &BTreeMap<Point, SurfaceRegion>) {
+        if self.origins.iter().copied().ne(active.keys().copied()) {
+            self.origins.clear();
+            self.origins.extend(active.keys().copied());
+            self.cells.clear();
+            let side = usize::from(REGION_SIDE);
+            for &key in &self.origins {
+                let (top, left) = key;
+                for local_index in 0..REGION_TILES {
+                    let y = top + (local_index / side) as u16;
+                    let x = left + (local_index % side) as u16;
+                    self.cells.push(TopologyCell { point: (y, x), owner: key, local_index });
+                }
+            }
+            self.cells.sort_unstable_by_key(|cell| cell.point);
+            let idx = |p| self.cells.binary_search_by_key(&p, |cell| cell.point).ok();
+            self.neighbors.clear();
+            self.neighbors.extend(self.cells.iter().map(|TopologyCell { point: (y,x), .. }| [
+                y.checked_sub(1).and_then(|v| idx((v, *x))),
+                x.checked_sub(1).and_then(|v| idx((*y, v))),
+                x.checked_add(1).and_then(|v| idx((*y, v))),
+                y.checked_add(1).and_then(|v| idx((v, *x))),
+            ]));
+            #[cfg(test)]
+            { self.rebuilds = self.rebuilds.saturating_add(1); }
+        }
+        // Even with identical active origins, every value comes from the
+        // live owner. A restore or a manual brush can change these values.
+        self.tiles.clear();
+        self.tiles.extend(self.cells.iter().map(|cell| {
+            active.get(&cell.owner).expect("previously owned region").tiles()[cell.local_index]
+        }));
+    }
+}
+
 impl SurfaceRegistry {
     pub fn new(seed: u64) -> Self {
         Self { seed, epoch: 0, active: BTreeMap::new(), dormant: BTreeMap::new() }
@@ -277,37 +331,27 @@ impl SurfaceRegistry {
     /// A shared snapshot governs internal and seam transfers together.
     /// Missing neighbors are closed; camera and renderer state are not inputs.
     pub fn step(&mut self, weather: Weather) -> Result<RegistryTick, RegistryError> {
+        self.step_with_workspace(weather, &mut RegistryWorkspace::default())
+    }
+
+    /// Same deterministic tick with a reusable topology and tile copy.
+    /// The dynamics kernel may still allocate its own per-step buffers.
+    pub fn step_with_workspace(
+        &mut self,
+        weather: Weather,
+        workspace: &mut RegistryWorkspace,
+    ) -> Result<RegistryTick, RegistryError> {
         let epoch = self.epoch.checked_add(1).ok_or(RegistryError::TickExhausted)?;
         if self.active.values().any(|r| r.tick_count() == u64::MAX) {
             return Err(RegistryError::TickExhausted);
         }
-        // Sort active cells globally, including around sparse gaps. Scratch
-        // copies only; committed authority remains in the registry regions.
-        let mut keys = Vec::with_capacity(self.active.len() * REGION_TILES);
-        for (&(top, left), region) in &self.active {
-            for (i, &tile) in region.tiles().iter().enumerate() {
-                let side = usize::from(REGION_SIDE);
-                keys.push(((top + (i / side) as u16, left + (i % side) as u16), tile));
-            }
-        }
-        keys.sort_unstable_by_key(|&(point, _)| point);
-        let idx = |p| keys.binary_search_by_key(&p, |&(point, _)| point).ok();
-        let neighbors: Vec<_> = keys.iter().map(|&((y, x), _)| [
-            y.checked_sub(1).and_then(|v| idx((v, x))),
-            x.checked_sub(1).and_then(|v| idx((y, v))),
-            x.checked_add(1).and_then(|v| idx((y, v))),
-            y.checked_add(1).and_then(|v| idx((v, x))),
-        ]).collect();
-        let owners: Vec<_> = keys.iter().map(|&((y, x), _)| owner(x, y)).collect();
-        let mut scratch: Vec<_> = keys.iter().map(|&(_, tile)| tile).collect();
+        workspace.refresh(&self.active);
+        let RegistryWorkspace { cells, neighbors, tiles, .. } = workspace;
         let (total, cross_region_water, cross_region_lava) =
-            step_topology(&mut scratch, weather, |i| neighbors[i], |a, b| owners[a] != owners[b]);
-
-        for (((y, x), _), tile) in keys.into_iter().zip(scratch) {
-            let k = owner(x, y);
-            let side = usize::from(REGION_SIDE);
-            let index = usize::from(y - k.0) * side + usize::from(x - k.1);
-            self.active.get_mut(&k).expect("previously owned tile").replace_tick_tile(index, tile);
+            step_topology(tiles, weather, |i| neighbors[i], |a, b| cells[a].owner != cells[b].owner);
+        for (cell, &tile) in cells.iter().zip(tiles.iter()) {
+            self.active.get_mut(&cell.owner).expect("previously owned tile")
+                .replace_tick_tile(cell.local_index, tile);
         }
         for region in self.active.values_mut() {
             region.advance_external_tick();
@@ -499,6 +543,50 @@ mod tests {
         assert_eq!(restored.step(Weather::default()),Err(RegistryError::TickExhausted));
         assert_eq!(restored,before);
     }
+
+    #[test]
+    fn reusable_topology_matches_cold_steps_across_brushes_freeze_and_restore() {
+        for &(seed, sparse, reverse) in &[(911, false, false), (4507, true, true), (9182, true, false)] {
+            let mut hot = pair(seed, reverse, false, true);
+            let mut terrain = TerrainEdits::new(seed);
+            for y in 80..120 {
+                terrain.paint((80..120).map(|x| (x,y)), Biome::Forest).unwrap();
+            }
+            if sparse { hot.activate(&terrain, 96, 96).unwrap(); }
+            let mut reference = SurfaceRegistry::from_checkpoint(&hot.checkpoint()).unwrap();
+            let mut work = RegistryWorkspace::default();
+            for tick in 0u16..18 {
+                for registry in [&mut hot, &mut reference] {
+                    if tick == 4 { registry.unload(32,0).unwrap(); }
+                    if tick == 9 { registry.reload(32,0).unwrap(); }
+                    // Exact shared fluid/fire inputs. The sparse forest
+                    // continues independently when a neighbour is frozen.
+                    registry.rain(31,15,3).unwrap();
+                    assert!(registry.inject(28,15, SurfaceInput::Lava,8).is_some());
+                    if tick.is_multiple_of(3) { registry.drain_local(29,15).unwrap(); }
+                    if sparse && tick == 0 {
+                        assert_eq!(registry.inject(98,98, SurfaceInput::Ignite,1).unwrap().accepted,1);
+                    }
+                }
+                if tick == 12 {
+                    // The same layout can accompany a restored authority.
+                    hot = SurfaceRegistry::from_checkpoint(&hot.checkpoint()).unwrap();
+                }
+                let weather = Weather { rain_per_tile:0, evaporation_per_tile:u16::from(tick % 2 != 0) };
+                let expected = reference.step(weather).unwrap();
+                assert_eq!(hot.step_with_workspace(weather,&mut work).unwrap(), expected);
+                assert_eq!(hot.checkpoint(),reference.checkpoint());
+                assert_eq!(work.rebuilds, if tick < 4 {1} else if tick < 9 {2} else {3});
+            }
+            // Changing only the seed/values can safely reuse the same layout.
+            let mut reopened = pair(seed + 1, !reverse, false, true);
+            if sparse { reopened.activate(&TerrainEdits::new(seed+1), 96,96).unwrap(); }
+            let mut cold = reopened.clone();
+            assert_eq!(reopened.step_with_workspace(Weather::default(),&mut work),cold.step(Weather::default()));
+            assert_eq!(reopened, cold);
+            assert_eq!(work.rebuilds, 3);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -678,4 +766,5 @@ mod rain_tests {
         }
         assert_eq!(a,b);
     }
+
 }
