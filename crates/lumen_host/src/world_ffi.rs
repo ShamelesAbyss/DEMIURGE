@@ -356,6 +356,27 @@ pub unsafe extern "C" fn dm_world_clock_rate(view: *const WorldView) -> i32 {
         .map_or(0, |rate| i32::from(rate.multiplier()))
 }
 
+/// Query (-1) or select a real Lab clock multiplier (0, 1, 2, 5, 10).
+/// Returns the selected rate, -1 without a Lab, or -2 for invalid input.
+///
+/// # Safety
+/// Non-null view must be a live, exclusively accessed pointer from create.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_select_clock_rate(view: *mut WorldView, request: i32) -> i32 {
+    use demiurge_core::sim_clock::SimRate;
+    let Some(world) = (unsafe { view.as_mut() }) else { return -2; };
+    let selected = match request {
+        -1 => world.clock_state(),
+        0 => world.select_clock_rate(SimRate::Paused),
+        1 => world.select_clock_rate(SimRate::X1),
+        2 => world.select_clock_rate(SimRate::X2),
+        5 => world.select_clock_rate(SimRate::X5),
+        10 => world.select_clock_rate(SimRate::Fast),
+        _ => return -2,
+    };
+    selected.map_or(-1, |rate| i32::from(rate.multiplier()))
+}
+
 /// # Safety
 /// Non-null view must be readable and out must be disjoint writable storage
 /// of at least capacity bytes. Null or insufficient buffers are not written.
@@ -764,6 +785,75 @@ mod tests {
             let pan=tab(0);
             assert_eq!(tap(view,pan.0,pan.1),2);
             assert_eq!(dm_world_biome_brush(view,-1),-1);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn direct_lab_speed_is_authoritative_and_preserves_state_and_clock_phase() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let view = dm_world_create();
+            let read = || dm_world_select_clock_rate(view, -1);
+            let select = |rate| dm_world_select_clock_rate(view, rate);
+            let save = || (&*view).snapshot_edits().unwrap();
+            let terrain = save();
+            assert_eq!(dm_world_select_clock_rate(core::ptr::null_mut(), 2), -2);
+            assert_eq!(read(), -1);
+            assert_eq!(select(10), -1);
+            assert_eq!(select(3), -2);
+            assert_eq!(save(), terrain);
+            let toolbar = |id| (0..H).rev().step_by(4).find_map(|y|
+                (0..W).step_by(4).find_map(|x|
+                    (terrain_toolbar::hit(W, H, x as f32, y as f32)
+                        == Some(Some(id))).then_some((x as f32, y as f32))
+                )).unwrap();
+            let (step_x, step_y) = toolbar(terrain_toolbar::TOOL_STEP);
+            assert_eq!(dm_world_tap(view, W, H, step_x, step_y), 2);
+            assert_eq!(dm_world_tap(view, W, H, 294., 587.), 3);
+            let before = save();
+            let revision = || {
+                let mut p = MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(view, W, H, p.as_mut_ptr()), 1);
+                p.assume_init().revision
+            };
+            let r = revision();
+            assert_eq!(read(), 0);
+            for rate in [10, 1, 5, 2, 0] {
+                assert_eq!(select(rate), rate);
+                assert_eq!(read(), rate);
+                assert_eq!(dm_world_clock_rate(view), rate);
+                assert_eq!(select(i32::MIN), -2);
+                assert_eq!(read(), rate);
+                assert_eq!(save(), before);
+                assert_eq!(revision(), r);
+            }
+
+            assert_eq!(select(2), 2);
+            assert_eq!(dm_world_pump(view, 10), 0);
+            assert_eq!(dm_world_pump(view, 50_000_010), 0);
+            assert_eq!(select(2), 2); // Do not drop a half tick on repeat.
+            assert_eq!(dm_world_pump(view, 100_000_010), 1);
+            assert!(revision() > r);
+            assert_ne!(save(), before);
+
+            assert_eq!(dm_world_pump(view, 150_000_010), 0);
+            assert_eq!(select(10), 10); // A changed rate drops half-tick debt.
+            assert_eq!(dm_world_pump(view, 2_000_000_000), 0);
+            assert_eq!(dm_world_pump(view, 2_019_999_999), 0);
+            assert_eq!(dm_world_pump(view, 2_020_000_000), 1);
+
+            let (time_x, time_y) = toolbar(terrain_toolbar::ACTION_TIME);
+            let checkpoint = save();
+            assert_eq!(dm_world_tap(view, W, H, time_x, time_y), 4);
+            assert_eq!(read(), 0);
+            assert_eq!(dm_world_pump(view, 2_300_000_000), 0);
+            assert_eq!(save(), checkpoint);
+            assert_eq!(select(5), 5);
+            assert_eq!(dm_world_restore(view, checkpoint.as_ptr(), checkpoint.len() as i32), 1);
+            assert_eq!(read(), 0);
+            assert_eq!(save(), checkpoint);
             dm_world_destroy(view);
         }
     }

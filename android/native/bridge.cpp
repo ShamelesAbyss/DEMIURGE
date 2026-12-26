@@ -32,6 +32,7 @@ std::int32_t dm_world_biome_brush_shape(DmWorld*, std::int32_t);
 std::int32_t dm_world_pump(DmWorld*, std::uint64_t);
 void dm_world_pause_clock(DmWorld*);
 std::int32_t dm_world_clock_rate(const DmWorld*);
+std::int32_t dm_world_select_clock_rate(DmWorld*, std::int32_t);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
 std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
 std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
@@ -99,6 +100,7 @@ public:
     jint pump(jlong now_ns) { return dm_world_pump(world_, static_cast<std::uint64_t>(now_ns)); }
     void resetElapsed() { dm_world_pause_clock(world_); }
     jint clockRate() const { return dm_world_clock_rate(world_); }
+    jint selectClockRate(jint request) { return dm_world_select_clock_rate(world_, request); }
 
     jbyteArray snapshot(JNIEnv* env) {
         const auto len = dm_world_snapshot(world_, snapshot_.data(), kMaxSnapshot);
@@ -432,6 +434,17 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_biomeBrushShape(
     }
     auto* host = from_handle(handle);
     return host ? host->world.biomeBrushShape(request) : -2;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_selectClockRate(
+    JNIEnv*, jclass, jlong handle, jboolean isolated, jint request) {
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        return host ? host->world.selectClockRate(request) : -2;
+    }
+    auto* host = from_handle(handle);
+    return host ? host->world.selectClockRate(request) : -2;
 }
 
 extern "C" JNIEXPORT jlong JNICALL
