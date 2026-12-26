@@ -360,11 +360,16 @@ impl WorldView {
             .mul_add(v.tile_pitch, v.origin_x);
         let foot_y = ((i32::from(y) - i32::from(v.offset_y)) as f32 + 0.85)
             .mul_add(v.tile_pitch, v.origin_y);
+        let camp_kind = if camp.ledger().wood.stored > 0 {
+            SettlementSprite::CampWithTimber
+        } else {
+            SettlementSprite::Camp
+        };
         let mut count = 0;
         for i in (0..=camp.houses()).rev() {
             if count == quads.len().min(flags.len()) { break; }
             let (dx, dy, size, kind): (f32, f32, f32, SettlementSprite) = match i {
-                0 => (0.0, 0.0, 1.4, SettlementSprite::Camp),
+                0 => (0.0, 0.0, 1.4, camp_kind),
                 1 => (-0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
                 2 => (0.9, -0.4, 1.2, SettlementSprite::RidgeCottage),
                 _ => (0.0, -1.0, 1.2, SettlementSprite::TimberShelter),
@@ -597,6 +602,49 @@ mod tests {
     }
 
     #[test]
+    fn native_timber_pile_appears_on_harvest_and_clears_when_spent() {
+        use crate::settlement_atlas::{SettlementSprite, texturing_uv};
+        use demiurge_core::settlement::WOOD_PER_HOUSE;
+        let mut world = WorldView::default();
+        let (x, y) = (264, 264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx, yy))), Biome::Forest).unwrap();
+        world.found_camp(x,y).unwrap();
+        let verify = |world: &WorldView, expected_stored| {
+            assert_eq!(world.camp.as_ref().unwrap().ledger().wood.stored, expected_stored);
+            let saved = world.snapshot_edits();
+            for (w,h) in [(288,640),(1076,1635),(2076,2152)] {
+                let mut q = [[0f32; 16]; 1024];
+                let mut flags = [0; 1024];
+                let n = unsafe { crate::world_ffi::dm_world_toolbar(world,w,h,q.as_mut_ptr().cast(),
+                    flags.as_mut_ptr(),1024) } as usize;
+                assert!((1..=1024).contains(&n));
+                for (kind, expected) in [(SettlementSprite::Camp,expected_stored == 0),
+                    (SettlementSprite::CampWithTimber,expected_stored > 0)] {
+                    let uv = texturing_uv(kind);
+                    let selected = q[..n].iter().zip(&flags).filter(|(quad,flag)|
+                        **flag == 1 && quad[4..8] == uv).collect::<Vec<_>>();
+                    assert_eq!(selected.len(),usize::from(expected));
+                    for (r,_) in selected {
+                        assert!(r[0] >= 0. && r[1] >= 0. && r[2] <= w as f32 && r[3] <= h as f32);
+                    }
+                }
+            }
+            assert_eq!(world.snapshot_edits(),saved);
+        };
+        verify(&world,0);
+        world.step_surface(x,y).unwrap();
+        verify(&world,4);
+        world.step_surface(x,y).unwrap();
+        verify(&world,8);
+        world.step_surface(x,y).unwrap();
+        let camp = world.camp.as_ref().unwrap();
+        assert_eq!(camp.houses(),1);
+        assert_eq!(camp.ledger().wood.used,WOOD_PER_HOUSE);
+        verify(&world,0);
+    }
+
+    #[test]
     fn actual_second_home_uses_distinct_native_art_after_construction() {
         use crate::settlement_atlas::{texturing_uv, SettlementSprite};
         use demiurge_core::settlement::WOOD_PER_HOUSE;
@@ -615,7 +663,12 @@ mod tests {
                         quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024)
                 } as usize;
                 assert!((1..=1024).contains(&n));
-                let sprites = [SettlementSprite::Camp, SettlementSprite::TimberShelter,
+                let camp_kind = if world.camp.as_ref().unwrap().ledger().wood.stored > 0 {
+                    SettlementSprite::CampWithTimber
+                } else {
+                    SettlementSprite::Camp
+                };
+                let sprites = [camp_kind, SettlementSprite::TimberShelter,
                     SettlementSprite::RidgeCottage].map(texturing_uv);
                 for (i, uv) in sprites.into_iter().enumerate() {
                     let matches = quads[..n].iter().zip(&flags).filter(|(quad, flag)|
