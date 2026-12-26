@@ -292,6 +292,47 @@ pub(crate) fn compose_paint_chip(width: i32, height: i32, selected: u8, radius: 
     writer.count
 }
 
+fn meteor_guide(width: i32, height: i32, active_lab: bool) -> Option<(Rect, i32, &'static [u8])> {
+    let l = layout(width, height)?;
+    let words: &[u8] = if active_lab { b"AIM INSIDE AMBER LAB" } else { b"TAP MAP TO STRIKE" };
+    let available = l.panel.x1 - l.panel.x0;
+    let text_cells = words.len() as i32 * 6 - 1;
+    let scale = ((available - 16) / text_cells).clamp(0, 3);
+    if scale < 2 { return None; }
+    let w = text_cells * scale + 16;
+    let x0 = (width - w) / 2;
+    let y1 = l.panel.y0 - 5;
+    let y0 = y1 - 7 * scale - 12;
+    // Don't crowd the map or the top inspectors in short landscape windows.
+    if y0 < height / 2 { return None; }
+    Some((Rect { x0, y0, x1: x0 + w, y1 }, scale, words))
+}
+
+pub(crate) fn hit_meteor_guide(width: i32, height: i32, active_lab: bool, x: f32, y: f32) -> bool {
+    meteor_guide(width, height, active_lab).is_some_and(|(bounds, _, _)| bounds.contains(x, y))
+}
+
+/// Count or emit the same bounded solid quads. Passing no buffer never draws.
+pub(crate) fn compose_meteor_guide(width: i32, height: i32, active_lab: bool,
+    out: Option<&mut [[f32; 16]]>) -> usize
+{
+    let Some((b, scale, words)) = meteor_guide(width, height, active_lab) else { return 0; };
+    let emit = |p: &mut Writer<'_>| {
+        p.solid(b, AMBER);
+        p.solid(b.inset(1), PANEL);
+        for (i, &ch) in words.iter().enumerate() {
+            p.pattern(b.x0 + 8 + i as i32 * 6 * scale, b.y0 + 6, scale, 5, &letter(ch), LABEL);
+        }
+    };
+    let mut count = Writer { out: None, count: 0 };
+    emit(&mut count);
+    if let Some(out) = out {
+        if out.len() < count.count { return 0; }
+        emit(&mut Writer { out: Some(out), count: 0 });
+    }
+    count.count
+}
+
 pub(crate) fn quad_count(width:i32,height:i32,selected:u8,rate:Option<SimRate>)->usize {
     let Some(l)=layout(width,height) else {return 0};
     if !is_selectable(selected) && selected != NO_QUICK_TOOL {return 0;}

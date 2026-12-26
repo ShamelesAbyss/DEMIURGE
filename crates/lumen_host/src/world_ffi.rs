@@ -164,6 +164,10 @@ pub unsafe extern "C" fn dm_world_tap(
         }
         return if tool.is_some_and(|t| world.select_tool(t)) { 2 } else { 0 };
     }
+    // The guide isn't a target: never strike through the on-screen prompt.
+    if visible_tool == terrain_toolbar::TOOL_METEOR
+        && terrain_toolbar::hit_meteor_guide(width, height, world.region_origin().is_some(), x, y)
+    { return 0; }
     if world.dismiss_camp_inspector_at_pixel(width, height, x, y)
         || world.dismiss_wildlife_inspector_at_pixel(width, height, x, y) { return 2; }
     let tool = world.selected_tool();
@@ -256,7 +260,12 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
     let radius = world.paint_radius();
-    let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate)
+    let meteor_aim = tool == terrain_toolbar::TOOL_METEOR;
+    let active_lab = world.region_origin().is_some();
+    let guide_budget = if meteor_aim {
+        terrain_toolbar::compose_meteor_guide(width, height, active_lab, None)
+    } else { 0 };
+    let toolbar_budget = guide_budget + terrain_toolbar::quad_count(width, height, tool, rate)
         + terrain_toolbar::paint_chip_quads(width, height, tool, radius, selected_biome);
     // Stage the actual inspector in the tail of the caller's fixed buffer.
     // Its worst-case size is not an entitlement: reserve the camp sprites
@@ -319,6 +328,9 @@ pub unsafe extern "C" fn dm_world_toolbar(
     }
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..world_out_end]);
     used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, selected_biome, &mut quads[used..world_out_end]);
+    if guide_budget != 0 {
+        used += terrain_toolbar::compose_meteor_guide(width, height, active_lab, Some(&mut quads[used..world_out_end]));
+    }
     if inspector_budget != 0 {
         quads.copy_within(world_out_end.., used);
         used += inspector_budget;
@@ -622,6 +634,59 @@ mod tests {
             assert_eq!(*p.terrain.add(index),crate::climate_view::atlas_id(Biome::Lava));
             dm_world_destroy(reopened);
             dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn meteor_aim_guide_changes_with_lab_and_never_strikes_through_the_label() {
+        use terrain_toolbar::{compose_meteor_guide, TOOL_METEOR};
+        for (w, h) in [(320, 720), (1076, 1631), (2076, 2152)] {
+            unsafe {
+                let world = dm_world_create();
+                let (x, y) = (0..h).rev().step_by(5).find_map(|y|
+                    (0..w).step_by(5).find_map(|x|
+                        (terrain_toolbar::hit(w, h, x as f32, y as f32) == Some(Some(TOOL_METEOR)))
+                            .then_some((x as f32, y as f32)))).unwrap();
+                let mut quads = [[0.;16];1024];
+                let mut flags = [0;1024];
+                let mut guide = [[0.;16];256];
+                let mut draw = || {
+                    let n = dm_world_toolbar(world,w,h,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024);
+                    assert!((1..=1024).contains(&n));
+                    quads[..n as usize].to_vec()
+                };
+                let check = |frame: &[[f32;16]], guide: &[[f32;16]]| {
+                    assert!(frame.windows(guide.len()).any(|q| q == guide));
+                };
+                let pristine = (&*world).snapshot_edits().unwrap();
+                let before = compose_meteor_guide(w,h,false,Some(&mut guide));
+                assert_ne!(before, 0);
+                assert!(!draw().windows(before).any(|q| q == &guide[..before]));
+                assert_eq!(dm_world_tap(world,w,h,x,y), 2);
+                check(&draw(), &guide[..before]);
+                let p = guide[0];
+                let tip = |p: [f32;16]| ((p[0] + p[2]) / 2., (p[1] + p[3]) / 2.);
+                let (tx,ty) = tip(p);
+                assert_eq!(dm_world_tap(world,w,h,tx,ty), 0);
+                assert_eq!((&*world).snapshot_edits().unwrap(), pristine);
+                assert_eq!(dm_world_tap(world,w,h,w as f32 / 2., h as f32 / 2.), 6);
+                let impacted = (&*world).snapshot_edits().unwrap();
+                assert_ne!(impacted, pristine);
+                assert!(!draw().windows(before).any(|q| q == &guide[..before]));
+                let after = compose_meteor_guide(w,h,true,Some(&mut guide));
+                assert_ne!(after, 0);
+                check(&draw(), &guide[..after]);
+                let (tx,ty) = tip(guide[0]);
+                assert_eq!(dm_world_tap(world,w,h,tx,ty), 0);
+                assert_eq!((&*world).snapshot_edits().unwrap(), impacted);
+                let (x, y) = (0..h).rev().step_by(5).find_map(|y|
+                    (0..w).step_by(5).find_map(|x|
+                        (terrain_toolbar::hit(w, h, x as f32, y as f32) == Some(Some(0)))
+                            .then_some((x as f32, y as f32)))).unwrap();
+                assert_eq!(dm_world_tap(world,w,h,x,y), 2);
+                assert!(!draw().windows(after).any(|q| q == &guide[..after]));
+                dm_world_destroy(world);
+            }
         }
     }
 
