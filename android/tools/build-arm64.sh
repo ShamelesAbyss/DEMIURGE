@@ -23,16 +23,17 @@ CXX="$NDK_BIN/aarch64-linux-android${MIN_SDK}-clang++"
 MANIFEST="$ROOT/android/app/src/main/AndroidManifest.xml"
 BRIDGE="$ROOT/android/native/bridge.cpp"
 LUMEN="$EIDOLITH_ROOT/native/lumen"
+LUMEN_PATCH="$ROOT/android/native/patches/eidolith-foreground-particle.patch"
 CARGO="${CARGO:-cargo}"
 
 fail() { printf 'build-arm64: %s\n' "$*" >&2; exit 1; }
 need_file() { [[ -f "$1" ]] || fail "missing file: $1"; }
 need_exec() { command -v "$1" >/dev/null || fail "missing executable: $1"; }
 
-for item in "$CXX" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/zipalign" "$CARGO" git zip unzip python3; do
+for item in "$CXX" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/zipalign" "$CARGO" git zip unzip python3 patch tar; do
     need_exec "$item"
 done
-for item in "$MANIFEST" "$BRIDGE" "$ANDROID_JAR" "$BUILD_TOOLS/lib/d8.jar" "$LUMEN/eidolith_lumen_vk.cpp" "$EIDOLITH_ROOT/LICENSE" "$EIDOLITH_ROOT/VERSION" "$ROOT/Cargo.lock"; do
+for item in "$MANIFEST" "$BRIDGE" "$ANDROID_JAR" "$BUILD_TOOLS/lib/d8.jar" "$LUMEN/eidolith_lumen_vk.cpp" "$EIDOLITH_ROOT/LICENSE" "$EIDOLITH_ROOT/VERSION" "$ROOT/Cargo.lock" "$LUMEN_PATCH"; do
     need_file "$item"
 done
 [[ "$(git -C "$EIDOLITH_ROOT" rev-parse HEAD 2>/dev/null)" == "$ENGINE_PIN" ]] || fail 'upstream engine differs from the exact pinned commit'
@@ -57,6 +58,10 @@ OUT="$(cd "$OUT" && pwd)"
 STAGE="$(mktemp -d "$OUT/build.XXXXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/classes" "$STAGE/dex" "$STAGE/pkg/lib/arm64-v8a" "$STAGE/pkg/META-INF"
+python3 "$ROOT/android/tools/stage-lumen-particle.py" "$EIDOLITH_ROOT" "$STAGE/engine" \
+    "$LUMEN_PATCH" "$STAGE/pkg/META-INF/EIDOLITH-DOWNSTREAM.json"
+cp "$LUMEN_PATCH" "$STAGE/pkg/META-INF/EIDOLITH-FOREGROUND-PARTICLE.patch"
+LUMEN="$STAGE/engine/native/lumen"
 export CARGO_TARGET_DIR="$OUT/cargo"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android${MIN_SDK}-clang"
 export CARGO_INCREMENTAL=0
@@ -100,20 +105,29 @@ esac
     fail 'this retired switch is only supported at the isolated-trial source revision'
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 18 --version-name 0.1.17-leviathan \
+    --version-code 19 --version-name 0.1.18-wet-glints \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
 printf 'EIDOLITH LEVIATHAN v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
 touch -t 198001010000 "$STAGE/pkg/classes.dex" "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so" \
-    "$STAGE/pkg/META-INF/"*.txt
-(cd "$STAGE/pkg" && zip -q -X -0 "$STAGE/base.apk" classes.dex lib/arm64-v8a/libdemiurge.so META-INF/*.txt)
+    "$STAGE/pkg/META-INF/"*
+(cd "$STAGE/pkg" && zip -q -X -0 "$STAGE/base.apk" classes.dex lib/arm64-v8a/libdemiurge.so META-INF/*.txt META-INF/EIDOLITH-DOWNSTREAM.json META-INF/EIDOLITH-FOREGROUND-PARTICLE.patch)
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/base.apk" "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 "$BUILD_TOOLS/zipalign" -c -P 16 4 "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 unzip -tq "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 python3 "$ROOT/android/tools/verify-engine-apk.py" \
     "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$LUMEN" "$ENGINE_VERSION" "$ENGINE_PIN"
+python3 - "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$STAGE/pkg/META-INF" <<'PYPROVENANCE'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+with ZipFile(sys.argv[1]) as apk:
+    for name in ("EIDOLITH-DOWNSTREAM.json", "EIDOLITH-FOREGROUND-PARTICLE.patch"):
+        if apk.read("META-INF/" + name) != (Path(sys.argv[2]) / name).read_bytes():
+            raise SystemExit("packaged downstream provenance does not match validated stage")
+PYPROVENANCE
 mv "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$OUT/"
 printf 'Unsigned candidate: %s\n' "$OUT/Demiurge-wildlife-arm64-unsigned.apk"
 sha256sum "$OUT/Demiurge-wildlife-arm64-unsigned.apk"

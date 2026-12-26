@@ -27,12 +27,16 @@ using namespace demiurge::wire;
 static_assert(kMaxBytes == 118832);
 static_assert(sizeof(DmWorldPacket) == 48);
 
-void generated_round_trip(DmWorld* world, int w, int h, bool expect_fauna = false) {
+void generated_round_trip(DmWorld* world, int w, int h, bool expect_fauna = false, bool expect_wet_glints = false) {
     Frame decoded;
     std::array<float, kMaxQuads * kFloatLanes> hud{};
     std::array<std::int32_t, kMaxQuads> flags{};
     const auto quads = dm_world_toolbar(world, w, h, hud.data(), flags.data(), kMaxQuads);
     assert(quads > 0);
+    if (expect_wet_glints) {
+        const auto particles = std::count(flags.begin(), flags.begin() + quads, kParticleForeground);
+        assert(particles >= 1 && particles <= 6);
+    }
     if (expect_fauna) assert(std::find(flags.begin(), flags.begin() + quads, 1) != flags.begin() + quads);
     DmWorldPacket packet{};
     assert(dm_world_frame(world, w, h, &packet));
@@ -80,6 +84,9 @@ int main() {
     assert(dm_world_tap(world, 588, 1174, 507.f, 1053.f) == 2); // Select Step.
     assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3); // Default inhabited Lab.
     generated_round_trip(world, 588, 1174, true);
+    assert(dm_world_tap(world, 588, 1174, 249.f, 1117.f) == 2); // Select Rain.
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3); // Rain in actual active Lab.
+    generated_round_trip(world, 588, 1174, true, true);
     assert(dm_world_pan(world, -120.5f, 150.25f, 2152, 2076));
     assert(dm_world_zoom(world, 0.7f, 601.f, 800.f, 2152, 2076));
     generated_round_trip(world, 2152, 2076);

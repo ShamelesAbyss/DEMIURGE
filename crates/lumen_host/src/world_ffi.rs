@@ -199,6 +199,11 @@ pub unsafe extern "C" fn dm_world_toolbar(
         box_quad(x0,y0-1.0,x1,y0+1.0);
         box_quad(x0,y1-1.0,x1,y1+1.0);
     }
+    // Glints may use only spare slots, after the Lab border and before the HUD.
+    let glint_end = quads.len().saturating_sub(toolbar_budget + inspector_budget);
+    if glint_end > used {
+        used += world.emit_wet_glints(width, height, &mut quads[used..glint_end], &mut flags[used..glint_end]);
+    }
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..]);
     used += world.emit_camp_inspector(width, height, &mut quads[used..]);
     used as i32
@@ -506,9 +511,28 @@ mod tests {
             };
             let (rain_x,rain_y) = find_dry(None);
             let (fire_x,fire_y) = find_dry(Some((rain_x,rain_y)));
+            let emit = || {
+                let mut quads = [[0_f32;16];1024];
+                let mut flags = [0_i32;1024];
+                let count = dm_world_toolbar(view, W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024);
+                assert!(count > 0);
+                quads.into_iter().zip(flags).take(count as usize)
+                    .filter_map(|(q,f)| (f == 1<<12).then_some(q)).collect::<Vec<_>>()
+            };
+            assert!(emit().is_empty(), "activation alone must not emit rain glints");
             choose(terrain_toolbar::TOOL_RAIN);
             assert_eq!(tap(to_pixel(rain_x,rain_y)), 3);
             assert_eq!(decode().tile(rain_x,rain_y).unwrap().water, 32);
+            let checkpoint = bytes();
+            let glints = emit();
+            assert!((1..=6).contains(&glints.len()));
+            for q in &glints {
+                let (x,y) = pick_world_tile(&v,W,H,(q[0]+q[2])*0.5,(q[1]+q[3])*0.5).unwrap();
+                assert!(decode().tile(x,y).unwrap().water.saturating_sub(
+                    before_rain.baseline_tile(x,y).unwrap().water) >= 12);
+            }
+            assert_eq!(emit(),glints,"render-only glints must be deterministic");
+            assert_eq!(bytes(),checkpoint,"foreground emission must not mutate the checkpoint");
             choose(terrain_toolbar::TOOL_IGNITE);
             assert_eq!(tap(to_pixel(rain_x,rain_y)), 0);
             assert_eq!(tap(to_pixel(fire_x,fire_y)), 3);
