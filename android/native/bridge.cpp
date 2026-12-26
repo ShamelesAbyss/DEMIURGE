@@ -4,6 +4,7 @@
 
 #include "eidolith_lumen_vk.hpp"
 #include "render_packet.hpp"
+#include "resident_world_bridge.hpp"
 
 #include <array>
 #include <cstdint>
@@ -106,6 +107,17 @@ public:
             env->SetByteArrayRegion(result, 0, len, reinterpret_cast<const jbyte*>(snapshot_.data()));
         }
         return result;
+    }
+
+    void installResident(demiurge::resident::World replacement) {
+        // Called only on the native world owner after outgoing packet borrows
+        // are consumed. RendererHost (and its ANativeWindow) is not moved.
+        dm_world_destroy(world_);
+        world_ = replacement.release();
+    }
+
+    demiurge::resident::Checkpoint captureResident() const {
+        return demiurge::resident::capture(world_);
     }
 
     bool finishRestore(DmPreparedRestore* candidate) {
@@ -247,6 +259,26 @@ jlongArray create_proof(JNIEnv* env, RendererHost& host) {
     jlongArray result = env->NewLongArray(4);
     if (result) env->SetLongArrayRegion(result, 0, 4, values);
     return result;
+}
+
+demiurge::resident::Candidate prepare_resident(JNIEnv* env, jbyteArray bytes, bool permit_empty_seed) {
+    if (!bytes || env->ExceptionCheck()) return {};
+    const auto len = env->GetArrayLength(bytes);
+    if (len < 4 || len > demiurge::resident::kMaxBytes) return {};
+    std::unique_ptr<std::uint8_t[]> input(new (std::nothrow) std::uint8_t[len]);
+    if (!input) return {};
+    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(input.get()));
+    if (env->ExceptionCheck()) return {};
+    return demiurge::resident::prepare(input.get(), len, permit_empty_seed);
+}
+
+jbyteArray resident_array(JNIEnv* env, const demiurge::resident::Checkpoint& checkpoint) {
+    if (!checkpoint.bytes || env->ExceptionCheck()) return nullptr;
+    const auto result = env->NewByteArray(checkpoint.size);
+    if (!result || env->ExceptionCheck()) return nullptr;
+    env->SetByteArrayRegion(result, 0, checkpoint.size,
+        reinterpret_cast<const jbyte*>(checkpoint.bytes.get()));
+    return env->ExceptionCheck() ? nullptr : result;
 }
 
 jboolean jbool(bool value) noexcept { return value ? JNI_TRUE : JNI_FALSE; }
@@ -451,6 +483,41 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_finishWorldRestore(
     }
     (void)dm_finish_world_restore(nullptr, &candidate); // cancellation/disposal
     return JNI_FALSE;
+}
+
+// Detached validation only: this endpoint accepts no active host or renderer.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_canonicalizeResidentWorld(
+    JNIEnv* env, jclass, jbyteArray input) {
+    auto candidate = prepare_resident(env, input, true);
+    return resident_array(env, candidate.checkpoint);
+}
+
+// Explicit owner-looper operation. Cross-process installs need coordinated
+// renderer-stream invalidation and are deliberately rejected here.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_installResidentWorld(
+    JNIEnv* env, jclass, jlong handle, jboolean isolated, jbyteArray input) {
+    if (isolated != JNI_FALSE) return JNI_FALSE;
+    auto* host = from_handle(handle);
+    if (!host) return JNI_FALSE;
+    auto candidate = prepare_resident(env, input, false);
+    if (!candidate.world) return JNI_FALSE;
+    host->world.installResident(std::move(candidate.world));
+    host->graphics.invalidateTerrain();
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_captureResidentWorld(
+    JNIEnv* env, jclass, jlong handle, jboolean isolated) {
+    if (env->ExceptionCheck()) return nullptr;
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        return host ? resident_array(env,host->world.captureResident()) : nullptr;
+    }
+    auto* host = from_handle(handle);
+    return host ? resident_array(env,host->world.captureResident()) : nullptr;
 }
 
 // The package-private Java wrapper must manage typed handles on the owning
