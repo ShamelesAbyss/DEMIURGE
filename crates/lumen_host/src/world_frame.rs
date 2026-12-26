@@ -739,6 +739,27 @@ mod tests {
     }
 
     #[test]
+    fn live_forest_sapling_marks_do_not_survive_flood_override() {
+        use crate::terrain_atlas::FOREST_SAPLING_IDS;
+        let mut world=WorldView::new(4507);
+        world.terrain_state.paint((241..253)
+            .flat_map(|y| (241..253).map(move |x| (x,y))),Biome::Forest).unwrap();
+        let v=viewport(241,241,12,12,0.,0.);
+        let ids=world.frame_for_viewport(v).unwrap().terrain_ids.to_vec();
+        let saved=world.snapshot_edits().unwrap();
+        let i=ids.iter().position(|id|FOREST_SAPLING_IDS.contains(id)).unwrap();
+        let (x,y)=(241+(i%12) as u16,241+(i/12) as u16);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Forest));
+        let mut reopen=WorldView::new(1);
+        assert!(reopen.restore_edits(&saved));
+        assert_eq!(reopen.frame_for_viewport(v).unwrap().terrain_ids[i],ids[i]);
+        assert_eq!(world.step_surface(x,y),Some(()));
+        assert_eq!(world.inject_surface(x,y,SurfaceInput::Water),Some(true));
+        assert_eq!(world.frame_for_viewport(v).unwrap().terrain_ids[i],33);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Forest));
+    }
+
+    #[test]
     fn forest_display_choice_survives_camera_overlap_and_semantic_save() {
         use crate::terrain_atlas::FOREST_DISPLAY_IDS;
         use std::collections::BTreeSet;
@@ -813,7 +834,7 @@ mod tests {
         assert!(climate_view::project(4507, 129, 173, 12, 8, &mut expected));
         for (&actual, semantic) in b.terrain_ids.iter().zip(expected) {
             if semantic == crate::terrain_atlas::FOREST_BASE_ID {
-                assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&actual));
+                assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&crate::terrain_atlas::forest_canopy_display_id(actual)));
             } else if semantic == crate::shoreline_atlas::SAND_ID {
                 assert!(actual==semantic || crate::shoreline_atlas::is_shore(actual));
             } else {
