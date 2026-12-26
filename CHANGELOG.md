@@ -28,6 +28,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Internal Android candidate: [0.1.34 · World Signs](docs/WORLD_SIGNS_ANDROID.md), code 36.** Food holds are visible on camp timber routes, the active world can be inspected without writes, and quenched lava uses distinctive stone art. Unsigned and unreleased.
 
+**Internal Android candidate: [0.1.35 · Second Hearth](docs/SECOND_HEARTH_ANDROID.md), code 37.** Restore access to food, reopen an abandoned camp, and read the aftermath of fire. Unsigned and unreleased.
+
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
 
 **Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.
