@@ -1,0 +1,219 @@
+//! Headless, experimental sidecar. Existing DME2 data is still the sole
+//! habitat source. This file is reachable only from a test-only module.
+use super::{Trial, TrialValues, SNAPSHOT_BYTES};
+use crate::{
+    lab_snapshot::{self, MAX_LAB_SNAPSHOT_BYTES},
+    surface_region::SurfaceRegion,
+    terrain_edits::{terrain_edit_snapshot::crc32, TerrainEdits},
+};
+
+const MAGIC: &[u8; 4] = b"DNG1";
+const VERSION: u16 = 1;
+const HEADER: usize = 52;
+const SIZE: usize = HEADER + SNAPSHOT_BYTES + 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Error {
+    Envelope,
+    Version,
+    Integrity,
+    Habitat,
+    Binding,
+    Controller,
+}
+
+struct Loaded {
+    terrain: TerrainEdits,
+    region: SurfaceRegion,
+    trial: Trial,
+}
+
+fn save(terrain: &TerrainEdits, region: &SurfaceRegion, trial: &Trial) -> Result<(Vec<u8>,[u8;SIZE]),Error> {
+    if trial.origin != region.origin() || trial.grazer().is_err() { return Err(Error::Controller); }
+    let dme = lab_snapshot::snapshot(terrain,region,&trial.grid).map_err(|_| Error::Habitat)?;
+    let mut side = [0;SIZE];
+    side[..4].copy_from_slice(MAGIC);
+    side[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    // [6..8] flags reserved, zero in v1. A version bump is required to change behavior.
+    side[8..12].copy_from_slice(&(dme.len() as u32).to_le_bytes());
+    let habitat_crc = get32(&dme,dme.len()-4);
+    side[12..16].copy_from_slice(&habitat_crc.to_le_bytes());
+    side[16..24].copy_from_slice(&fingerprint(&dme[..dme.len()-4]).to_le_bytes());
+    side[24..32].copy_from_slice(&terrain.seed().to_le_bytes());
+    side[32..40].copy_from_slice(&trial.grid.tick_count().to_le_bytes());
+    let (x,y)=region.origin();
+    side[40..42].copy_from_slice(&x.to_le_bytes());
+    side[42..44].copy_from_slice(&y.to_le_bytes());
+    side[44..52].copy_from_slice(&trial.controller.agent_id().to_le_bytes());
+    side[HEADER..HEADER+SNAPSHOT_BYTES].copy_from_slice(&trial.controller.snapshot());
+    let checksum=crc32(&side[..SIZE-4]);
+    side[SIZE-4..].copy_from_slice(&checksum.to_le_bytes());
+    Ok((dme,side))
+}
+
+fn load(dme: &[u8], side: &[u8]) -> Result<Loaded,Error> {
+    if side.len()!=SIZE || &side[..4]!=MAGIC {return Err(Error::Envelope);}
+    if get16(side,4)!=VERSION || get16(side,6)!=0 {return Err(Error::Version);}
+    if get32(side,SIZE-4)!=crc32(&side[..SIZE-4]) {return Err(Error::Integrity);}
+    if !dme.starts_with(b"DME2") || !(8..=MAX_LAB_SNAPSHOT_BYTES).contains(&dme.len()) {
+        return Err(Error::Habitat);
+    }
+    if usize::try_from(get32(side,8)).ok()!=Some(dme.len())
+        || get32(side,12)!=get32(dme,dme.len()-4)
+        || get64(side,16)!=fingerprint(&dme[..dme.len()-4])
+    {
+        return Err(Error::Binding);
+    }
+    // Independently enforce all normal DME2 bounds and original CRC/rules.
+    let restored=lab_snapshot::restore(dme).map_err(|_| Error::Habitat)?;
+    let (region,grid)=restored.experiment.ok_or(Error::Habitat)?;
+    let origin=(get16(side,40),get16(side,42));
+    if restored.terrain.seed()!=get64(side,24) || grid.tick_count()!=get64(side,32) || region.origin()!=origin {
+        return Err(Error::Binding);
+    }
+    let controller=side[HEADER..HEADER+SNAPSHOT_BYTES].try_into().expect("fixed envelope");
+    let trial=Trial::restore(TrialValues { habitat:grid.checkpoint(),controller,origin },&region)
+        .map_err(|_| Error::Controller)?;
+    if trial.controller.agent_id()!=get64(side,44) {return Err(Error::Controller);}
+    Ok(Loaded {terrain:restored.terrain,region,trial})
+}
+
+// A cheap stable FNV-1a pairing fingerprint guarding accidental mismatches,
+// alongside the normal DME2 CRC and decoded source metadata. Neither this
+// nor the sidecar CRC authenticates untrusted files or hides their contents.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h,&v| (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3))
+}
+fn get16(p:&[u8],i:usize)->u16 {u16::from_le_bytes(p[i..i+2].try_into().expect("checked envelope"))}
+fn get32(p:&[u8],i:usize)->u32 {u32::from_le_bytes(p[i..i+4].try_into().expect("checked envelope"))}
+fn get64(p:&[u8],i:usize)->u64 {u64::from_le_bytes(p[i..i+8].try_into().expect("checked envelope"))}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        biome_field::Biome,
+        surface_dynamics::Weather,
+        surface_region::{REGION_SIDE,SurfaceInput},
+        wildlife_grid::{Species,WildlifeGrid},
+    };
+    use super::super::safe;
+    use std::{fs, path::PathBuf, sync::atomic::{AtomicU32, Ordering}};
+
+    struct TempPair(PathBuf);
+    impl TempPair {
+        fn new() -> Self {
+            static NONCE: AtomicU32 = AtomicU32::new(0);
+            let root=std::env::temp_dir();
+            loop {
+                let nonce=NONCE.fetch_add(1,Ordering::Relaxed);
+                let path=root.join(format!("demiurge-neural-fixture-{}-{nonce}",std::process::id()));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("failed to create disposable pair directory: {e}"),
+                }
+            }
+        }
+    }
+    impl Drop for TempPair {
+        fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); }
+    }
+
+    fn start() -> (TerrainEdits,SurfaceRegion,Trial) {
+        let mut terrain=TerrainEdits::new(9182);
+        terrain.paint((258..265).flat_map(|y|(258..265).map(move|x|(x,y))),Biome::Grass).unwrap();
+        let region=SurfaceRegion::new(&terrain,261,261).unwrap();
+        let origin=region.origin();
+        assert_eq!(origin,(256,256));
+        let mut food=vec![0;usize::from(REGION_SIDE).pow(2)];
+        food[5*usize::from(REGION_SIDE)+6]=52;
+        let mut grid=WildlifeGrid::new(terrain.seed(),REGION_SIDE,REGION_SIDE,food).unwrap();
+        let owner=grid.spawn(Species::Grazer,5,5,28,|x,y|safe(&region,origin,x,y)).unwrap();
+        let trial=Trial::new(grid,&region,owner,true).unwrap();
+        (terrain,region,trial)
+    }
+
+    #[test]
+    fn real_lab_dme_and_sidecar_unload_reload_and_continue_exactly() {
+        let (terrain,mut region,mut trial)=start();
+        for _ in 0..4 {
+            region.step(Weather::default()).unwrap();
+            let receipt=trial.step(&region).unwrap();
+            assert_eq!(receipt.forage_eaten,4);
+            assert_eq!(receipt.intake_energy,12);
+            assert_eq!(receipt.reward,Some(32));
+        }
+
+        let (dme,side)=save(&terrain,&region,&trial).unwrap();
+        assert_eq!(side.len(),116);
+        assert_eq!(dme,lab_snapshot::snapshot(&terrain,&region,&trial.grid).unwrap());
+        let ordinary=lab_snapshot::restore(&dme).unwrap().experiment.unwrap();
+        assert_eq!(ordinary.1.checkpoint(),trial.grid.checkpoint());
+        let before=trial.checkpoint();
+        assert!(before.controller[22..].iter().any(|&b| b!=0));
+        let mut reference=trial.clone();
+        let disk=TempPair::new();
+        let dme_path=disk.0.join("world.dme");
+        let side_path=disk.0.join("world.dng1");
+        fs::write(&dme_path,&dme).unwrap();
+        fs::write(&side_path,side).unwrap();
+        // Drop the source controller and habitat; independently read both
+        // files from disk. The retained oracle is not used by the decoder.
+        drop(trial);
+        let disk_dme=fs::read(&dme_path).unwrap();
+        let disk_side=fs::read(&side_path).unwrap();
+        let Loaded {terrain:restored_terrain, region:mut restored_region, trial:mut resumed}
+            =load(&disk_dme,&disk_side).unwrap();
+        assert_eq!(resumed.checkpoint(),before);
+        assert_eq!(save(&restored_terrain,&restored_region,&resumed).unwrap(),(dme,side));
+        for i in 0..12 {
+            // Encounter an actual water edit after reopen. Region and wildlife
+            // each step exactly once, retaining the semantics of the DME2 pair.
+            if i==2 {
+                region.inject(262,261,SurfaceInput::Water,40).unwrap();
+                restored_region.inject(262,261,SurfaceInput::Water,40).unwrap();
+            }
+            region.step(Weather::default()).unwrap();
+            restored_region.step(Weather::default()).unwrap();
+            let left=reference.step(&region).unwrap();
+            let right=resumed.step(&restored_region).unwrap();
+            assert_eq!(left,right);
+            assert_eq!(save(&terrain,&region,&reference).unwrap(),save(&restored_terrain,&restored_region,&resumed).unwrap());
+        }
+        println!("paired legacy DME2 and {}-byte DNG1 sidecar; resumed 12 ticks exactly, including water edit",side.len());
+    }
+
+    #[test]
+    fn rejects_wrong_habitat_and_malformed_or_stale_companion() {
+        let (terrain,mut region,mut trial)=start();
+        let (dme,side)=save(&terrain,&region,&trial).unwrap();
+        assert_eq!(load(&dme,&side[..SIZE-1]).err(),Some(Error::Envelope));
+        let mut b=side;b[4]=2;
+        assert_eq!(load(&dme,&b).err(),Some(Error::Version));
+        let mut b=side;b[6]=1;
+        assert_eq!(load(&dme,&b).err(),Some(Error::Version));
+        let mut b=side;b[HEADER+25]^=1;
+        assert_eq!(load(&dme,&b).err(),Some(Error::Integrity));
+        let mut b=side;b[44..52].copy_from_slice(&2u64.to_le_bytes());
+        let c=crc32(&b[..SIZE-4]);b[SIZE-4..].copy_from_slice(&c.to_le_bytes());
+        assert_eq!(load(&dme,&b).err(),Some(Error::Controller));
+        let mut b=side;b[HEADER+21]=1;
+        let c=crc32(&b[..SIZE-4]);b[SIZE-4..].copy_from_slice(&c.to_le_bytes());
+        assert_eq!(load(&dme,&b).err(),Some(Error::Controller));
+        assert_eq!(load(&terrain.snapshot(),&side).err(),Some(Error::Habitat));
+
+        // Valid DME2, same owner/seed/tick, distinct water data.
+        region.inject(262,261,SurfaceInput::Water,40).unwrap();
+        let (changed,changed_side)=save(&terrain,&region,&trial).unwrap();
+        assert_ne!(dme,changed);
+        assert_eq!(load(&changed,&side).err(),Some(Error::Binding));
+        assert!(load(&changed,&changed_side).is_ok());
+
+        region.step(Weather::default()).unwrap();
+        trial.step(&region).unwrap();
+        let (later,later_side)=save(&terrain,&region,&trial).unwrap();
+        assert_eq!(load(&later,&changed_side).err(),Some(Error::Binding));
+        assert!(load(&later,&later_side).is_ok());
+    }
+}

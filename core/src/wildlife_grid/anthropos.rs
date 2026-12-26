@@ -4,6 +4,7 @@
 use super::{Animal, AnimalId, Species, WildlifeCheckpoint, WildlifeGrid, WildlifeTick, MAX_ENERGY,
     MAX_FORAGE, VACANT, neural_fixture::{Controller, Decision, Intent, PolicyError, REWARD_CAP, SNAPSHOT_BYTES}};
 use crate::{WADE_MAX, surface_region::SurfaceRegion};
+mod sidecar;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Trial {
