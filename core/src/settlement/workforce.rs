@@ -6,6 +6,9 @@ use super::{capacity, passable, Settlement, SettlementCheckpointError, Settlemen
     SettlementTick, SurfaceRegion, CENTER, FOUNDER_POP, MAX_HOUSES,
     POP_PER_HOUSE, SETTLEMENT_CHECKPOINT_BYTES, WOOD_PER_HOUSE};
 
+mod codec;
+pub use codec::{MAX_WORKFORCE_BYTES, WorkforceBytesError};
+
 const CAP: usize = (FOUNDER_POP + MAX_HOUSES * POP_PER_HOUSE) as usize;
 const FOOD_PER_WORKER: u16 = 6;
 const WOOD_PER_WORKER: u16 = 4;
@@ -169,7 +172,29 @@ impl Workforce {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{biome_field::Biome, surface_dynamics::Weather, surface_region::SurfaceInput, terrain_edits::TerrainEdits};
+    use crate::{biome_field::Biome, settlement_snapshot, surface_dynamics::Weather,
+        surface_region::{SurfaceInput, REGION_SIDE, REGION_TILES}, terrain_edits::TerrainEdits,
+        wildlife_grid::WildlifeGrid};
+    use std::{fs, path::PathBuf, sync::atomic::{AtomicU32,Ordering}};
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            static NONCE: AtomicU32 = AtomicU32::new(0);
+            loop {
+                let path=std::env::temp_dir().join(format!("dem-workforce-{}-{}",std::process::id(),
+                    NONCE.fetch_add(1,Ordering::Relaxed)));
+                match fs::create_dir(&path) {
+                    Ok(())=>return Self(path),
+                    Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
+                    Err(e)=>panic!("workforce fixture scratch: {e}"),
+                }
+            }
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); }
+    }
 
     #[test]
     fn residents_authorize_real_work_change_roles_after_drain_and_replay_births_and_deaths() {
@@ -217,8 +242,22 @@ mod tests {
         broken.next_id=2;
         assert_eq!(Workforce::restore(broken,&lab),Err(WorkforceError::InvalidRoster));
         let mut other_lab=SurfaceRegion::from_checkpoint(SEED,&lab.checkpoint()).unwrap();
-        let mut other=Workforce::restore(saved.clone(),&other_lab).unwrap();
+        let mut wildlife=WildlifeGrid::new(SEED,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        for _ in 0..lab.tick_count() { wildlife.step(|_,_|true).unwrap(); }
+        let old=settlement_snapshot::snapshot(&terrain,&lab,&wildlife,people.settlement()).unwrap();
+        assert!(old.starts_with(b"DME3"));
+        let bytes=people.snapshot_bytes();
+        assert_eq!(settlement_snapshot::snapshot(&terrain,&lab,&wildlife,people.settlement()).unwrap(), old);
+        assert_eq!(Workforce::restore_bytes(&lab,&old),Err(WorkforceBytesError::Envelope));
+        let disk=Scratch::new();
+        let path=disk.0.join("camp.dwf1");
+        fs::write(&path,&bytes).unwrap();
+        let loaded=fs::read(&path).unwrap();
+        let mut other=Workforce::restore_bytes(&other_lab,&loaded).unwrap();
         assert_eq!(people.checkpoint(),other.checkpoint());
+        assert_eq!(other.snapshot_bytes(), bytes);
+        assert_eq!(settlement_snapshot::restore(&old).unwrap().camp.unwrap().checkpoint_bytes(),saved.settlement);
+
         let mut born=Vec::new();
         for _ in 0..12 {
             let mut spent_ids=people.checkpoint();
@@ -229,6 +268,7 @@ mod tests {
             let actual=people.step(&lab).unwrap();
             assert_eq!(actual,other.step(&other_lab).unwrap());
             assert_eq!(people.checkpoint(),other.checkpoint());
+            assert_eq!(people.snapshot_bytes(),other.snapshot_bytes());
             if let Some(id)=actual.birth {
                 assert_eq!(overflow.step(&lab),Err(WorkforceError::IdExhausted));
                 assert_eq!(overflow.checkpoint(),spent_ids);
@@ -246,6 +286,7 @@ mod tests {
             let actual=people.step(&lab).unwrap();
             assert_eq!(actual,other.step(&other_lab).unwrap());
             assert_eq!(people.checkpoint(),other.checkpoint());
+            assert_eq!(people.snapshot_bytes(),other.snapshot_bytes());
             losses.extend(actual.deaths);
             let ledger=people.settlement().ledger();
             assert!(ledger.food.balanced() && ledger.wood.balanced());
