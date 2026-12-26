@@ -542,7 +542,14 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void showWorldCopies(final List<WorldCatalog.Entry> copies) {
         if (!canShowWorldCatalog()) return;
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("World copies (" + copies.size()
-                + "/" + WorldCatalog.MAX_WORLDS + ")").setNegativeButton("Close", null);
+                + "/" + WorldCatalog.MAX_WORLDS + ")").setNegativeButton("Close", null)
+                .setNeutralButton("Recovery…", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || !canShowWorldCatalog()) return;
+                        catalogDialog = null;
+                        inspectPreviousWorld();
+                    }
+                });
         if (copies.isEmpty()) builder.setMessage("No copies yet. Saving a copy never changes your active world.");
         else {
             String[] labels = new String[copies.size()];
@@ -678,14 +685,17 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void openCompactWorldActions() {
         if (compactWorldActionsDialog != null && compactWorldActionsDialog.isShowing()) return;
         compactWorldActionsDialog = new AlertDialog.Builder(this).setTitle("World files")
-                .setItems(WorldBackupInspector.compactWorldActionLabels(), (dialog, which) -> {
-                    if (compactWorldActionsDialog != dialog || isFinishing() || isDestroyed()) return;
-                    compactWorldActionsDialog = null;
-                    switch (WorldBackupInspector.compactWorldActionAt(which)) {
-                        case EXPORT: chooseBackupDestination(); break;
-                        case INSPECT: chooseBackupToInspect(); break;
-                        case COPIES: openWorldCatalog(); break;
-                        default: break;
+                .setItems(WorldBackupInspector.compactWorldActionLabels(), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (compactWorldActionsDialog != dialog || isFinishing() || isDestroyed()) return;
+                        compactWorldActionsDialog = null;
+                        switch (WorldBackupInspector.compactWorldActionAt(which)) {
+                            case EXPORT: chooseBackupDestination(); break;
+                            case INSPECT: chooseBackupToInspect(); break;
+                            case COPIES: openWorldCatalog(); break;
+                            case RECOVERY: inspectPreviousWorld(); break;
+                            default: break;
+                        }
                     }
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
@@ -782,8 +792,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         if (inspection == null || inspection.summary == null || isFinishing() || isDestroyed()
                 || preparedRestore != 0) return;
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-                .setTitle(prior ? "Previous world" : "Backup inspection")
-                .setMessage(inspection.summary + "\n\nYour current world was not changed.")
+                .setTitle(prior ? WorldBackupInspector.RECOVERY_TITLE : "Backup inspection")
+                .setMessage((prior ? WorldBackupInspector.RECOVERY_EXPLANATION + "\n\n" : "")
+                        + inspection.summary + "\n\nYour current world was not changed.")
                 .setNegativeButton(android.R.string.ok, null);
         if (!prior && terrainStore != null) {
             dialog.setNeutralButton("Previous world", new DialogInterface.OnClickListener() {

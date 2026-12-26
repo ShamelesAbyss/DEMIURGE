@@ -20,6 +20,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Internal Android candidate: [0.1.32 · Wildlife Trails](docs/WILDLIFE_TRAILS_ANDROID.md), code 34.** Prowlers find a short way around lava, a ground ring tracks the inspected animal, and resize cancels old gestures. Unsigned; no new device verification or public release.
 
+**Internal Android candidate: [0.1.33 · Hearth Routes](docs/HEARTH_ROUTES_ANDROID.md), code 35.** Food-first camps, real browsing poses, and direct read-only access to the automatic recovery copy. Unsigned and unreleased.
+
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
 
 **Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.

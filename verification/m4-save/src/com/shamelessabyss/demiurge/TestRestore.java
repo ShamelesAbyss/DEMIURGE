@@ -71,6 +71,39 @@ final class TestRestore {
         check(!store.replaceConfirmed(session,live,new byte[40],result));
         check(!Files.exists(recovery));
 
+        // Opening the previous-world inspector cannot write either file,
+        // even when the reserved file is missing, corrupt, or unreadable.
+        AtomicFile.writePolicy = new AtomicFile.WritePolicy() {
+            @Override public void start(File file) {
+                throw new AssertionError("inspection must not write " + file);
+            }
+        };
+        store.inspectRecovery(session, (who, prior) -> loaded = prior);
+        callback();
+        check(loaded.state == TerrainStore.State.MISSING);
+        check(!Files.exists(recovery) && Arrays.equals(Files.readAllBytes(primary), durable));
+        byte[] invalid = new byte[0];
+        Files.write(recovery, invalid);
+        store.inspectRecovery(session, (who, prior) -> loaded = prior);
+        callback();
+        check(loaded.state == TerrainStore.State.CORRUPT);
+        check(Arrays.equals(Files.readAllBytes(recovery), invalid));
+        AtomicFile.writePolicy = new AtomicFile.WritePolicy() {
+            @Override public void start(File file) {
+                throw new AssertionError("inspection must not write " + file);
+            }
+            @Override public void read(File file) throws IOException {
+                if (file.getName().equals(RECOVERY)) throw new IOException("inaccessible fixture");
+            }
+        };
+        store.inspectRecovery(session, (who, prior) -> loaded = prior);
+        callback();
+        check(loaded.state == TerrainStore.State.UNREADABLE);
+        check(Arrays.equals(Files.readAllBytes(recovery), invalid));
+        check(Arrays.equals(Files.readAllBytes(primary), durable));
+        Files.delete(recovery);
+        AtomicFile.writePolicy = null;
+
         CountDownLatch saving = new CountDownLatch(1), proceed = new CountDownLatch(1);
         AtomicInteger primaryWrites = new AtomicInteger();
         List<String> events = new ArrayList<>();
