@@ -550,22 +550,40 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         inspectPreviousWorld();
                     }
                 });
-        if (copies.isEmpty()) builder.setMessage("No copies yet. Saving a copy never changes your active world.");
-        else {
-            String[] labels = new String[copies.size()];
-            for (int i = 0; i < labels.length; i++) labels[i] = copies.get(i).label;
-            builder.setItems(labels, new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface dialog, int which) {
-                    inspectWorldCopy(copies.get(which));
+        String[] names = new String[copies.size()];
+        for (int i = 0; i < names.length; i++) names[i] = copies.get(i).label;
+        builder.setItems(WorldBackupInspector.worldListLabels(names), new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface dialog, int which) {
+                if (catalogDialog != dialog || !canShowWorldCatalog()) return;
+                catalogDialog = null;
+                if (which == WorldBackupInspector.ACTIVE_WORLD_ROW) {
+                    showActiveWorldInfo();
+                } else {
+                    int copy = WorldBackupInspector.namedCopyIndex(which, copies.size());
+                    if (copy >= 0) inspectWorldCopy(copies.get(copy));
                 }
-            });
-        }
+            }
+        });
         if (copies.size() < WorldCatalog.MAX_WORLDS) {
             builder.setPositiveButton("Save a copy…", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface dialog, int which) { nameWorldCopy(); }
             });
         }
         catalogDialog = builder.show();
+    }
+
+    private void showActiveWorldInfo() {
+        if (!canShowWorldCatalog()) return;
+        // Snapshot and describe synchronously on the owning UI looper. This
+        // reads the current terrain and experiment, never any copy or file.
+        byte[] live = isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host);
+        WorldBackupInspector.Inspection info = WorldBackupInspector.checkPayload(
+                live, new WorldBackupInspector.Describe() {
+                    @Override public String describe(byte[] payload) { return inspectBackup(payload); }
+                });
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Active world · Info")
+                .setMessage(WorldBackupInspector.activeWorldMessage(info))
+                .setNegativeButton("Close", null).show();
     }
 
     private void nameWorldCopy() {

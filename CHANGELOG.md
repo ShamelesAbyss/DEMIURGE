@@ -12,6 +12,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Source preview: [Hearth Routes](docs/HEARTH_ROUTES.md).** Camps feed residents before committing timber to shelters; backup inspection and world copies remain reachable when the Android header is hidden. Grazers lower their heads on real forage ticks.
 
+**Source preview: [World Signs](docs/WORLD_SIGNS.md).** Camps explain when food takes priority over timber; the live-world inspector shows the seed, Surface Lab, and camp without touching backups. Quenched lava has a more distinct cooled-stone texture.
+
 **Source preview: [Wild Frontiers](docs/WILD_FRONTIERS.md).** Paint radius can be adjusted without moving existing toolbar targets. Joined wet-sand bands follow every real shallow edge, without changing water or terrain rules. No new APK or Android version.
 
 **Internal Android candidate: [0.1.30 · River Signs](docs/RIVER_SIGNS_ANDROID.md), code 32.** Seed-locked hill terraces refine the view without changing biome rules. Rain and Ignite report when an action has no effect. This candidate is unsigned and unreleased.
