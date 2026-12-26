@@ -9,6 +9,7 @@ const LABEL: [f32; 4] = [0.72, 0.78, 0.82, 1.0];
 const VALUE: [f32; 4] = [1.0, 0.94, 0.79, 1.0];
 const SAFE: [f32; 4] = [0.49, 0.91, 0.73, 1.0];
 const HAZARD: [f32; 4] = [1.0, 0.67, 0.48, 1.0];
+const TOOL_HINT: [f32; 4] = [0.77, 0.92, 1.0, 1.0];
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -168,6 +169,18 @@ fn supply_label(supply: demiurge_core::settlement::CampSupply) -> &'static [u8] 
     }
 }
 
+/// Point to an existing tool, not a promised remedy or an alternate input target.
+fn drain_hint(status: &[u8], traces: Option<demiurge_core::settlement::CampSupplyTraces>) -> Option<&'static [u8]> {
+    use demiurge_core::settlement::CampSupply::FloodCut;
+    if status == b"FLOODED" {
+        Some(b"USE DRAIN")
+    } else if status == b"CAMP SAFE" && traces.is_some_and(|t| t.food == FloodCut || t.wood == FloodCut) {
+        Some(b"DRAIN PATH")
+    } else {
+        None
+    }
+}
+
 fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
     traces: Option<demiurge_core::settlement::CampSupplyTraces>) {
     let l = w.layout;
@@ -192,13 +205,18 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
             w.word(x, 20, supply_label(supply), color);
         }
     }
+    let hint = drain_hint(status, traces);
     let (status, color) = if HAZARDS.contains(&status) {
         (status, HAZARD)
     } else {
         (&b"CAMP SAFE"[..], SAFE)
     };
-    let center = (CELLS_W - (status.len() as i32 * 4 - 1)) / 2;
+    let cells = status.len() + hint.map_or(0, |text| text.len() + 2);
+    let center = (CELLS_W - (cells as i32 * 4 - 1)) / 2;
     w.word(center, 27, status, color);
+    if let Some(text) = hint {
+        w.word(center + (status.len() as i32 + 2) * 4, 27, text, TOOL_HINT);
+    }
 }
 
 /// Solid Lumen quads only. Return 0 for a viewport or buffer too small,
@@ -272,6 +290,30 @@ mod tests {
                 let panel=quads[0];
                 assert!(quads[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
             }
+        }
+    }
+
+    #[test]
+    fn drain_hint_requires_authoritative_flood_and_fits_stock_footer() {
+        use demiurge_core::settlement::{CampSupply::*, CampSupplyTraces};
+        let wet = Some(CampSupplyTraces { food: FloodCut, wood: RouteCut });
+        let dry = Some(CampSupplyTraces { food: NoStock, wood: RouteCut });
+        assert_eq!(drain_hint(b"FLOODED", None), Some(&b"USE DRAIN"[..]));
+        assert_eq!(drain_hint(b"CAMP SAFE", wet), Some(&b"DRAIN PATH"[..]));
+        assert_eq!(drain_hint(b"CAMP SAFE", dry), None);
+        for status in [b"FIRE".as_slice(), b"LAVA", b"NO STOCKS", b"ROUTE CUT", b"UNKNOWN"] {
+            assert_eq!(drain_hint(status, wet), None);
+        }
+        for (width,height) in [(288,220),(320,640),(1076,1635),(2076,2152),(2400,320)] {
+            let mut out = [[0.;16]; MAX_QUADS];
+            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,&mut out);
+            assert!(size > 0 && size <= MAX_QUADS);
+            let panel = out[0];
+            let layout = Layout::new(width,height).unwrap();
+            let (_, footer_y) = layout.pt(0,27);
+            let hints = out[..size].iter().filter(|q| q[8..12] == TOOL_HINT).collect::<Vec<_>>();
+            assert!(!hints.is_empty());
+            assert!(hints.iter().all(|q|q[0]>panel[0] && q[1]>=footer_y as f32 && q[2]<panel[2] && q[3]<panel[3]));
         }
     }
 
