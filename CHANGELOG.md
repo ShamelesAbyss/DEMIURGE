@@ -4,6 +4,8 @@ This is the index of saved source checkpoints, not a list of APK downloads.
 Every row links to the exact source commit. Source previews are labeled
 separately from installers. Installable APKs belong under [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases) only after signing and device verification.
 
+**Source preview: [River Signs](docs/RIVER_SIGNS.md).** Terrain renders seed-locked hill terraces without changing biome rules. Rain and Ignite report when an action has no effect. This is a source checkpoint, not an Android release.
+
 **Source preview: [Timber Ledger](docs/TIMBER_LEDGER.md).** A real stockpile shows beside the camp only while it holds timber. Camps stop harvesting when the remaining homes are fully funded, leaving the surplus in the forest. No new APK or Android version.
 
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.

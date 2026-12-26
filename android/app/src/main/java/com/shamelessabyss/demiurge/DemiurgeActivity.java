@@ -330,6 +330,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
+                        if (result == -8 || result == -9) {
+                            Toast.makeText(DemiurgeActivity.this, result == -8
+                                    ? "These tiles can't hold more rainwater."
+                                    : "No new fire. Ignite needs dry fuel that isn't already burning.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
                         if (result == 5) {
                             chooseBackupDestination();
                             return true;
