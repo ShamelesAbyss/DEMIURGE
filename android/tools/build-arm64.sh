@@ -90,7 +90,7 @@ need_file "$STAGE/dex/classes.dex"
 
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 9 --version-name 0.1.8-lab-save \
+    --version-code 10 --version-name 0.1.9-lab-weather \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"

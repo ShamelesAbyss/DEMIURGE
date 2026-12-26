@@ -86,7 +86,8 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 /// Returns 1 for a biome edit, 2 for tool selection, 3 for an
 /// experiment edit/step/spawn, 4 for a time-mode change, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
-/// changing time without an active patch, or 0 for no change.
+/// changing time without an active patch, -4 for an out-of-lab weather
+/// tap, or 0 for no change.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -112,6 +113,18 @@ pub unsafe extern "C" fn dm_world_tap(
     if matches!(tool, terrain_toolbar::TOOL_GRAZER | terrain_toolbar::TOOL_PROWLER) {
         let species = if tool == terrain_toolbar::TOOL_GRAZER { Species::Grazer } else { Species::Predator };
         return if world.spawn_wildlife(x, y, species).is_ok() { 3 } else { -2 };
+    }
+    let weather_change = match tool {
+        terrain_toolbar::TOOL_RAIN => Some(world.rain_surface(x, y)),
+        terrain_toolbar::TOOL_IGNITE => Some(world.inject_surface(x, y, SurfaceInput::Ignite)),
+        _ => None,
+    };
+    if let Some(changed) = weather_change {
+        return match changed {
+            Some(true) => 3,
+            Some(false) => 0,
+            None => -4,
+        };
     }
     let (biome, fluid) = match tool {
         1 => (Biome::DeepOcean, Some(SurfaceInput::Water)),
@@ -278,6 +291,80 @@ mod tests {
             bytes[0] ^= 1;
             assert_eq!(dm_world_restore(restored, bytes.as_ptr(), len), 0);
             dm_world_destroy(restored);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn weather_buttons_update_native_tiles_and_checkpoint_without_advancing_time() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let view = dm_world_create();
+            let choose = |id| {
+                let button = (0..H).rev().step_by(4).find_map(|y|
+                    (0..W).step_by(4).find_map(|x|
+                        (terrain_toolbar::hit(W, H, x as f32, y as f32) == Some(Some(id)))
+                            .then_some((x as f32, y as f32))
+                    )
+                ).expect("weather tool touch target");
+                assert_eq!(dm_world_tap(view, W, H, button.0, button.1), 2);
+            };
+            let center = (W as f32 / 2.0, H as f32 / 2.0);
+            let tap = |(x, y)| dm_world_tap(view, W, H, x, y);
+            let bytes = || (&*view).snapshot_edits().unwrap();
+            let decode = || demiurge_core::lab_snapshot::restore(&bytes())
+                .unwrap().experiment.unwrap().0;
+            choose(terrain_toolbar::TOOL_RAIN);
+            let original = bytes();
+            assert_eq!(tap(center), -4);
+            assert_eq!(bytes(), original);
+            choose(terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(center), 3);
+            let before_rain = decode();
+            let origin = before_rain.origin();
+            let v = (&*view).viewport(W, H).unwrap();
+            let to_pixel = |x, y|
+                (v.origin_x + (f32::from(x - v.offset_x) + 0.5) * v.tile_pitch,
+                 v.origin_y + (f32::from(y - v.offset_y) + 0.5) * v.tile_pitch);
+            let find_dry = |skip: Option<(u16, u16)>| {
+                (origin.1.max(v.offset_y)..(origin.1+32).min(v.offset_y+v.rows)).find_map(|y|
+                    (origin.0.max(v.offset_x)..(origin.0+32).min(v.offset_x+v.cols)).find_map(|x| {
+                        let tile = before_rain.tile(x,y).unwrap();
+                        let xy = to_pixel(x,y);
+                        let separate = skip.is_none_or(|(a,b)| a.abs_diff(x)+b.abs_diff(y)>2);
+                        (tile.water==0 && tile.lava==0 && tile.fuel>0 && !tile.burning
+                            && separate && terrain_toolbar::hit(W,H,xy.0,xy.1).is_none())
+                            .then_some((x,y))
+                    })
+                ).expect("visible dry fuel in lab")
+            };
+            let (rain_x,rain_y) = find_dry(None);
+            let (fire_x,fire_y) = find_dry(Some((rain_x,rain_y)));
+            choose(terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(to_pixel(rain_x,rain_y)), 3);
+            assert_eq!(decode().tile(rain_x,rain_y).unwrap().water, 32);
+            choose(terrain_toolbar::TOOL_IGNITE);
+            assert_eq!(tap(to_pixel(rain_x,rain_y)), 0);
+            assert_eq!(tap(to_pixel(fire_x,fire_y)), 3);
+            assert_eq!(tap(to_pixel(fire_x,fire_y)), 0);
+            let after = decode();
+            assert_eq!(after.tick_count(), before_rain.tick_count());
+            assert!(after.tile(fire_x,fire_y).unwrap().burning);
+            let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+            assert_eq!(dm_world_frame(view,W,H,packet.as_mut_ptr()), 1);
+            let packet = packet.assume_init();
+            let terrain = core::slice::from_raw_parts(packet.terrain,
+                (packet.cols * packet.rows) as usize);
+            let tile_id = |x,y| terrain[usize::from(y-v.offset_y)*usize::from(v.cols)
+                + usize::from(x-v.offset_x)];
+            assert_eq!(tile_id(fire_x,fire_y), crate::surface_overlay::FIRE_ID);
+            assert_eq!(tile_id(rain_x,rain_y), crate::climate_view::atlas_id(Biome::Shallows));
+            let saved = bytes();
+            let reopened = dm_world_create();
+            assert_eq!(dm_world_restore(reopened,saved.as_ptr(),saved.len() as i32), 1);
+            assert_eq!((&*reopened).snapshot_edits().as_deref(), Some(saved.as_slice()));
+            dm_world_destroy(reopened);
             dm_world_destroy(view);
         }
     }

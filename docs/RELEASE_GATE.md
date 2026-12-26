@@ -19,4 +19,12 @@ disposable certificates are for separate cloud installations only.
   known issues and test results. Re-download and compare the exact artifact
   before announcing it. A subsequent update needs a compatible signer and
   increasing version code; validate a real install-over-update before claiming
-  that existing saves carry over.
+  that existing saves carry over. Saves currently live in app-private
+  storage, with Android backup disabled and no user export. GitHub and Drive
+  artifact copies do not back up a played world. Do not suggest uninstall,
+  clearing app data, or downgrading to recover a DME2 lab.
+- Test lab cold reopen with data intact: start a lab, make a recognizable
+  fluid footprint, place an animal, pause, and allow the checkpoint to finish.
+  Cold-launch, verify the paused lab and unchanged control terrain. Test
+  Home-return separately without force-stop; a cold launch never passes that
+  gate.

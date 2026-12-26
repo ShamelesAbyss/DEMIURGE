@@ -8,7 +8,8 @@ and Android ARM64 first.
 
 **Current milestone: Surface Lab.** Pan a seeded 512×512 world, paint its
 terrain, and run a 32×32 water, lava, fire and wildlife experiment at
-[selectable speeds](docs/M4_LAB_TIME.md). Creatures and UI use original
+[selectable speeds](docs/M4_LAB_TIME.md). Paint rain or start a fire with
+[the lab weather tools](docs/M4_LAB_WEATHER.md). Creatures and UI use original
 code-generated art. No production release yet.
 
 An [Android test of code 3](verification/m3-terrain/README.md) confirmed real

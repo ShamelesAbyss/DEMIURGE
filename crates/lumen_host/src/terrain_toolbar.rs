@@ -1,13 +1,15 @@
 //! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
 
-pub const TOOLBAR_MAX_QUADS: usize = 640;
+pub const TOOLBAR_MAX_QUADS: usize = 752;
 use demiurge_core::sim_clock::SimRate;
 
-pub const TOOL_COUNT: u8 = 8;
+pub const TOOL_COUNT: u8 = 10;
 pub const ACTION_TIME: u8 = 7;
 pub const TOOL_STEP: u8 = 4;
 pub const TOOL_GRAZER: u8 = 5;
 pub const TOOL_PROWLER: u8 = 6;
+pub const TOOL_RAIN: u8 = 8;
+pub const TOOL_IGNITE: u8 = 9;
 const COUNT: usize = TOOL_COUNT as usize;
 const EDGE: [f32; 4] = [0.31, 0.30, 0.39, 1.0];
 const PANEL: [f32; 4] = [0.062, 0.075, 0.10, 1.0];
@@ -16,12 +18,13 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
     [1.00, 0.75, 0.40, 1.0], [0.94, 0.82, 0.54, 1.0],
     [0.87, 0.60, 0.87, 1.0], [0.51, 0.81, 0.85, 1.0],
+    [0.54, 0.84, 1.00, 1.0], [1.00, 0.66, 0.32, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
@@ -32,6 +35,12 @@ const ICONS: [[u16; 9]; COUNT] = [
     [18,21,23,31,127,254,510,330,330],         // horned grazer profile
     [0,5,7,15,31,255,510,146,292],             // long-tailed prowler profile
     [124,130,273,273,285,257,257,130,124],      // clock face
+    [0b000111000, 0b001111100, 0b011111110,    // cloud, air gap, slanted raindrops
+     0b111111111, 0b011111110, 0b000000000,
+     0b010010010, 0b100100100, 0b001001000],
+    [0b000010000, 0b000011000, 0b000111000,    // flame with an open core
+     0b010111010, 0b011111110, 0b111101111,
+     0b111000111, 0b011000110, 0b001111100],
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -54,8 +63,8 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     let gap = (short/88).clamp(3,14);
     // Preserve finger-sized targets on compact phones. Extremely small test
     // surfaces still get clipping-free icon-only tools.
-    let rows = if w < 500 { 2 } else { 1 };
-    let count = if rows == 1 { COUNT as i32 } else { 4 };
+    let rows = if w < 600 { 2 } else { 1 };
+    let count = if rows == 1 { COUNT as i32 } else { 5 };
     let gaps = (count-1)*gap;
     let bw = ((w-2*edge).min(940) - 2*pad - gaps) / count;
     let bh = (short*11/100).clamp(49,117).min((h-edge-2*pad-(rows-1)*gap)/rows);
@@ -167,7 +176,7 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
 /// Returns zero and leaves the destination untouched on invalid or short input.
 pub fn compose(width:i32,height:i32,selected:u8,rate:Option<SimRate>,out:&mut [[f32;16]])->usize {
     let Some(l)=layout(width,height) else {return 0};
-    if selected>=ACTION_TIME {return 0;}
+    if selected>=TOOL_COUNT || selected==ACTION_TIME {return 0;}
     let mut size=Writer {out:None,count:0};
     emit(&l,selected,rate,&mut size);
     if size.count>TOOLBAR_MAX_QUADS || out.len()<size.count {return 0;}
@@ -257,10 +266,50 @@ mod tests {
     }
 
     #[test]
+    fn weather_tools_have_distinct_art_and_roomy_targets_in_both_layouts() {
+        for (w,h) in [(320,640), (588,1174), (600,110), (1080,2340), (2076,2152)] {
+            let l=layout(w,h).unwrap();
+            for tool in [TOOL_RAIN, TOOL_IGNITE] {
+                let i=usize::from(tool);
+                let b=l.buttons[i];
+                assert!(b.x1-b.x0>=48 && b.y1-b.y0>=48);
+                assert_eq!(hit(w,h,(b.x0+b.x1) as f32/2.,(b.y0+b.y1) as f32/2.),
+                    Some(Some(tool)));
+                let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+                let n=compose(w,h,tool,Some(SimRate::Paused),&mut quads);
+                assert!(quads[..n].iter().any(|q|q[..4]==border(b)&&q[8..12]==AMBER));
+                assert!(quads[..n].iter().any(|q|q[8..12]==COLORS[i]));
+            }
+        }
+        for (left,right) in [(TOOL_RAIN,1), (TOOL_IGNITE,3), (TOOL_RAIN,TOOL_IGNITE)] {
+            let differing_pixels: u32 = ICONS[usize::from(left)].iter()
+                .zip(ICONS[usize::from(right)]).map(|(a,b)|(a^b).count_ones()).sum();
+            assert!(differing_pixels>=18);
+        }
+        assert_eq!(ICONS[usize::from(TOOL_RAIN)][5],0);
+        assert_eq!(ICONS[usize::from(TOOL_IGNITE)][6]&0b000111000,0);
+    }
+
+    #[test]
+    fn weather_toolbar_remains_bounded_in_every_clock_mode() {
+        for (w,h) in [(128,110),(320,640),(599,1200),(600,1200),(1080,2340),(2076,2152)] {
+            for rate in [None,Some(SimRate::Paused),Some(SimRate::X1),
+                Some(SimRate::X2),Some(SimRate::X5),Some(SimRate::Fast)] {
+                let l=layout(w,h).unwrap();
+                let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+                let n=compose(w,h,TOOL_IGNITE,rate,&mut quads);
+                assert!((1..=TOOLBAR_MAX_QUADS).contains(&n));
+                assert!(quads[..n].iter().all(|q|q[0]>=l.panel.x0 as f32 && q[2]<=l.panel.x1 as f32
+                    && q[1]>=l.panel.y0 as f32 && q[3]<=l.panel.y1 as f32));
+            }
+        }
+    }
+
+    #[test]
     fn malformed_or_short_output_is_untouched() {
         let mut marker=[[-7.;16];1];
         assert_eq!(compose(720,1600,1,None,&mut marker),0);
-        assert_eq!(compose(720,1600,9,None,&mut marker),0);
+        assert_eq!(compose(720,1600,TOOL_COUNT,None,&mut marker),0);
         assert_eq!(compose(0,1600,1,None,&mut marker),0);
         assert_eq!(marker,[[-7.;16];1]);
         let mut all=[[0.;16];TOOLBAR_MAX_QUADS];
@@ -273,7 +322,7 @@ mod tests {
     fn every_tool_has_an_amber_active_border() {
         let l=layout(1080,2340).unwrap();
         let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
-        for active in 0..usize::from(ACTION_TIME) {
+        for active in (0..COUNT).filter(|i| *i != usize::from(ACTION_TIME)) {
             let n=compose(1080,2340,active as u8,None,&mut quads);
             assert!(quads[..n].iter().any(|q|q[..4]==border(l.buttons[active])&&q[8..12]==AMBER));
         }

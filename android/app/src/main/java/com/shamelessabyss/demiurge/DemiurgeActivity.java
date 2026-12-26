@@ -28,7 +28,7 @@ import org.json.JSONObject;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite.";
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
     private static final int SIMULATION_POLL_MS = 25;
@@ -218,6 +218,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         if (result == -3) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "Start a Surface Lab with Step, Grazer or Prowler first.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == -4) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "Rain and Ignite work inside the amber Surface Lab boundary.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }

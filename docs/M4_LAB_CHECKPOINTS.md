@@ -45,7 +45,6 @@ Android store code against I/O stubs to test write failure across recreation.
 This path has been tested locally. A device must still demonstrate a true cold
 reopen with the same experiment and unchanged control terrain. It does not
 fix the separate Vulkan Home-return failure.
-
 102 Rust tests passed (51 core, 51 host) and the JVM store fault test passed.
 Unsigned code 9 `0.1.8-lab-save` passed ARM64 Vulkan and 16 KiB package
 inspection. Size: 2,470,612 bytes. SHA-256:

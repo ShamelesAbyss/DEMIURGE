@@ -8,6 +8,7 @@
 
 use crate::{
     biome_field::{self, Biome, MAX_COORD},
+    brush_mask::{Brush, BrushMode, Tile},
     surface_dynamics::{SurfaceGrid, SurfaceTick, SurfaceTile, Weather},
     terrain_edits::TerrainEdits,
 };
@@ -33,6 +34,21 @@ pub struct InjectionReceipt {
 
 impl InjectionReceipt {
     pub fn rejected(self) -> u16 {
+        self.requested - self.accepted
+    }
+}
+
+/// Exact accounting for rain into one active lab. Amounts exclude points
+/// clipped by the world or the lab boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RainReceipt {
+    pub requested: u32,
+    pub accepted: u32,
+    pub changed_cells: u8,
+}
+
+impl RainReceipt {
+    pub fn rejected(self) -> u32 {
         self.requested - self.accepted
     }
 }
@@ -229,6 +245,24 @@ impl SurfaceRegion {
         Some(tick)
     }
 
+    /// Apply a radius-one cross of immediate water additions, without
+    /// advancing the simulation. Wet fires go out in the next normal tick.
+    /// An out-of-region center rejects the entire action, even if the
+    /// footprint would otherwise intersect the lab.
+    pub fn rain(&mut self, x: u16, y: u16, amount_per_cell: u16) -> Option<RainReceipt> {
+        self.local(x, y)?;
+        let brush = Brush::new(BrushMode::Circle, 1).expect("fixed valid radius");
+        let mut receipt = RainReceipt { requested: 0, accepted: 0, changed_cells: 0 };
+        for cell in brush.tiles(Tile { x, y }).expect("lab center is within world") {
+            if let Some(input) = self.inject(cell.x, cell.y, SurfaceInput::Water, amount_per_cell) {
+                receipt.requested += u32::from(input.requested);
+                receipt.accepted += u32::from(input.accepted);
+                receipt.changed_cells += u8::from(input.accepted != 0);
+            }
+        }
+        Some(receipt)
+    }
+
     /// Apply a bounded manual input independently of the next tick
     /// accounting. A valid saturated or blocked input accepts zero.
     pub fn inject(
@@ -252,7 +286,7 @@ impl SurfaceRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::surface_dynamics::FLUID_CAPACITY;
+    use crate::{lab_snapshot, surface_dynamics::FLUID_CAPACITY, wildlife_grid::WildlifeGrid};
 
     #[test]
     fn aligned_seeded_patch_keeps_exact_original_raster() {
@@ -381,5 +415,63 @@ mod tests {
         assert!(tick.steam_generated >= 16);
         assert!(!patch.tile(0, 0).unwrap().burning);
         assert_eq!(world.edit_count(), 1);
+    }
+
+    #[test]
+    fn rain_cross_clips_at_lab_boundaries_and_reports_exact_capacity() {
+        let mut world = TerrainEdits::new(42);
+        world.paint([(32, 32), (32, 33), (33, 32), (33, 33)], Biome::Forest).unwrap();
+        let mut lab = SurfaceRegion::new(&world, 32, 32).unwrap();
+        let before = lab.clone();
+        assert_eq!(lab.rain(31, 32, 32), None); // Cross would reach the lab.
+        assert_eq!(lab.rain(32, 32, 0).unwrap().changed_cells, 0);
+        assert_eq!(lab, before);
+
+        let rain = lab.rain(32, 32, 32).unwrap();
+        assert_eq!((rain.requested, rain.accepted, rain.changed_cells, rain.rejected()),
+            (96, 96, 3, 0));
+        for y in 32..64 {
+            for x in 32..64 {
+                let expected = u16::from(matches!((x, y), (32, 32) | (32, 33) | (33, 32))) * 32;
+                assert_eq!(lab.tile(x, y).unwrap().water, before.tile(x, y).unwrap().water + expected);
+            }
+        }
+        let rain = lab.rain(32, 32, u16::MAX).unwrap();
+        assert_eq!(rain.requested, 3 * u32::from(u16::MAX));
+        assert_eq!(rain.accepted, 3 * u32::from(FLUID_CAPACITY - 32));
+        assert_eq!(rain.changed_cells, 3);
+        let saturated = lab.clone();
+        let blocked = lab.rain(32, 32, 32).unwrap();
+        assert_eq!((blocked.accepted, blocked.changed_cells, blocked.rejected()), (0, 0, 96));
+        assert_eq!(lab, saturated);
+        assert_eq!(lab.tick_count(), 0);
+    }
+
+    #[test]
+    fn rain_and_point_ignition_replay_from_a_wet_fire_checkpoint() {
+        let mut world = TerrainEdits::new(42);
+        world.paint([(510, 511), (511, 511)], Biome::Forest).unwrap();
+        world.paint([(509, 511)], Biome::Sand).unwrap();
+        let mut lab = SurfaceRegion::new(&world, 511, 511).unwrap();
+        assert_eq!(lab.inject(509, 511, SurfaceInput::Ignite, 1).unwrap().accepted, 0);
+        assert_eq!(lab.inject(511, 511, SurfaceInput::Ignite, 1).unwrap().accepted, 1);
+        let saved_fuel = lab.tile(511, 511).unwrap().fuel;
+        assert_eq!(lab.rain(511, 511, 32).unwrap().changed_cells, 3);
+        assert_eq!(lab.inject(510, 511, SurfaceInput::Ignite, 1).unwrap().accepted, 0);
+        assert!(lab.tile(511, 511).unwrap().burning);
+        let wild = WildlifeGrid::new(world.seed(), REGION_SIDE, REGION_SIDE, vec![0; REGION_TILES]).unwrap();
+        let bytes = lab_snapshot::snapshot(&world, &lab, &wild).unwrap();
+        let restored = lab_snapshot::restore(&bytes).unwrap();
+        let (mut reopened, reopened_wild) = restored.experiment.unwrap();
+        assert_eq!(restored.terrain, world);
+        assert_eq!(lab_snapshot::snapshot(&world, &reopened, &reopened_wild).unwrap(), bytes);
+        assert_eq!(reopened, lab);
+        for _ in 0..8 {
+            assert_eq!(reopened.step(Weather::default()), lab.step(Weather::default()));
+            assert_eq!(reopened, lab);
+        }
+        let after = lab.tile(511, 511).unwrap();
+        assert!(!after.burning);
+        assert_eq!(after.fuel, saved_fuel);
     }
 }

@@ -178,7 +178,10 @@ impl WorldView {
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if tool >= crate::terrain_toolbar::ACTION_TIME || self.selected_tool == tool { return false; }
+        if tool >= crate::terrain_toolbar::TOOL_COUNT
+            || tool == crate::terrain_toolbar::ACTION_TIME || self.selected_tool == tool {
+            return false;
+        }
         self.selected_tool = tool;
         true
     }
@@ -268,6 +271,14 @@ impl WorldView {
         let revision = self.surface_revision.checked_add(1)?;
         let receipt = self.surface.as_mut()?.inject(x, y, kind, 64)?;
         let changed = receipt.accepted != 0;
+        if changed { self.surface_revision = revision; }
+        Some(changed)
+    }
+
+    pub(crate) fn rain_surface(&mut self, x: u16, y: u16) -> Option<bool> {
+        const RAIN_PER_CELL: u16 = 32;
+        let revision = self.surface_revision.checked_add(1)?;
+        let changed = self.surface.as_mut()?.rain(x, y, RAIN_PER_CELL)?.changed_cells != 0;
         if changed { self.surface_revision = revision; }
         Some(changed)
     }
