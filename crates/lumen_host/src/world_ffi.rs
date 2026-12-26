@@ -106,13 +106,14 @@ pub unsafe extern "C" fn dm_world_tap(
         }
         return if tool.is_some_and(|t| world.select_tool(t)) { 2 } else { 0 };
     }
-    if world.dismiss_camp_inspector_at_pixel(width, height, x, y) { return 2; }
+    if world.dismiss_camp_inspector_at_pixel(width, height, x, y)
+        || world.dismiss_wildlife_inspector_at_pixel(width, height, x, y) { return 2; }
     let tool = world.selected_tool();
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
     if matches!(tool, 0 | terrain_toolbar::TOOL_CAMP)
         && world.toggle_camp_inspector_at_tile(x, y) { return 2; }
-    if tool == 0 { return 0; }
+    if tool == 0 { return i32::from(world.inspect_wildlife_at_tile(x, y)) * 2; }
     if tool == terrain_toolbar::TOOL_STEP {
         return if world.step_surface(x, y).is_some() { 3 } else { -1 };
     }
@@ -175,7 +176,9 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let tool = world.selected_tool();
     let rate = world.clock_state();
     let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate);
-    let inspector_budget = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS } else { 0 };
+    let inspector_budget = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
+        else if world.wildlife_inspector_open() { crate::camp_panel::MAX_WILDLIFE_QUADS }
+        else { 0 };
     let world_budget = quads.len().saturating_sub(toolbar_budget + inspector_budget + 8);
     let route_budget = if world.camp_inspector_open() && world_budget >= crate::camp_routes::MAX_QUADS {
         crate::camp_routes::MAX_QUADS
@@ -221,7 +224,11 @@ pub unsafe extern "C" fn dm_world_toolbar(
         used += world.emit_wet_glints(width, height, &mut quads[used..glint_end], &mut flags[used..glint_end]);
     }
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..]);
-    used += world.emit_camp_inspector(width, height, &mut quads[used..]);
+    if world.camp_inspector_open() {
+        used += world.emit_camp_inspector(width, height, &mut quads[used..]);
+    } else {
+        used += world.emit_wildlife_inspector(width, height, &mut quads[used..]);
+    }
     used as i32
 }
 
@@ -464,6 +471,86 @@ mod tests {
             assert_eq!(dm_world_restore(restored, bytes.as_ptr(), len), 0);
             dm_world_destroy(restored);
             dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn pan_tap_native_inspection_follows_id_after_movement_and_compaction() {
+        use demiurge_core::{lab_snapshot, surface_region::{REGION_SIDE,SurfaceRegion},
+            terrain_edits::TerrainEdits, wildlife_grid::{AnimalId,WildlifeGrid}};
+        const W:i32=800;
+        const H:i32=800;
+        let (x,y)=(264_u16,264_u16);
+        let mut terrain=TerrainEdits::new(901);
+        terrain.paint((y-3..=y+3).flat_map(|yy|(x-3..=x+3).map(move|xx|(xx,yy))),Biome::Grass).unwrap();
+        let surface=SurfaceRegion::new(&terrain,x,y).unwrap();
+        let origin=surface.origin();
+        let (lx,ly)=(x-origin.0,y-origin.1);
+        let side=usize::from(REGION_SIDE);
+        let mut food=vec![0;side*side];
+        food[usize::from(ly)*side+usize::from(lx+1)]=14;
+        let mut fauna=WildlifeGrid::new(terrain.seed(),REGION_SIDE,REGION_SIDE,food).unwrap();
+        let starves=fauna.spawn(Species::Grazer,lx-2,ly,1,|_,_|true).unwrap();
+        let selected=fauna.spawn(Species::Grazer,lx,ly,32,|_,_|true).unwrap();
+        let snapshot=lab_snapshot::snapshot(&terrain,&surface,&fauna).unwrap();
+        assert_eq!((starves,selected),(AnimalId(1),AnimalId(2)));
+
+        // Exercise the actual native tap and foreground functions. Reborrow
+        // the Rust owner only between ABI calls, never across one.
+        unsafe {
+            let world=dm_world_create();
+            assert_eq!(dm_world_restore(world,snapshot.as_ptr(),snapshot.len() as i32),1);
+            let screen=|view:*const WorldView,wx:u16,wy:u16| {
+                let v=(&*view).viewport(W,H).unwrap();
+                ((f32::from(wx-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x),
+                 (f32::from(wy-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y))
+            };
+            let gone=dm_world_create();
+            assert_eq!(dm_world_restore(gone,snapshot.as_ptr(),snapshot.len() as i32),1);
+            let (px,py)=screen(gone,x-2,y);
+            assert_eq!(dm_world_tap(gone,W,H,px,py),2);
+            assert_eq!((&*gone).inspected_wildlife().unwrap().1.unwrap().energy,1);
+            assert_eq!((&mut *gone).step_surface(x,y),Some(()));
+            assert_eq!((&*gone).inspected_wildlife(),Some((starves,None)));
+            dm_world_destroy(gone);
+
+            let (px,py)=screen(world,x,y);
+            assert_eq!(dm_world_tap(world,W,H,px,py),2);
+            assert_eq!((&*world).inspected_wildlife().unwrap().0,selected);
+            assert_eq!((&*world).inspected_wildlife().unwrap().1.unwrap().x,x);
+            assert_eq!((&*world).snapshot_edits().unwrap(),snapshot);
+            assert_eq!((&mut *world).step_surface(x,y),Some(()));
+            let (id,facts)=(&*world).inspected_wildlife().unwrap();
+            let facts=facts.unwrap();
+            assert_eq!(id,selected);
+            assert_eq!((facts.x,facts.y,facts.energy,facts.species),(x+1,y,43,Species::Grazer));
+            let real=(&*world).snapshot_edits().unwrap();
+            let mut panel=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
+            let n=(&*world).emit_wildlife_inspector(W,H,&mut panel);
+            assert!(n>0);
+            let mut packet=[[0.;16];1024];
+            let mut flags=[0;1024];
+            let used=dm_world_toolbar(world,W,H,packet.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) as usize;
+            assert_eq!(&packet[used-n..used],&panel[..n]);
+            assert!(flags[used-n..used].iter().all(|&f|f==0));
+            assert_eq!((&*world).snapshot_edits().unwrap(),real);
+
+            assert_eq!((&mut *world).step_surface(x,y),Some(()));
+            let (id,new_facts)=(&*world).inspected_wildlife().unwrap();
+            assert_eq!(id,selected);
+            assert_eq!(new_facts.unwrap().energy,54);
+            let mut next=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
+            let next_n=(&*world).emit_wildlife_inspector(W,H,&mut next);
+            assert_ne!(&panel[..n],&next[..next_n]);
+            // A bad restore leaves the current selection; a successful one
+            // discards the transient ID before it can refer to another world.
+            let at_tick_two=(&*world).snapshot_edits().unwrap();
+            assert_eq!(dm_world_restore(world,at_tick_two.as_ptr(),10),0);
+            assert_eq!((&*world).inspected_wildlife().unwrap().0,selected);
+            assert_eq!(dm_world_restore(world,at_tick_two.as_ptr(),at_tick_two.len() as i32),1);
+            assert_eq!((&*world).inspected_wildlife(),None);
+            assert_eq!((&*world).snapshot_edits().unwrap(),at_tick_two);
+            dm_world_destroy(world);
         }
     }
 

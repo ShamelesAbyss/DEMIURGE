@@ -43,6 +43,25 @@ impl RegionWildlife {
 
     pub(crate) fn grid(&self) -> &WildlifeGrid { &self.grid }
 
+    /// Select by the actual occupied world tile, not an atlas pixel or a
+    /// potentially stale pose. This is only called when Pan is tapped.
+    pub(crate) fn id_at_tile(&self, world_x: u16, world_y: u16) -> Option<AnimalId> {
+        let x = world_x.checked_sub(self.origin.0)?;
+        let y = world_y.checked_sub(self.origin.1)?;
+        self.grid.animals().iter().find(|a| a.x == x && a.y == y).map(|a| a.id)
+    }
+
+    /// Read the current authoritative animal by stable ID. The returned
+    /// coordinates are world tiles; no rendering pose or last-event guess.
+    pub(crate) fn current_by_id(&self, id: AnimalId) -> Option<demiurge_core::wildlife_grid::Animal> {
+        let records = self.grid.animals();
+        let i = records.binary_search_by_key(&id, |a| a.id).ok()?;
+        let mut animal = records[i];
+        animal.x = self.origin.0.checked_add(animal.x)?;
+        animal.y = self.origin.1.checked_add(animal.y)?;
+        Some(animal)
+    }
+
     pub fn new(seed: u64, region: &SurfaceRegion) -> Option<Self> {
         let mut result = Self::empty(seed, region)?;
         let origin = result.origin;

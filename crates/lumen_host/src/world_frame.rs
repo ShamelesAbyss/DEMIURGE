@@ -100,6 +100,7 @@ pub struct WorldView {
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
     camp: Option<Settlement>,
     camp_inspector_open: bool,
+    wildlife_inspection: Option<AnimalId>,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
@@ -127,6 +128,7 @@ impl WorldView {
             wildlife: None,
             camp: None,
             camp_inspector_open: false,
+            wildlife_inspection: None,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
@@ -180,6 +182,7 @@ impl WorldView {
         self.wildlife = prepared.wildlife;
         self.camp = prepared.camp;
         self.camp_inspector_open = false;
+        self.wildlife_inspection = None; // Stable IDs are scoped to one loaded world.
         if let Some(camera) = prepared.camera { self.camera = camera; }
         self.surface_revision = 0;
         self.clock = SimClock::default();
@@ -215,12 +218,14 @@ impl WorldView {
             self.surface_revision = revision;
         }
         self.camp_inspector_open = true;
+        self.wildlife_inspection = None;
         Some(())
     }
 
     pub(crate) fn toggle_camp_inspector_at_tile(&mut self, x: u16, y: u16) -> bool {
         if self.camp.as_ref().is_some_and(|camp| camp.site() == (x, y)) {
             self.camp_inspector_open = !self.camp_inspector_open;
+            if self.camp_inspector_open { self.wildlife_inspection = None; }
             return true;
         }
         false
@@ -234,6 +239,39 @@ impl WorldView {
             return true;
         }
         false
+    }
+
+    pub(crate) fn inspect_wildlife_at_tile(&mut self, x: u16, y: u16) -> bool {
+        let candidate = self.wildlife.as_ref().and_then(|w| w.id_at_tile(x,y));
+        let next = if candidate == self.wildlife_inspection { None } else { candidate };
+        let changed = next != self.wildlife_inspection;
+        self.wildlife_inspection = next;
+        if next.is_some() { self.camp_inspector_open = false; }
+        changed
+    }
+
+    pub(crate) fn dismiss_wildlife_inspector_at_pixel(
+        &mut self, width: i32, height: i32, x: f32, y: f32,
+    ) -> bool {
+        if self.wildlife_inspection.is_some() && crate::camp_panel::contains(width, height, x, y) {
+            self.wildlife_inspection = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn wildlife_inspector_open(&self) -> bool { self.wildlife_inspection.is_some() }
+
+    pub(crate) fn inspected_wildlife(&self) -> Option<(AnimalId, Option<demiurge_core::wildlife_grid::Animal>)> {
+        let id = self.wildlife_inspection?;
+        Some((id,self.wildlife.as_ref().and_then(|w| w.current_by_id(id))))
+    }
+
+    pub(crate) fn emit_wildlife_inspector(
+        &self, width: i32, height: i32, out: &mut [[f32; 16]],
+    ) -> usize {
+        let Some((id, animal)) = self.inspected_wildlife() else { return 0; };
+        crate::camp_panel::compose_wildlife(width, height, id, animal, out)
     }
 
     pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }

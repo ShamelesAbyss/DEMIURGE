@@ -145,7 +145,10 @@ const fn glyph(c: u8) -> [u8; 5] {
         b'U' => [5, 5, 5, 5, 7],
         b'V' => [5, 5, 5, 5, 2],
         b'W' => [5, 5, 7, 7, 5],
+        b'X' => [5, 5, 2, 5, 5],
         b'Y' => [5, 5, 2, 2, 2],
+        b'Z' => [7, 1, 2, 4, 7],
+        b'/' => [1, 1, 2, 4, 4],
         _ => [0; 5],
     }
 }
@@ -219,6 +222,64 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
     }
 }
 
+pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
+
+fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
+    animal: Option<demiurge_core::wildlife_grid::Animal>) {
+    use demiurge_core::wildlife_grid::{MAX_ENERGY, Species};
+    let l = w.layout;
+    let (right, bottom) = l.pt(CELLS_W, CELLS_H);
+    let cyan = [0.38, 0.83, 0.85, 1.0];
+    w.quad([l.x, l.y, right, bottom], cyan);
+    w.quad([l.x + 1, l.y + 1, right - 1, bottom - 1], PANEL);
+    let heading: &[u8] = match animal.map(|a| a.species) {
+        Some(Species::Grazer) => b"GRAZER",
+        Some(Species::Predator) => b"PROWLER",
+        None => b"WILDLIFE",
+    };
+    w.word(4, 2, heading, cyan);
+    w.word(76, 2, b"ID", LABEL);
+
+    let mut digits = [0; 20]; // Full u64, no truncation/wrapping.
+    let mut pos = digits.len();
+    let mut value = id.0;
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 { break; }
+    }
+    w.word(4, 9, &digits[pos..], VALUE);
+    w.cells(4, 15, 80, 1, [0.22, 0.27, 0.28, 1.0]);
+    if let Some(a) = animal {
+        w.word(4, 18, b"ENERGY", LABEL);
+        w.number(58, 18, a.energy);
+        w.word(63, 18, b"/", LABEL);
+        w.number(83, 18, MAX_ENERGY);
+        w.word(4, 26, b"TILE X", LABEL);
+        w.number(39, 26, a.x);
+        w.word(47, 26, b"Y", LABEL);
+        w.number(83, 26, a.y);
+    } else {
+        w.word(4, 22, b"NO LONGER PRESENT", HAZARD);
+    }
+}
+
+/// Same native, solid-quad foreground packet as the Camp inspector. Counts
+/// first so a partial panel cannot appear in an insufficient buffer.
+pub(crate) fn compose_wildlife(
+    width: i32, height: i32, id: demiurge_core::wildlife_grid::AnimalId,
+    animal: Option<demiurge_core::wildlife_grid::Animal>, out: &mut [[f32; 16]],
+) -> usize {
+    let Some(layout) = Layout::new(width, height) else { return 0; };
+    let mut count = Writer { layout, out: None, count: 0 };
+    draw_wildlife(&mut count, id, animal);
+    if count.count > MAX_WILDLIFE_QUADS || count.count > out.len() { return 0; }
+    let mut writer = Writer { layout, out: Some(out), count: 0 };
+    draw_wildlife(&mut writer, id, animal);
+    writer.count
+}
+
 /// Solid Lumen quads only. Return 0 for a viewport or buffer too small,
 /// leaving the caller's buffer unchanged.
 pub(crate) fn compose_supply(
@@ -253,6 +314,28 @@ fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildlife_card_checks_full_width_id_and_atomic_buffer() {
+        use demiurge_core::wildlife_grid::{Animal,AnimalId,Species};
+        const MAX_ID:AnimalId=AnimalId(u64::MAX);
+        let current=Animal { id:MAX_ID,species:Species::Predator,x:511,y:510,energy:100 };
+        for (w,h) in [(288,220),(320,640),(1076,1631),(2076,2152),(2400,320)] {
+            let mut out=[[0.;16];MAX_WILDLIFE_QUADS];
+            let count=compose_wildlife(w,h,MAX_ID,Some(current),&mut out);
+            assert!(count>100 && count<=MAX_WILDLIFE_QUADS);
+            let panel=out[0];
+            assert!(out[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
+            assert!(out[..count].iter().all(|q| q[4..8]==[0.;4]));
+            let mut short=[[55.;16];8];
+            assert_eq!(compose_wildlife(w,h,MAX_ID,Some(current),&mut short),0);
+            assert_eq!(short,[[55.;16];8]);
+            let mut gone=[[0.;16];MAX_WILDLIFE_QUADS];
+            let gone_count=compose_wildlife(w,h,MAX_ID,None,&mut gone);
+            assert!(gone_count>0);
+            assert_ne!(&out[..count],&gone[..gone_count]);
+        }
+    }
 
     #[test]
     fn solid_pixels_fit_compact_expanded_landscape_and_tiny_viewports() {
