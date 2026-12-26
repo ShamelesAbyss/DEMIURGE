@@ -27,6 +27,7 @@ const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
 const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP", b"BACKUP", b"DRAIN"];
+const SHORT_NAMES: [&[u8]; COUNT] = [b"PAN", b"WTR", b"FOR", b"LVA", b"STP", b"GRZ", b"PRW", b"CLK", b"RAN", b"IGN", b"CMP", b"BAK", b"DRN"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
@@ -171,9 +172,6 @@ fn letter(c:u8)->[u16;7] {
 fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
     p.solid(l.panel,EDGE);
     p.solid(l.panel.inset(1),PANEL);
-    // Inactive labels retain a uniform scale. The selected brush can reclaim
-    // the width of its own name, even on otherwise icon-only compact rows.
-    let common_letters=((l.bw-6)/41).min(3);
     for (i,&b) in l.buttons.iter().enumerate() {
         let time=i==usize::from(ACTION_TIME);
         let selected_tool=!time && i==usize::from(selected);
@@ -188,11 +186,16 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
                 Some(SimRate::Fast) => b"FAST",
             }
         } else { NAMES[i] };
-        let name_width=name.len() as i32 * 6-1;
+        // Fit each actual tool name (or current clock rate), rather than sizing
+        // every label to PROWLER. Keep two pixels of glyph stroke where space
+        // allows without shrinking the icon below 18 px on roomy buttons.
         let label_gap=(l.bh/14).clamp(3,7);
-        let letters=if selected_tool {
-            ((l.bw-6)/name_width).min((l.bh-19-label_gap)/7).clamp(0,3)
-        } else { common_letters };
+        let glyph_height_limit=(l.bh-19-label_gap)/7;
+        let fit=|label:&[u8]| ((l.bw-6)/(label.len() as i32 * 6-1))
+            .min(glyph_height_limit).clamp(0,3);
+        let name=if fit(name)==0 && !time {SHORT_NAMES[i]} else {name};
+        let name_width=name.len() as i32 * 6-1;
+        let letters=fit(name);
         let text_height=letters*7;
         let gap=if letters>0 {label_gap} else {0};
         let icon=((l.bw-10)/9).min((l.bh-text_height-gap-10)/9).clamp(1,6);
@@ -254,6 +257,32 @@ mod tests {
                 let mut short=[[42.;16];10];
                 assert_eq!(compose(w,h,tool,None,&mut short),0);
                 assert_eq!(short,[[42.;16];10]);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_and_expanded_tools_keep_legible_labels_inside_same_targets() {
+        for (w,h) in [(288,640),(320,640),(1076,1635),(2076,2152)] {
+            let l=layout(w,h).unwrap();
+            for selected in [TOOL_RAIN,TOOL_DRAIN] {
+                let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+                let n=compose(w,h,selected,Some(SimRate::X2),&mut quads);
+                assert!((1..=TOOLBAR_MAX_QUADS).contains(&n));
+                for (i,&b) in l.buttons.iter().enumerate() {
+                    let col=if i as u8==selected || i as u8==ACTION_TIME {AMBER} else {LABEL};
+                    let glyphs=quads[..n].iter().filter(|q|q[8..12]==col
+                        && q[0]>b.x0 as f32 && q[1]>b.y0 as f32
+                        && q[2]<b.x1 as f32 && q[3]<b.y1 as f32).collect::<Vec<_>>();
+                    assert!(!glyphs.is_empty(),"{w}x{h}: unlabeled {}",i);
+                    if i==0 || i as u8==ACTION_TIME {
+                        assert!(glyphs.iter().all(|q|q[2]-q[0]>=2. && q[3]-q[1]>=2.),
+                            "{w}x{h}: PAN/clock should remain two-pixel minimum");
+                    }
+                    assert_eq!(hit(w,h,(b.x0+b.x1) as f32/2.,(b.y0+b.y1) as f32/2.),Some(Some(i as u8)));
+                }
+                assert_eq!(hit(w,h,l.panel.x0 as f32,l.panel.y0 as f32),Some(None));
+                assert_eq!(hit(w,h,l.panel.x0 as f32,l.panel.y0 as f32-1.),None);
             }
         }
     }
