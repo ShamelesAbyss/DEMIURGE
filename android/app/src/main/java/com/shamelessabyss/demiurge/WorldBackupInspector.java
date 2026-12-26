@@ -65,10 +65,16 @@ final class WorldBackupInspector {
         return width >= Math.round(184 * density) && height >= minWorld + row ? row : 0;
     }
 
+    static final String RECOVERY_TITLE = "Previous world · Recovery";
+    static final String RECOVERY_EXPLANATION =
+            "The game keeps one automatic recovery copy when you replace a world. "
+            + "It is separate from your named copies.";
+
     enum WorldAction {
         EXPORT("Export a backup"),
         INSPECT("Inspect a backup"),
         COPIES("World copies"),
+        RECOVERY("Previous world (recovery)"),
         NONE("");
 
         final String label;
@@ -76,7 +82,7 @@ final class WorldBackupInspector {
     }
 
     private static final WorldAction[] COMPACT_ACTIONS = {
-            WorldAction.EXPORT, WorldAction.INSPECT, WorldAction.COPIES
+            WorldAction.EXPORT, WorldAction.INSPECT, WorldAction.COPIES, WorldAction.RECOVERY
     };
 
     /** Use the actual laid-out row height so resize routing matches visible controls. */

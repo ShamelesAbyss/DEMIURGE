@@ -37,15 +37,19 @@ final class TestBackupInspector {
         require(!WorldBackupInspector.needsCompactWorldActions(unfolded));
         require(WorldBackupInspector.needsCompactWorldActions(coverLandscape));
         CharSequence[] actions = WorldBackupInspector.compactWorldActionLabels();
-        require(actions.length == 3);
+        require(actions.length == 4);
         require("Export a backup".contentEquals(actions[0]));
         require("Inspect a backup".contentEquals(actions[1]));
         require("World copies".contentEquals(actions[2]));
+        require("Previous world (recovery)".contentEquals(actions[3]));
+        require(WorldBackupInspector.RECOVERY_TITLE.contains("Recovery"));
+        require(WorldBackupInspector.RECOVERY_EXPLANATION.contains("separate from your named copies"));
         require(WorldBackupInspector.compactWorldActionAt(0) == WorldBackupInspector.WorldAction.EXPORT);
         require(WorldBackupInspector.compactWorldActionAt(1) == WorldBackupInspector.WorldAction.INSPECT);
         require(WorldBackupInspector.compactWorldActionAt(2) == WorldBackupInspector.WorldAction.COPIES);
         require(WorldBackupInspector.compactWorldActionAt(-1) == WorldBackupInspector.WorldAction.NONE);
-        require(WorldBackupInspector.compactWorldActionAt(3) == WorldBackupInspector.WorldAction.NONE);
+        require(WorldBackupInspector.compactWorldActionAt(3) == WorldBackupInspector.WorldAction.RECOVERY);
+        require(WorldBackupInspector.compactWorldActionAt(4) == WorldBackupInspector.WorldAction.NONE);
         actions[1] = "tampered";
         require("Inspect a backup".contentEquals(WorldBackupInspector.compactWorldActionLabels()[1]));
 
