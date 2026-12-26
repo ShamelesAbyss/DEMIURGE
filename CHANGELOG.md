@@ -6,6 +6,7 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 | Android code | Source checkpoint | What changed | Verification |
 | ---: | --- | --- | --- |
+| 15 | [0.1.14 · Camp inspector](https://github.com/ShamelesAbyss/DEMIURGE/commit/0710383730b70a4ffb9febaaab7ee9bf14d29522) | [PR #2](https://github.com/ShamelesAbyss/DEMIURGE/pull/2): live camp conditions, population, shelters and supplies | 125 Rust tests and unsigned ARM64 static pass; [hosted checks](https://github.com/ShamelesAbyss/DEMIURGE/actions/runs/51910389782); no device test |
 | 14 | [0.1.13 · First Camp](https://github.com/ShamelesAbyss/DEMIURGE/commit/14707f45865718e61f9c1b054e1cd06a82be0875) | [PR #2](https://github.com/ShamelesAbyss/DEMIURGE/pull/2): CAMP, shelter construction, flood effects, durable camp save | 120 Rust tests, JVM storage testing, unsigned ARM64 static pass; no device test |
 | 13 | [0.1.12 · Isolated trial](https://github.com/ShamelesAbyss/DEMIURGE/commit/7b8804acf6199691d8a8778b6f884cb66f402dfd) | [PR #1](https://github.com/ShamelesAbyss/DEMIURGE/pull/1): trial renderer process and foreground recovery | [Hosted checks passed](https://github.com/ShamelesAbyss/DEMIURGE/actions/runs/51900942481); device test pending |
 | 12 | [0.1.11 · Lumen service](https://github.com/ShamelesAbyss/DEMIURGE/commit/b26f6ef7eb7d7f90977ded1f428d736c95e2b601) | Separate renderer service and native world/renderer interfaces | ARM64 package and local tests; service not yet connected to game screen |
