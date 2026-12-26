@@ -64,11 +64,19 @@ final class WorldCatalog {
 
     private final File directory;
     private final AtomicFile storage;
+    private final WorldBackup.Policy policy;
+    private final int maxBytes;
     private boolean writeBlocked;
 
     /** TerrainStore owns the single process instance and calls it on its serial worker. */
     WorldCatalog(File directory) {
+        this(directory, WorldBackup.Policy.ORDINARY_ONLY);
+    }
+
+    WorldCatalog(File directory, WorldBackup.Policy policy) {
         this.directory = directory;
+        this.policy = java.util.Objects.requireNonNull(policy);
+        maxBytes = HEADER + CHECKSUM + MAX_WORLDS * (RECORD + MAX_LABEL_BYTES + policy.maxBytes());
         storage = directory == null ? null : new AtomicFile(new File(directory, FILE_NAME));
     }
 
@@ -93,7 +101,7 @@ final class WorldCatalog {
     Result<Entry> append(String label, byte[] world, Validate validate) {
         if (writeBlocked) return fail(Status.WRITE_BLOCKED);
         if (!validLabel(label)) return fail(Status.INVALID_LABEL);
-        if (!WorldBackup.isSnapshot(world)) return fail(Status.INVALID_WORLD);
+        if (!policy.accepts(world)) return fail(Status.INVALID_WORLD);
         byte[] immutableWorld = world.clone();
         if (!validSnapshot(immutableWorld, validate)) return fail(Status.INVALID_WORLD);
         Result<List<Snapshot>> loaded = load(validate);
@@ -127,9 +135,9 @@ final class WorldCatalog {
 
     // Non-null only when a validated slot is available. Input bytes are not
     // owned by the validator, so even a faulty callback cannot mutate storage.
-    private static boolean validSnapshot(byte[] world, Validate validate) {
+    private boolean validSnapshot(byte[] world, Validate validate) {
         try {
-            return WorldBackup.isSnapshot(world) && validate != null && validate.valid(world.clone());
+            return policy.accepts(world) && validate != null && validate.valid(world.clone());
         } catch (RuntimeException ignored) {
             return false;
         }
@@ -155,10 +163,10 @@ final class WorldCatalog {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
     }
 
-    private static byte[] encode(List<Snapshot> slots) throws IOException {
+    private byte[] encode(List<Snapshot> slots) throws IOException {
         int size = HEADER + CHECKSUM;
         for (Snapshot slot : slots) size += RECORD + slot.entry.label.length() + slot.bytes.length;
-        if (size > MAX_BYTES) throw new IOException("catalog exceeds bounds");
+        if (size > maxBytes) throw new IOException("catalog exceeds bounds");
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(size);
         DataOutputStream out = new DataOutputStream(bytes);
         // DWC1 uses big-endian fixed-width fields, ASCII names and raw DME bytes.
@@ -177,8 +185,8 @@ final class WorldCatalog {
         return bytes.toByteArray();
     }
 
-    private static Result<List<Snapshot>> decode(byte[] raw, Validate validate) {
-        if (raw.length < HEADER + CHECKSUM || raw.length > MAX_BYTES) return fail(Status.CORRUPT);
+    private Result<List<Snapshot>> decode(byte[] raw, Validate validate) {
+        if (raw.length < HEADER + CHECKSUM || raw.length > maxBytes) return fail(Status.CORRUPT);
         ByteBuffer src = ByteBuffer.wrap(raw);
         int end = raw.length - CHECKSUM;
         if (checksum(raw, end) != src.getInt(end)) return fail(Status.CORRUPT);
@@ -191,8 +199,8 @@ final class WorldCatalog {
             if (src.remaining() < RECORD || src.getInt() != i) return fail(Status.CORRUPT);
             int labelBytes = src.get() & 0xff;
             int n = src.getInt();
-            if (labelBytes < 1 || labelBytes > MAX_LABEL_BYTES || n < 32
-                    || n > TerrainStore.MAX_PAYLOAD_BYTES || labelBytes + n > src.remaining()) {
+            if (labelBytes < 1 || labelBytes > MAX_LABEL_BYTES || n < policy.minBytes()
+                    || n > policy.maxBytes() || labelBytes + n > src.remaining()) {
                 return fail(Status.CORRUPT);
             }
             byte[] name = new byte[labelBytes];
@@ -228,7 +236,7 @@ final class WorldCatalog {
     private Result<byte[]> readRaw() {
         if (storage == null) return fail(Status.IO_FAILED);
         try (FileInputStream input = storage.openRead()) {
-            byte[] data = new byte[MAX_BYTES + 1];
+            byte[] data = new byte[maxBytes + 1];
             int used = 0;
             while (used < data.length) {
                 int n = input.read(data, used, data.length - used);
