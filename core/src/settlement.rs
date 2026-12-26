@@ -13,6 +13,7 @@ use crate::{
 
 mod checkpoint;
 mod trail_kitchen;
+pub use trail_kitchen::persistence as trail_kitchen_persistence;
 pub use trail_kitchen::{CampTrailKitchen, KitchenError, KitchenReport, KITCHEN_COST, MAX_KITCHEN_HARVEST};
 pub use checkpoint::{SETTLEMENT_CHECKPOINT_BYTES, SettlementCheckpointError};
 

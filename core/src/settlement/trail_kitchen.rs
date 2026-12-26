@@ -1,5 +1,13 @@
-//! Opt-in experiment; never serialized or used by the regular world.
+//! Opt-in Trail Kitchen, separate from the regular world save path.
 use super::*;
+pub mod persistence;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BuiltKitchen {
+    cell: usize,
+    tick: u64,
+    paid_food_used: u16,
+}
 
 pub const KITCHEN_COST: u16 = 10;
 pub const MAX_KITCHEN_HARVEST: u16 = 2;
@@ -30,7 +38,7 @@ pub struct KitchenReport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CampTrailKitchen {
     camp: Settlement,
-    kitchen: Option<usize>,
+    kitchen: Option<BuiltKitchen>,
 }
 impl CampTrailKitchen {
     pub fn found(region: &SurfaceRegion, x: u16, y: u16) -> Result<Self, SettlementError> {
@@ -40,10 +48,15 @@ impl CampTrailKitchen {
     pub fn ledger(&self) -> SettlementLedger { self.camp.ledger() }
     pub fn houses(&self) -> u8 { self.camp.houses() }
     pub fn site(&self) -> Option<(u16, u16)> {
-        self.kitchen.map(|i| {
-            let cell = self.camp.cells[i].expect("established worksite");
+        self.kitchen.map(|site| {
+            let cell = self.camp.cells[site.cell].expect("established worksite");
             (cell.x, cell.y)
         })
+    }
+
+    /// Unharvested, unburned stock. A live route may still prevent gathering.
+    pub fn remaining_site_forage(&self) -> Option<u16> {
+        self.kitchen.and_then(|site| self.camp.cells[site.cell].map(|cell| cell.food.remaining()))
     }
 
     /// Validate against the real current terrain and deduct the entire cost
@@ -69,13 +82,13 @@ impl CampTrailKitchen {
         if self.ledger().food.stored < KITCHEN_COST { return Err(NotEnoughFood); }
 
         self.camp.food_used += KITCHEN_COST;
-        self.kitchen = Some(i);
+        self.kitchen = Some(BuiltKitchen { cell: i, tick: self.camp.tick, paid_food_used: self.camp.food_used });
         debug_assert!(self.camp.validate());
         Ok(())
     }
 
     pub fn step(&mut self, region: &SurfaceRegion) -> Result<KitchenReport, SettlementError> {
-        let (camp, extra_food) = self.camp.step_with_kitchen(region, self.kitchen)?;
+        let (camp, extra_food) = self.camp.step_with_kitchen(region, self.kitchen.map(|site| site.cell))?;
         Ok(KitchenReport { camp, extra_food })
     }
 }
@@ -147,7 +160,7 @@ mod tests {
             assert!(flooded_report.camp.gathered_food > 0); // regular gathering continues on other tiles
             assert!(interrupted.ledger().food.balanced());
 
-            let i = camp.kitchen.unwrap();
+            let i = camp.kitchen.unwrap().cell;
             let mut replay_lab = lab.clone();
             let mut replay = camp.clone();
             let mut extra = 0;
