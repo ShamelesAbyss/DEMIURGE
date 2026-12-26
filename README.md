@@ -11,8 +11,9 @@ Pan a seeded 512×512 climate world, select a procedural Vulkan terrain tool,
 and paint the world. Android autosave routes through the Rust sparse-edit
 schema. The [earlier device smoke](docs/M1_ANDROID_RESULT.md) verified Vulkan
 pixels and drag but caught a black-screen return from Home. This build's
-terrain tools, foreground recovery and autosave still need Android
-verification. There is no owner-installable release yet.
+[Android terrain smoke](verification/m3-terrain/README.md) verified visible
+lava painting and persistence after a full restart. Returning from Home still
+went black on the test device. There is no owner-installable release yet.
 
 ## Verify Rust
 
