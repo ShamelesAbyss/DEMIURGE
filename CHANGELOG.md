@@ -38,6 +38,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Internal Android candidate: [0.1.38 · Biomecraft](docs/BIOMECRAFT_ANDROID.md), code 40.** Distinct procedural coastlines and land materials refine world readability without changing simulation. Unsigned and unreleased.
 
+**Internal Android candidate: [0.1.39 · Clockwork](docs/CLOCKWORK_ANDROID.md), code 41.** Choose pause, 1×, 2×, 5× or 10× directly on the native Lab clock. Unsigned and unreleased.
+
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
 
 **Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.
