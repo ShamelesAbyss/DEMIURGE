@@ -65,6 +65,32 @@ pub struct WorldFrame<'a> {
     pub data_revision: u64,
 }
 
+/// A fully validated replacement detached from all active host and render state.
+pub struct PreparedRestore {
+    terrain: TerrainEdits,
+    surface: Option<SurfaceRegion>,
+    wildlife: Option<crate::region_wildlife::RegionWildlife>,
+    camp: Option<Settlement>,
+    camera: Option<WorldCamera>,
+}
+
+impl PreparedRestore {
+    pub(crate) fn decode(snapshot: &[u8]) -> Option<Self> {
+        let restored = settlement_snapshot::restore(snapshot).ok()?;
+        let validated = restored.lab;
+        let (surface, wildlife, camera) = match validated.experiment {
+            Some((region, grid)) => {
+                let wildlife = crate::region_wildlife::RegionWildlife::restore(grid, &region)?;
+                let (x, y) = region.origin();
+                let camera = WorldCamera::centered_on(x + REGION_SIDE / 2, y + REGION_SIDE / 2)?;
+                (Some(region), Some(wildlife), Some(camera))
+            }
+            None => (None, None, None),
+        };
+        Some(Self { terrain: validated.terrain, surface, wildlife, camp: restored.camp, camera })
+    }
+}
+
 /// A seeded terrain with bounded player edits and a mutable camera, with
 /// preallocated host buffers. Construct outside the frame hot path.
 pub struct WorldView {
@@ -143,29 +169,22 @@ impl WorldView {
     }
 
     pub(crate) fn restore_edits(&mut self, snapshot: &[u8]) -> bool {
-        let Ok(restored) = settlement_snapshot::restore(snapshot) else { return false; };
-        let validated = restored.lab;
-        let (surface, wildlife, camera) = match validated.experiment {
-            Some((region, grid)) => {
-                let Some(wildlife) = crate::region_wildlife::RegionWildlife::restore(grid, &region)
-                    else { return false; };
-                let (x, y) = region.origin();
-                let Some(camera) = WorldCamera::centered_on(x + REGION_SIDE / 2, y + REGION_SIDE / 2)
-                    else { return false; };
-                (Some(region), Some(wildlife), camera)
-            }
-            None => (None, None, self.camera),
-        };
-        self.terrain_state = validated.terrain;
-        self.surface = surface;
-        self.wildlife = wildlife;
-        self.camp = restored.camp;
+        let Some(prepared) = PreparedRestore::decode(snapshot) else { return false; };
+        self.install_restore(prepared);
+        true
+    }
+
+    pub(crate) fn install_restore(&mut self, prepared: PreparedRestore) {
+        self.terrain_state = prepared.terrain;
+        self.surface = prepared.surface;
+        self.wildlife = prepared.wildlife;
+        self.camp = prepared.camp;
         self.camp_inspector_open = false;
-        self.camera = camera;
+        if let Some(camera) = prepared.camera { self.camera = camera; }
         self.surface_revision = 0;
         self.clock = SimClock::default();
+        self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
         self.window = None; // even equivalent revision numbers can describe different cells
-        true
     }
 
     pub(crate) fn region_origin(&self) -> Option<(u16, u16)> {

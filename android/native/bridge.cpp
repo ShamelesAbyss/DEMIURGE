@@ -12,6 +12,7 @@
 
 extern "C" {
 struct DmWorld;
+struct DmPreparedRestore;
 struct DmWorldPacket {
     const std::int16_t* terrain;
     const std::uint8_t* lights;
@@ -32,6 +33,8 @@ std::int32_t dm_world_clock_rate(const DmWorld*);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
 std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
 std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
+DmPreparedRestore* dm_prepare_world_restore(const std::uint8_t*, std::int32_t);
+std::int32_t dm_finish_world_restore(DmWorld*, DmPreparedRestore**);
 std::int32_t dm_inspect_backup(const std::uint8_t*, std::int32_t, std::uint8_t*, std::int32_t);
 std::int32_t dm_make_world_atlas(std::uint8_t*, std::int32_t);
 }
@@ -99,6 +102,10 @@ public:
             env->SetByteArrayRegion(result, 0, len, reinterpret_cast<const jbyte*>(snapshot_.data()));
         }
         return result;
+    }
+
+    bool finishRestore(DmPreparedRestore* candidate) {
+        return dm_finish_world_restore(world_, &candidate) != 0;
     }
 
     bool restore(JNIEnv* env, jbyteArray bytes) {
@@ -384,6 +391,38 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_inspectBackup(JNIEnv* env, jcl
     const auto written = dm_inspect_backup(input.get(), len, result.data(),
                                           static_cast<std::int32_t>(result.size()));
     return written > 0 ? env->NewStringUTF(reinterpret_cast<const char*>(result.data())) : nullptr;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_prepareWorldRestore(JNIEnv* env, jclass, jbyteArray bytes) {
+    if (!bytes || env->ExceptionCheck()) return 0;
+    const auto len = env->GetArrayLength(bytes);
+    if (len <= 0 || len > kMaxSnapshot) return 0;
+    std::unique_ptr<std::uint8_t[]> input(new (std::nothrow) std::uint8_t[static_cast<std::size_t>(len)]);
+    if (!input) return 0;
+    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(input.get()));
+    if (env->ExceptionCheck()) return 0;
+    return to_handle(dm_prepare_world_restore(input.get(), len));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_finishWorldRestore(
+    JNIEnv*, jclass, jlong handle, jboolean isolated, jlong prepared) {
+    auto* candidate = from_handle<DmPreparedRestore>(prepared);
+    if (!candidate) return JNI_FALSE;
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        if (host) return jbool(host->world.finishRestore(candidate));
+    } else {
+        auto* host = from_handle(handle);
+        if (host) {
+            const bool ok = host->world.finishRestore(candidate);
+            if (ok) host->graphics.invalidateTerrain();
+            return jbool(ok);
+        }
+    }
+    (void)dm_finish_world_restore(nullptr, &candidate); // cancellation/disposal
+    return JNI_FALSE;
 }
 
 // The package-private Java wrapper must manage typed handles on the owning
