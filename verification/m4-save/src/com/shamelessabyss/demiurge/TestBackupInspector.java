@@ -94,6 +94,12 @@ final class TestBackupInspector {
         require(controls.contains("still affect one tile inside the Lab"));
         require(controls.contains("one tick") && controls.contains("clock to run or pause time"));
         require(controls.contains("Pinch to zoom") && controls.contains("amber boundary"));
+        String[] palette = WorldBackupInspector.biomeBrushLabels();
+        require(java.util.Arrays.equals(palette, new String[] {
+                "Deep Ocean", "Shallows", "Sand", "Grass", "Forest", "Hills", "Mountain", "Snow", "Lava"
+        }));
+        palette[2] = "tampered";
+        require("Sand".equals(WorldBackupInspector.biomeBrushLabels()[2]));
         require(WorldBackupInspector.activeWorldMessage(null).startsWith("The active world could not be read."));
         byte[] terrain = new byte[32];
         terrain[0] = 'D'; terrain[1] = 'M'; terrain[2] = 'E'; terrain[3] = '1';

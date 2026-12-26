@@ -22,6 +22,7 @@ final class WorldInteractionEvidence {
             case -9: lastAction = "Ignite: no new fire."; break;
             case -10: lastAction = "Meteor rejected outside the Surface Lab."; break;
             case -11: lastAction = "Meteor: no material or ignition changed."; break;
+            case -13: lastAction = "Biome brush rejected: its footprint overlaps the Lab."; break;
             default: break; // Pan, tool selection, dialogs and undocumented inputs are not world receipts.
         }
     }

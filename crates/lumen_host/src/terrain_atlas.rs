@@ -255,6 +255,55 @@ fn highland_variant(x: usize, y: usize, k: usize) -> Color {
     blend(base,pigment,if edge == 2 { 78 } else if edge == 3 { 166 } else { 255 })
 }
 
+/// Original DEMIURGE coastal materials, authored as 24 px periodic kernels.
+/// The base pigments stay quiet when a large world area repeats them.
+fn coastal_deep(x: usize, y: usize, grain: i32) -> Color {
+    let broad=field(x,y,8,821);
+    let shear=field((x+y/3)%24,y,6,877);
+    let paint=blend([13,33,61],[34,66,104],(2*broad+shear)/3+(grain-128)/22);
+    // Broken wave ribbons, naturally ending without high-contrast cyan dots.
+    let run=(y+((field(x,0,8,151)+28)/60) as usize+2*(x/12))%8;
+    if run == 2 && shear > 126 {
+        blend(paint,[64,113,144],(shear-122)/2)
+    } else { paint }
+}
+
+fn coastal_shallow(x: usize, y: usize, grain: i32) -> Color {
+    const CELLS: [(i32,i32);7] = [(2,3),(10,1),(18,5),(5,12),(14,13),(21,16),(8,21)];
+    let (mut first,mut second)=(i32::MAX,i32::MAX);
+    for (cx,cy) in CELLS {
+        let dx=(x as i32-cx+12).rem_euclid(24)-12;
+        let dy=(y as i32-cy+12).rem_euclid(24)-12;
+        let d=dx*dx+dy*dy;
+        if d<first { second=first; first=d; }
+        else if d<second { second=d; }
+    }
+    let tide=field(x,y,8,915);
+    let sediment=field(x,y,6,992);
+    let paint=blend([28,107,120],[81,166,150],(2*tide+sediment)/3+(grain-128)/20);
+    let delta=second-first;
+    // A broken refracted seam revealing the bottom, not surface foam.
+    if delta<=5 && tide>103 {
+        blend(paint,[154,208,171],(61-5*delta+(tide-103)/4).min(83))
+    } else if delta<=13 {
+        blend(paint,[124,189,166],(14-delta)*3)
+    } else { paint }
+}
+
+fn coastal_sand(x: usize,y: usize,grain: i32) -> Color {
+    let broad=field(x,y,8,1033);
+    let grit=field(x,y,4,1123);
+    let wash=blend([152,113,77],[222,180,121],(3*broad+grit)/4+(grain-128)/19+32);
+    let dune = (x+2*y+((field(x,y,6,1109)+40)/60) as usize)%12;
+    if dune < 2 && grit > 114 {
+        blend(wash,[233,194,137],(grit-98)/2)
+    } else if dune == 3 && grit > 161 {
+        blend(wash,[120,83,60],48)
+    } else if grain > 248 && broad > 120 {
+        blend(wash,[244,215,165],59)
+    } else { wash }
+}
+
 fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
     let seed = terrain as u32 + 17;
     let grain = i32::from(hash(x, y, seed));
@@ -262,33 +311,9 @@ fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
     let fine = field(x, y, 4, seed + 71);
     let m = (soft * 3 + fine * 2 + grain) / 6;
     match terrain {
-        Terrain::DeepWater => {
-            let ripple = (y + (x / 4) % 3 + (soft as usize / 54)) % 8;
-            let base = blend([9, 20, 43], [29, 63, 104], m);
-            if ripple == 0 && fine > 112 {
-                blend(base, [71, 120, 173], (fine - 98) / 2)
-            } else {
-                base
-            }
-        }
-        Terrain::Shallows => {
-            let ripple = (y + (x + 2) / 5 + (fine as usize / 42)) % 6;
-            let base = blend([16, 83, 107], [78, 185, 175], m);
-            if ripple == 0 && soft > 106 {
-                blend(base, [151, 221, 193], (soft - 72) / 2)
-            } else {
-                base
-            }
-        }
-        Terrain::Sand => {
-            let dunes = if (x + y + (soft as usize / 35)) % 7 < 2 { 27 } else { 0 };
-            let base = blend([123, 83, 59], [234, 193, 132], (m + dunes + 26).min(255));
-            if grain > 246 {
-                blend(base, [246, 215, 169], 67)
-            } else {
-                base
-            }
-        }
+        Terrain::DeepWater => coastal_deep(x,y,grain),
+        Terrain::Shallows => coastal_shallow(x,y,grain),
+        Terrain::Sand => coastal_sand(x,y,grain),
         Terrain::Grass => meadow(x,y,soft,fine,grain),
         Terrain::Forest => {
             let depth = (field(x,y,6,seed+95) * 5 + field(x,y,4,seed+131) * 3 + soft * 2) / 10;
@@ -405,6 +430,26 @@ mod tests {
         let mut out = vec![0; 4 * WIDTH * HEIGHT];
         assert!(compose_terrain_atlas(&mut out));
         out
+    }
+
+    #[test]
+    fn coastal_palette_reads_depth_and_retains_calm_periodic_wrap_edges() {
+        let atlas=atlas();
+        let average=|id,channel| ->usize {
+            (2..26).flat_map(|y|(2..26).map(move |x|(x,y)))
+                .map(|(x,y)|usize::from(tile_sample(&atlas,id,x,y)[channel])).sum::<usize>()/576
+        };
+        assert!(average(33,1) > average(32,1)+48);
+        assert!(average(33,2) > average(32,2)+21);
+        assert!(average(34,0) > average(34,2)+65);
+        for id in 32..=34 {
+            let delta=|a:&[u8],b:&[u8]| ->u32 {
+                (0..3).map(|c|u32::from(a[c].abs_diff(b[c]))).sum()
+            };
+            let ax=(2..26).map(|y|delta(tile_sample(&atlas,id,2,y),tile_sample(&atlas,id,25,y))).sum::<u32>();
+            let ay=(2..26).map(|x|delta(tile_sample(&atlas,id,x,2),tile_sample(&atlas,id,x,25))).sum::<u32>();
+            assert!(ax<24*20 && ay<24*20, "visible wrap jump for {id}: {ax}, {ay}");
+        }
     }
 
     #[test]

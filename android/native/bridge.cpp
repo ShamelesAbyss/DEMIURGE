@@ -27,6 +27,7 @@ std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
 std::int32_t dm_world_tap(DmWorld*, std::int32_t, std::int32_t, float, float);
+std::int32_t dm_world_biome_brush(DmWorld*, std::int32_t);
 std::int32_t dm_world_pump(DmWorld*, std::uint64_t);
 void dm_world_pause_clock(DmWorld*);
 std::int32_t dm_world_clock_rate(const DmWorld*);
@@ -90,6 +91,8 @@ public:
     jint tap(jint width, jint height, jfloat x, jfloat y) {
         return dm_world_tap(world_, width, height, x, y);
     }
+
+    jint biomeBrush(jint request) { return dm_world_biome_brush(world_, request); }
 
     jint pump(jlong now_ns) { return dm_world_pump(world_, static_cast<std::uint64_t>(now_ns)); }
     void resetElapsed() { dm_world_pause_clock(world_); }
@@ -405,6 +408,17 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_detachedSeedWorld(JNIEnv* env,
     if (!result || env->ExceptionCheck()) return nullptr;
     env->SetByteArrayRegion(result, 0, size, reinterpret_cast<const jbyte*>(snapshot.data()));
     return env->ExceptionCheck() ? nullptr : result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_biomeBrush(
+    JNIEnv*, jclass, jlong handle, jboolean isolated, jint request) {
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        return host ? host->world.biomeBrush(request) : -2;
+    }
+    auto* host = from_handle(handle);
+    return host ? host->world.biomeBrush(request) : -2;
 }
 
 extern "C" JNIEXPORT jlong JNICALL

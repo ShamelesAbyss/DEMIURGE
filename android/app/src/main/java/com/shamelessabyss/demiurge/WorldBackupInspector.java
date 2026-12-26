@@ -119,6 +119,12 @@ final class WorldBackupInspector {
                 + "\n\nMETEOR\nSelect Meteor and tap the map. It adds hot lava and can ignite dry fuel nearby. Step advances the aftermath.";
     }
 
+    // Stable menu IDs 0–8 are the Rust editor palette contract, not atlas indices.
+    static String[] biomeBrushLabels() {
+        return new String[] { "Deep Ocean", "Shallows", "Sand", "Grass", "Forest",
+                "Hills", "Mountain", "Snow", "Lava" };
+    }
+
     static final String RECOVERY_TITLE = "Previous world · Recovery";
     static final String RECOVERY_EXPLANATION =
             "The game keeps one automatic recovery copy when you replace a world. "

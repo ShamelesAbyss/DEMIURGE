@@ -82,6 +82,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native boolean restoreEdits(long host, byte[] payload);
     private static native String inspectBackup(byte[] payload);
     private static native byte[] detachedSeedWorld(long seedBits);
+    private static native int biomeBrush(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
     // Consumes a prepared native object exactly once; a null host discards it.
     private static native boolean finishWorldRestore(long host, boolean isolated, long prepared);
@@ -341,6 +342,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             Toast.makeText(DemiurgeActivity.this, result == -6
                                     ? "No water to drain here."
                                     : "Step once before draining the lab's original water.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == -13) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "The whole biome brush must stay outside the amber Lab.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
@@ -617,6 +624,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                 .setMessage(WorldBackupInspector.editorControlsGuide())
                                 .setNegativeButton("Close", null).show();
                     }
+                })
+                .setPositiveButton("Biome brush", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog == dialog && canShowWorldCatalog()) openBiomeBrush();
+                    }
                 }).setNegativeButton("Close", null).show();
     }
 
@@ -672,6 +684,28 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 saveNamedSnapshot(label, detached, true);
             }
         });
+    }
+
+    private void openBiomeBrush() {
+        int current = biomeBrush(host, isolated, -1);
+        final long owner = host;
+        final long session = saveSession;
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Biome brush · choose terrain")
+                .setSingleChoiceItems(WorldBackupInspector.biomeBrushLabels(), Math.max(-1, current),
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || owner != host || session != saveSession
+                                || !canShowWorldCatalog()) return;
+                        if (biomeBrush(owner, isolated, which) != which) return;
+                        catalogDialog = null;
+                        dialog.dismiss();
+                        requestDraw();
+                        Toast.makeText(DemiurgeActivity.this,
+                                WorldBackupInspector.biomeBrushLabels()[which]
+                                        + " armed. Tap outside the Lab to paint. Pan disarms.",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void nameWorldCopy() {

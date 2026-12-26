@@ -84,6 +84,36 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
         && crate::settlement_atlas::compose_settlement_atlas(bytes) && crate::shoreline_atlas::compose(bytes))
 }
 
+const EDITOR_BIOMES: [Biome;9] = [
+    Biome::DeepOcean, Biome::Shallows, Biome::Sand, Biome::Grass, Biome::Forest,
+    Biome::Hills, Biome::Mountain, Biome::Snow, Biome::Lava,
+];
+
+/// Read current palette selection with request -1, or select an explicit 0–8.
+/// Returns -1 when no palette brush is selected, or -2 for an invalid request.
+/// This is presentation/input mode only; it does not edit a checkpoint.
+///
+/// # Safety
+/// Non-null view must be a live, exclusively accessed pointer from create.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_biome_brush(view: *mut WorldView, request: i32) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return -2; };
+    if request == -1 {
+        return world.biome_brush().and_then(|b| EDITOR_BIOMES.iter().position(|&v| b == v))
+            .map_or(-1, |id| id as i32);
+    }
+    let Some(&biome) = usize::try_from(request).ok().and_then(|id| EDITOR_BIOMES.get(id)) else {
+        return -2;
+    };
+    world.set_biome_brush(biome);
+    request
+}
+
+fn map_brush(radius: u8) -> Brush {
+    let mode = if radius == 0 { BrushMode::Single } else { BrushMode::Circle };
+    Brush::new(mode, radius).expect("bounded paint radius")
+}
+
 /// Returns 1 for a biome edit, 2 for a tool, paint radius or inspector change, 3 for an
 /// experiment edit/step/spawn, 4 for a time-mode change, 5 to open the backup picker, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
@@ -92,7 +122,8 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 /// -7 for Drain at the before-first-Step activation water floor, -8 when
 /// the Rain footprint accepts no more water, -9 for no ignition, 6 for
 /// a Meteor strike, -10 for a Meteor outside the Lab, -11 for a Meteor
-/// without capacity or new fuel, or 0 for other no-ops.
+/// without capacity or new fuel, -13 when a palette stroke overlaps the
+/// active Lab, or 0 for other no-ops.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -102,7 +133,9 @@ pub unsafe extern "C" fn dm_world_tap(
     view: *mut WorldView, width: i32, height: i32, x: f32, y: f32,
 ) -> i32 {
     let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
-    if terrain_toolbar::hit_paint_chip(width, height, world.selected_tool(), x, y) {
+    let visible_tool = if world.biome_brush().is_some() { terrain_toolbar::NO_QUICK_TOOL }
+        else { world.selected_tool() };
+    if terrain_toolbar::hit_paint_chip(width, height, visible_tool, x, y) {
         world.cycle_paint_radius();
         return 2;
     }
@@ -118,6 +151,12 @@ pub unsafe extern "C" fn dm_world_tap(
     let tool = world.selected_tool();
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
+    if let Some(biome) = world.biome_brush() {
+        let center = Tile { x, y };
+        let brush = map_brush(world.paint_radius());
+        if world.brush_crosses_lab(center, brush) { return -13; }
+        return i32::from(world.paint(center, brush, biome).is_ok_and(|receipt| receipt.changed != 0));
+    }
     if tool == terrain_toolbar::TOOL_CAMP && world.abandoned_camp_at(x, y) {
         return if world.found_camp(x, y).is_some() { 3 } else { -5 };
     }
@@ -172,9 +211,7 @@ pub unsafe extern "C" fn dm_world_tap(
     {
         return if changed { 3 } else { 0 };
     }
-    let radius = world.paint_radius();
-    let mode = if radius == 0 { BrushMode::Single } else { BrushMode::Circle };
-    let brush = Brush::new(mode, radius).expect("bounded paint radius");
+    let brush = map_brush(world.paint_radius());
     i32::from(world.paint(Tile { x, y }, brush, biome).is_ok_and(|result| result.changed != 0))
 }
 
@@ -192,11 +229,12 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32;16]>(), quads as usize) };
     let flags = unsafe { core::slice::from_raw_parts_mut(flags, quads.len()) };
     flags.fill(0);
-    let tool = world.selected_tool();
+    let selected_biome = world.biome_brush();
+    let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
     let radius = world.paint_radius();
     let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate)
-        + terrain_toolbar::paint_chip_quads(width, height, tool, radius);
+        + terrain_toolbar::paint_chip_quads(width, height, tool, radius, selected_biome);
     // Stage the actual inspector in the tail of the caller's fixed buffer.
     // Its worst-case size is not an entitlement: reserve the camp sprites
     // and lab border before spending room on an optional inspector.
@@ -257,7 +295,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
         used += world.emit_wet_glints(width, height, &mut quads[used..glint_end], &mut flags[used..glint_end]);
     }
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..world_out_end]);
-    used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, &mut quads[used..world_out_end]);
+    used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, selected_biome, &mut quads[used..world_out_end]);
     if inspector_budget != 0 {
         quads.copy_within(world_out_end.., used);
         used += inspector_budget;
@@ -640,6 +678,69 @@ mod tests {
             near(inner, coords(2152,2076,1076.,1038.));
             near(inner, coords(1076,1635,538.,817.5));
             assert_eq!((&*view).snapshot_edits().unwrap(), saved);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn biome_palette_writes_nine_semantic_biomes_and_keeps_lab_boundary_atomic() {
+        const W:i32=588;
+        const H:i32=1174;
+        unsafe {
+            let view=dm_world_create();
+            let center=(294.,587.);
+            let pixel=|view:*mut WorldView,x:u16,y:u16| {
+                let v=(&*view).viewport(W,H).unwrap();
+                (v.origin_x + (f32::from(x) - f32::from(v.offset_x) + 0.5)*v.tile_pitch,
+                    v.origin_y + (f32::from(y) - f32::from(v.offset_y) + 0.5)*v.tile_pitch)
+            };
+            let pick=|view:*mut WorldView,x:f32,y:f32| {
+                pick_world_tile(&(&*view).viewport(W,H).unwrap(),W,H,x,y).unwrap()
+            };
+            let tab=|id:u8| {
+                (0..H).rev().step_by(4).find_map(|y|(0..W).step_by(4).find_map(|x|
+                    (terrain_toolbar::hit(W,H,x as f32,y as f32)==Some(Some(id)))
+                        .then_some((x as f32,y as f32)))).unwrap()
+            };
+            let (x,y)=pick(view,center.0,center.1);
+            let tap=|view,x,y| dm_world_tap(view,W,H,x,y);
+            let mut quads=[[0.;16];1024];
+            let mut flags=[0;1024];
+            assert_eq!(dm_world_biome_brush(view,-1),-1);
+            for (id,&biome) in EDITOR_BIOMES.iter().enumerate() {
+                let n = dm_world_toolbar(view,W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024);
+                assert!(n>0);
+                let initial=(&*view).snapshot_edits().unwrap();
+                assert_eq!(dm_world_biome_brush(view,id as i32),id as i32);
+                assert_eq!(dm_world_biome_brush(view,-1),id as i32);
+                assert_eq!(dm_world_biome_brush(view,9),-2);
+                assert_eq!(dm_world_biome_brush(view,i32::MIN),-2);
+                assert_eq!(dm_world_biome_brush(view,-1),id as i32);
+                assert_eq!((&*view).snapshot_edits().unwrap(),initial);
+                let n2 = dm_world_toolbar(view,W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024);
+                assert!(n2>n);
+                assert!((0..=1).contains(&tap(view,center.0,center.1)));
+                let result=(&*view).snapshot_edits().unwrap();
+                let save=demiurge_core::terrain_edits::TerrainEdits::from_snapshot(&result).unwrap();
+                assert_eq!(save.biome_at(x,y),Some(biome));
+                assert_eq!(dm_world_restore(view,result.as_ptr(),result.len() as i32),1);
+                assert_eq!(dm_world_biome_brush(view,-1),-1);
+                assert_eq!((&*view).snapshot_edits().unwrap(),result);
+            }
+            let step=tab(terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(view,step.0,step.1),2);
+            assert_eq!(tap(view,center.0,center.1),3);
+            let (lx,ly)=(&*view).region_origin().unwrap();
+            let edge=pixel(view,lx-1,ly+3); // Center outside, radius-one cross enters Lab.
+            assert_eq!(pick(view,edge.0,edge.1),(lx-1,ly+3));
+            assert_eq!(dm_world_biome_brush(view,7),7);
+            let prior=(&*view).snapshot_edits().unwrap();
+            assert_eq!(tap(view,edge.0,edge.1),-13);
+            assert_eq!(tap(view,center.0,center.1),-13);
+            assert_eq!((&*view).snapshot_edits().unwrap(),prior);
+            let pan=tab(0);
+            assert_eq!(tap(view,pan.0,pan.1),2);
+            assert_eq!(dm_world_biome_brush(view,-1),-1);
             dm_world_destroy(view);
         }
     }

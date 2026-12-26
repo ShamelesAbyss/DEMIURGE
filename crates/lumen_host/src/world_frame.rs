@@ -105,6 +105,7 @@ pub struct WorldView {
     composited_surface_revision: u64,
     camera: WorldCamera,
     selected_tool: u8,
+    biome_brush: Option<Biome>,
     paint_radius: u8,
     clock: SimClock,
     window: Option<Window>,
@@ -134,6 +135,7 @@ impl WorldView {
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
             selected_tool: 0,
+            biome_brush: None,
             paint_radius: 1,
             clock: SimClock::default(),
             window: None,
@@ -190,6 +192,7 @@ impl WorldView {
         self.clock = SimClock::default();
         self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
         self.paint_radius = 1;
+        self.biome_brush = None;
         self.window = None; // even equivalent revision numbers can describe different cells
     }
 
@@ -415,6 +418,21 @@ impl WorldView {
 
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
+    pub(crate) fn biome_brush(&self) -> Option<Biome> { self.biome_brush }
+
+    pub(crate) fn set_biome_brush(&mut self, biome: Biome) {
+        self.biome_brush = Some(biome);
+        self.selected_tool = 0; // No quick tool remains armed.
+        self.camp_inspector_open = false;
+        self.wildlife_inspection = None;
+    }
+
+    pub(crate) fn brush_crosses_lab(&self, center: Tile, brush: Brush) -> bool {
+        self.surface.as_ref().is_some_and(|lab| {
+            brush.tiles(center).is_ok_and(|mut tiles| tiles.any(|t| lab.contains(t.x, t.y)))
+        })
+    }
+
     pub(crate) fn paint_radius(&self) -> u8 { self.paint_radius }
 
     pub(crate) fn cycle_paint_radius(&mut self) {
@@ -422,10 +440,12 @@ impl WorldView {
     }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if !crate::terrain_toolbar::is_selectable(tool) || self.selected_tool == tool {
+        if !crate::terrain_toolbar::is_selectable(tool)
+            || (self.selected_tool == tool && self.biome_brush.is_none()) {
             return false;
         }
         self.selected_tool = tool;
+        self.biome_brush = None;
         true
     }
 
