@@ -4,6 +4,8 @@ This is the index of saved source checkpoints, not a list of APK downloads.
 Every row links to the exact source commit. Source previews are labeled
 separately from installers. Installable APKs belong under [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases) only after signing and device verification.
 
+**Internal Android candidate: [0.1.29 · Ridge Cottage](docs/RIDGE_COTTAGE_ANDROID.md), code 31.** The second completed cottage has its own procedural silhouette, and the camp inspector shows the food still needed before growth. This candidate is unsigned and unreleased.
+
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
 
 **Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.
