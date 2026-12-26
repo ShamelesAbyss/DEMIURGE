@@ -3,6 +3,7 @@
 #include <jni.h>
 
 #include "eidolith_lumen_vk.hpp"
+#include "render_packet.hpp"
 
 #include <array>
 #include <cstdint>
@@ -173,11 +174,11 @@ struct RendererHost {
 
     void invalidateTerrain() { submitted_revision = 0; }
 
-    bool submit(const FrameView& frame) {
+    bool submit(const FrameView& frame, bool force_copy = false) {
         if (!drawable()) return false;
         const auto& packet = frame.packet;
         const std::int32_t count = packet.cols * packet.rows;
-        const bool dirty = packet.revision != submitted_revision;
+        const bool dirty = force_copy || packet.revision != submitted_revision;
         submitted_revision = packet.revision;
         // The engine owns both caching and present proof. This return value
         // does not prove that the just-enqueued frame was presented.
@@ -185,7 +186,7 @@ struct RendererHost {
             packet.cols, packet.rows, packet.terrain, count, packet.lights, count,
             packet.origin_x, packet.origin_y, packet.pitch, width, height,
             kSkyTop, kSkyHorizon, 1.0f, nullptr, nullptr, 0,
-            frame.hud, frame.hud_flags, frame.hud_count, dirty, false);
+            frame.hud, frame.hud_flags, frame.hud_count, dirty, force_copy);
     }
 };
 
@@ -195,11 +196,45 @@ struct Host {
     WorldHost world;
 };
 
+// Private isolated endpoints own their packet scratch. The legacy Host pays
+// neither this storage nor a serialization cost.
+struct IsolatedWorld {
+    WorldHost world;
+    std::array<std::uint8_t, demiurge::wire::kMaxBytes> bytes{};
+};
+struct IsolatedRenderer {
+    RendererHost graphics;
+    std::array<std::uint8_t, demiurge::wire::kMaxBytes> bytes{};
+    demiurge::wire::Frame decoded{};
+};
+
+bool valid_extent(jint width, jint height) noexcept {
+    return width > 0 && height > 0 && width <= 65536 && height <= 65536;
+}
+
 static_assert(sizeof(DmWorldPacket) == 48, "ARM64 world packet layout");
 static_assert(sizeof(void*) <= sizeof(jlong));
 
-Host* from_handle(jlong handle) noexcept {
-    return reinterpret_cast<Host*>(static_cast<std::intptr_t>(handle));
+template <typename T = Host>
+T* from_handle(jlong handle) noexcept {
+    return reinterpret_cast<T*>(static_cast<std::intptr_t>(handle));
+}
+
+template <typename T>
+jlong to_handle(T* host) noexcept {
+    return static_cast<jlong>(reinterpret_cast<std::intptr_t>(host));
+}
+
+jlongArray create_proof(JNIEnv* env, RendererHost& host) {
+    std::uint64_t proof[4]{};
+    host.renderer.proofSnapshot(proof);
+    const jlong values[] = {
+        static_cast<jlong>(proof[0]), static_cast<jlong>(proof[1]),
+        static_cast<jlong>(proof[2]), static_cast<jlong>(proof[3])
+    };
+    jlongArray result = env->NewLongArray(4);
+    if (result) env->SetLongArrayRegion(result, 0, 4, values);
+    return result;
 }
 
 jboolean jbool(bool value) noexcept { return value ? JNI_TRUE : JNI_FALSE; }
@@ -276,15 +311,7 @@ extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_shamelessabyss_demiurge_DemiurgeActivity_proof(JNIEnv* env, jclass, jlong handle) {
     auto* host = from_handle(handle);
     if (!host) return nullptr;
-    std::uint64_t proof[4]{};
-    host->graphics.renderer.proofSnapshot(proof);
-    const jlong values[] = {
-        static_cast<jlong>(proof[0]), static_cast<jlong>(proof[1]),
-        static_cast<jlong>(proof[2]), static_cast<jlong>(proof[3])
-    };
-    jlongArray result = env->NewLongArray(4);
-    if (result) env->SetLongArrayRegion(result, 0, 4, values);
-    return result;
+    return create_proof(env, host->graphics);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -341,3 +368,149 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_restoreEdits(
     host->graphics.invalidateTerrain();
     return JNI_TRUE;
 }
+
+// The package-private Java wrapper must manage typed handles on the owning
+// looper, and authenticate binder session/surface tickets before these calls.
+#define ISOLATED_JNI(result, name) \
+    extern "C" JNIEXPORT result JNICALL Java_com_shamelessabyss_demiurge_IsolatedNative_##name
+
+ISOLATED_JNI(jlong, createWorld)(JNIEnv*, jclass) {
+    std::unique_ptr<IsolatedWorld> host(new (std::nothrow) IsolatedWorld());
+    return host && host->world.initialize() ? to_handle(host.release()) : 0;
+}
+
+ISOLATED_JNI(void, destroyWorld)(JNIEnv*, jclass, jlong handle) {
+    delete from_handle<IsolatedWorld>(handle);
+}
+
+ISOLATED_JNI(void, worldPan)(JNIEnv*, jclass, jlong handle, jfloat dx, jfloat dy, jint w, jint h) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    if (host && valid_extent(w, h)) host->world.pan(dx, dy, w, h);
+}
+
+ISOLATED_JNI(void, worldZoom)(
+    JNIEnv*, jclass, jlong handle, jfloat factor, jfloat x, jfloat y, jint w, jint h) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    if (host && valid_extent(w, h)) host->world.zoom(factor, x, y, w, h);
+}
+
+ISOLATED_JNI(jint, worldTap)(JNIEnv*, jclass, jlong handle, jint w, jint h, jfloat x, jfloat y) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    return host && valid_extent(w, h) ? host->world.tap(w, h, x, y) : 0;
+}
+
+ISOLATED_JNI(jint, worldPump)(JNIEnv*, jclass, jlong handle, jlong now_ns) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    return host && now_ns >= 0 ? host->world.pump(now_ns) : 0;
+}
+
+ISOLATED_JNI(void, worldResetElapsed)(JNIEnv*, jclass, jlong handle) {
+    if (auto* host = from_handle<IsolatedWorld>(handle)) host->world.resetElapsed();
+}
+
+ISOLATED_JNI(jint, worldRate)(JNIEnv*, jclass, jlong handle) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    return host ? host->world.clockRate() : 0;
+}
+
+ISOLATED_JNI(jbyteArray, worldSnapshot)(JNIEnv* env, jclass, jlong handle) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    return host && !env->ExceptionCheck() ? host->world.snapshot(env) : nullptr;
+}
+
+ISOLATED_JNI(jboolean, worldRestore)(JNIEnv* env, jclass, jlong handle, jbyteArray bytes) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    return jbool(host && !env->ExceptionCheck() && host->world.restore(env, bytes));
+}
+
+ISOLATED_JNI(jbyteArray, worldFrame)(JNIEnv* env, jclass, jlong handle, jint w, jint h) {
+    auto* host = from_handle<IsolatedWorld>(handle);
+    if (!host || !valid_extent(w, h) || env->ExceptionCheck()) return nullptr;
+    FrameView view{};
+    if (!host->world.frame(w, h, view)) return nullptr;
+    const auto& p = view.packet;
+    const demiurge::wire::Meta meta{
+        static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
+        static_cast<std::uint32_t>(p.cols), static_cast<std::uint32_t>(p.rows),
+        static_cast<std::uint32_t>(view.hud_count), p.origin_x, p.origin_y, p.pitch, p.revision
+    };
+    const auto count = demiurge::wire::encode(meta, p.terrain, p.lights, view.hud, view.hud_flags,
+        host->bytes.data(), host->bytes.size());
+    if (!count) return nullptr;
+    const auto len = static_cast<jsize>(count);
+    jbyteArray result = env->NewByteArray(len);
+    if (!result || env->ExceptionCheck()) return nullptr;
+    env->SetByteArrayRegion(result, 0, len, reinterpret_cast<const jbyte*>(host->bytes.data()));
+    return env->ExceptionCheck() ? nullptr : result;
+}
+
+ISOLATED_JNI(jlong, createRenderer)(JNIEnv*, jclass) {
+    std::unique_ptr<IsolatedRenderer> host(new (std::nothrow) IsolatedRenderer());
+    return host && host->graphics.initialize() ? to_handle(host.release()) : 0;
+}
+
+ISOLATED_JNI(void, destroyRenderer)(JNIEnv*, jclass, jlong handle) {
+    delete from_handle<IsolatedRenderer>(handle);
+}
+
+ISOLATED_JNI(jboolean, attachRenderer)(
+    JNIEnv* env, jclass, jlong handle, jobject surface, jint w, jint h) {
+    auto* host = from_handle<IsolatedRenderer>(handle);
+    return jbool(host && valid_extent(w, h) && !env->ExceptionCheck()
+        && host->graphics.attach(env, surface, w, h) && !env->ExceptionCheck());
+}
+
+ISOLATED_JNI(jboolean, resizeRenderer)(JNIEnv*, jclass, jlong handle, jint w, jint h) {
+    auto* host = from_handle<IsolatedRenderer>(handle);
+    return jbool(host && valid_extent(w, h) && host->graphics.resize(w, h));
+}
+
+ISOLATED_JNI(void, detachRenderer)(JNIEnv*, jclass, jlong handle) {
+    if (auto* host = from_handle<IsolatedRenderer>(handle)) host->graphics.detach();
+}
+
+ISOLATED_JNI(void, pauseRenderer)(JNIEnv*, jclass, jlong handle, jboolean paused) {
+    if (auto* host = from_handle<IsolatedRenderer>(handle)) host->graphics.pause(paused != JNI_FALSE);
+}
+
+ISOLATED_JNI(jboolean, submitRenderer)(JNIEnv* env, jclass, jlong handle, jbyteArray bytes) {
+    auto* host = from_handle<IsolatedRenderer>(handle);
+    if (!host || !bytes || !host->graphics.drawable() || env->ExceptionCheck()) return JNI_FALSE;
+    const auto len = env->GetArrayLength(bytes);
+    if (len < static_cast<jsize>(demiurge::wire::kHeaderBytes)
+            || len > static_cast<jsize>(host->bytes.size())) return JNI_FALSE;
+    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(host->bytes.data()));
+    if (env->ExceptionCheck() || !demiurge::wire::decode(host->bytes.data(), len, host->decoded)) {
+        return JNI_FALSE;
+    }
+    const auto& frame = host->decoded;
+    const auto& m = frame.meta;
+    if (m.width != static_cast<std::uint32_t>(host->graphics.width)
+            || m.height != static_cast<std::uint32_t>(host->graphics.height)) return JNI_FALSE;
+    const FrameView view{
+        {frame.terrain.data(), frame.lights.data(), m.revision,
+         static_cast<std::int32_t>(m.cols), static_cast<std::int32_t>(m.rows),
+         m.origin_x, m.origin_y, m.pitch},
+        frame.foreground.data(), frame.flags.data(), static_cast<std::int32_t>(m.quads)
+    };
+    // Each isolated packet is a complete scene. A restore or coalesced frame
+    // cannot rely on a matching revision in the renderer's older cache.
+    // EIDOLITH's bool is present-proof state, not feedback on this dispatch.
+    (void)host->graphics.submit(view, true);
+    return JNI_TRUE; // Validated and passed to worker API, not proof of presentation.
+}
+
+ISOLATED_JNI(jlongArray, rendererProof)(JNIEnv* env, jclass, jlong handle) {
+    auto* host = from_handle<IsolatedRenderer>(handle);
+    return host && !env->ExceptionCheck() ? create_proof(env, host->graphics) : nullptr;
+}
+
+ISOLATED_JNI(jstring, rendererStatus)(JNIEnv* env, jclass, jlong handle) {
+    if (env->ExceptionCheck()) return nullptr;
+    auto* host = from_handle<IsolatedRenderer>(handle);
+    if (!host) return env->NewStringUTF("host_unavailable");
+    const auto status = host->graphics.renderer.backendInfoJson();
+    return env->NewStringUTF(status.c_str());
+}
+
+#undef ISOLATED_JNI

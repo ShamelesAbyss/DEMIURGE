@@ -1,8 +1,8 @@
 # Restartable renderer after terminal surface retirement
 
-Status: native world/render ownership is split, but still co-located in the
-Activity. The renderer service, IPC dispatch and recovery policy are not connected
-to the Activity. No new Android recovery or performance claim.
+Status: isolated JNI world and renderer endpoints and the API 30+ private
+child service compile. The Activity still runs the old combined path and
+does not bind the service. No new Android recovery or performance claim.
 
 ## What failed
 
@@ -54,10 +54,12 @@ tokens are transport metadata, not contents of the packet. A future service
 must match the packet dimensions to its active validated attachment and reject
 old or duplicate frame sequences. Packet revision controls terrain caching,
 never proof of display. `RendererFrameMailbox` retains one pending frame and
-one in-flight frame **for the current ticket**. Transport must not accumulate
-unretired Binder work across tickets: invalidate immediately, drain or retire
-the previous channel before dispatching to a replacement, and suppress stale
-acks. No transport copy or benchmark is claimed for the current app.
+one outstanding dispatch **across** ticket changes. Changing the ticket drops
+pending work, not unresolved dispatched occupancy; exact completion or exact
+old Binder death releases capacity. Saturating counters distinguish dispatch
+attempts, attempt bytes, coalesced frames, stale completions, and peak bytes.
+The Activity must connect these to the real send boundary and record actual
+successful sends separately. A transport reply does not prove presentation. No transport copy or benchmark is claimed for the current app.
 
 Surface delivery needs an explicit stop-use contract. Android expects no
 rendering use after `surfaceDestroyed` returns. A fire-and-forget remote detach
@@ -70,6 +72,23 @@ ordering nor a detached window reference proves presentation retirement.
 In the pinned engine, even the return from the native void detach call is not
 a reliable acknowledgement: the bounded wait's result is discarded. Do not
 treat a Binder wrapper returning OK as a strengthened surface-use guarantee.
+
+## Compiled child endpoint
+
+The manifest declares `LumenService` only in the non-exported `:lumen`
+process. It refuses binding if not running there or below API 30, and the
+worker self-exit is guarded by that same process check. The service only uses
+the renderer JNI endpoint, and owns the child `SurfaceView` in a
+`SurfaceControlViewHost`; the world endpoint stays in the main process.
+Binder messages are same-UID and exact client/session/ticket only, with a
+single holder and size for each service instance. A client must attach the
+returned SurfacePackage and handle window changes by retiring the child,
+not treat a package receipt as current Vulkan pixels. A validated frame feeds
+the worker; consumption, backend failure and advanced current-epoch Vulkan
+proof are distinct replies. Failure, surface destruction, or confirmed client
+death ends the child; only the main process's exact old Binder death can
+release it for replacement. Host/camera code is real; the Activity-side
+controller, timing and integrated device run are still outstanding.
 
 ## Recovery behavior
 
@@ -108,8 +127,8 @@ lifecycle.
   retained-surface proof arming, exact death before reconnect, and timeout.
 - `verification/m1-renderer-mailbox/run.sh`: coalescing, byte cap, ticket and
   sequence invalidation, strict owner thread, and no proof on transport ack.
-- `verification/m1-renderer-packet/run.sh`: encodes actual Rust terrain and HUD
-  data, round-trips three compact/large viewports through unaligned storage,
+- `verification/m1-renderer-packet/run.sh`: encodes actual Rust terrain,
+  wildlife and HUD data, round-trips four compact/large viewports through unaligned storage,
   and rejects malformed input without publishing a frame.
 
 When integrated, verify a retained holder does **not** restart, then force a

@@ -18,6 +18,7 @@ DmWorld* dm_world_create();
 void dm_world_destroy(DmWorld*);
 std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
+std::int32_t dm_world_tap(DmWorld*, std::int32_t, std::int32_t, float, float);
 std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
 }
@@ -26,12 +27,13 @@ using namespace demiurge::wire;
 static_assert(kMaxBytes == 118832);
 static_assert(sizeof(DmWorldPacket) == 48);
 
-void generated_round_trip(DmWorld* world, int w, int h) {
+void generated_round_trip(DmWorld* world, int w, int h, bool expect_fauna = false) {
     Frame decoded;
     std::array<float, kMaxQuads * kFloatLanes> hud{};
     std::array<std::int32_t, kMaxQuads> flags{};
     const auto quads = dm_world_toolbar(world, w, h, hud.data(), flags.data(), kMaxQuads);
     assert(quads > 0);
+    if (expect_fauna) assert(std::find(flags.begin(), flags.begin() + quads, 1) != flags.begin() + quads);
     DmWorldPacket packet{};
     assert(dm_world_frame(world, w, h, &packet));
     const Meta m{unsigned(w), unsigned(h), unsigned(packet.cols), unsigned(packet.rows), unsigned(quads),
@@ -75,11 +77,14 @@ int main() {
     auto* world = dm_world_create();
     assert(world);
     generated_round_trip(world, 1076, 1635);
+    assert(dm_world_tap(world, 588, 1174, 507.f, 1053.f) == 2); // Select Step.
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3); // Default inhabited Lab.
+    generated_round_trip(world, 588, 1174, true);
     assert(dm_world_pan(world, -120.5f, 150.25f, 2152, 2076));
     assert(dm_world_zoom(world, 0.7f, 601.f, 800.f, 2152, 2076));
     generated_round_trip(world, 2152, 2076);
     assert(dm_world_zoom(world, 1.5f, 150.f, 140.f, 320, 640));
     generated_round_trip(world, 320, 640);
     dm_world_destroy(world);
-    std::puts("Real Rust terrain and HUD packets round-trip at three viewports; malformed packets rejected.");
+    std::puts("Real Rust terrain and HUD packets and textured fauna round-trip at four viewports; malformed packets rejected.");
 }

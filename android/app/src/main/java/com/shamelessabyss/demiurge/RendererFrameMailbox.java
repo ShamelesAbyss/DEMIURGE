@@ -3,10 +3,11 @@ package com.shamelessabyss.demiurge;
 /**
  * Owner-thread coalescing for the renderer transport, not a presentation gate.
  *
- * The transport must guard its queued send with isInFlight() on this same
- * thread, immediately before dispatch. On changing tickets, already dispatched
- * work may still return but must not be replayed or accepted as proof. The
- * remote endpoint must independently gate execution by session and surface.
+ * Call take() on the owner thread immediately before the dispatch attempt.
+ * Changes of surface or session discard pending frames, never the outstanding
+ * attempt. A failed or ambiguous send is not a retry permit: only its exact
+ * completion or verified Binder death can release its slot. The receiver must
+ * independently gate execution by session and surface.
  */
 final class RendererFrameMailbox {
     static final int MAX_FRAME_BYTES = 120 * 1024;
@@ -25,10 +26,34 @@ final class RendererFrameMailbox {
         }
     }
 
+    /** Saturating lifetime transport totals, not native acceptance or presentation. */
+    static final class Stats {
+        final long dispatchAttempts;
+        final long dispatchAttemptBytes;
+        final long coalescedFrames;
+        final long staleAcks;
+        final int maxOutstandingBytes;
+
+        private Stats(long frames, long bytes, long coalesced, long stale, int highWater) {
+            dispatchAttempts = frames;
+            dispatchAttemptBytes = bytes;
+            coalescedFrames = coalesced;
+            staleAcks = stale;
+            maxOutstandingBytes = highWater;
+        }
+    }
+
     private final Thread owner = Thread.currentThread();
     private long session;
     private long surface;
     private long sequence;
+    // Session tokens are unsigned and strictly increase on replacement.
+    private long retiredSession;
+    private long dispatchAttempts;
+    private long dispatchAttemptBytes;
+    private long coalescedFrames;
+    private long staleAcks;
+    private int maxOutstandingBytes;
     private boolean active;
     private Frame pending;
     private Frame inFlight;
@@ -40,12 +65,14 @@ final class RendererFrameMailbox {
      */
     boolean begin(long newSession, long newSurface) {
         checkOwner();
-        if (newSession == 0 || newSurface == 0) return false;
+        if (newSurface == 0 || Long.compareUnsigned(newSession, retiredSession) <= 0) {
+            return false;
+        }
         final int order = Long.compareUnsigned(newSession, session);
         if (order < 0 || (order == 0 && Long.compareUnsigned(newSurface, surface) <= 0)) {
             return false;
         }
-        clear();
+        clearPending();
         session = newSession;
         surface = newSurface;
         sequence = 0;
@@ -57,7 +84,7 @@ final class RendererFrameMailbox {
     boolean invalidate(long eventSession, long eventSurface) {
         checkOwner();
         if (!matches(eventSession, eventSurface)) return false;
-        clear();
+        clearPending();
         return true;
     }
 
@@ -72,46 +99,83 @@ final class RendererFrameMailbox {
                 || payload.length > MAX_FRAME_BYTES || sequence == -1L) {
             return false;
         }
+        if (pending != null) coalescedFrames = saturatingAdd(coalescedFrames, 1);
         pending = new Frame(session, surface, ++sequence, payload);
         return true;
     }
 
-    /** Consumes the newest pending frame if none is in flight. Does not copy. */
+    /**
+     * Claims the only outstanding slot and counts one dispatch attempt. Call
+     * immediately before dispatch, never to peek or reserve a later send.
+     */
     Frame take() {
         checkOwner();
         if (!active || pending == null || inFlight != null) return null;
         inFlight = pending;
         pending = null;
+        dispatchAttempts = saturatingAdd(dispatchAttempts, 1);
+        dispatchAttemptBytes = saturatingAdd(dispatchAttemptBytes, inFlight.payload.length);
+        maxOutstandingBytes = Math.max(maxOutstandingBytes, inFlight.payload.length);
         return inFlight;
     }
 
-    /** Revalidate a scheduled dispatch immediately before sending it. */
+    /** True only for the outstanding frame of the current active ticket. */
     boolean isInFlight(Frame frame) {
         checkOwner();
-        return frame != null && inFlight == frame;
+        return frame != null && inFlight == frame && matches(frame.session, frame.surface);
     }
 
     /**
-     * Acknowledgment releases capacity; it does not arm or grant input proof.
-     * Exact equality rejects skipped, duplicate and stale completions without
-     * signed-order pitfalls when sequence crosses Long.MAX_VALUE.
+     * Only an exact completion releases capacity. Returns true for current
+     * ticket completion; an exact stale completion retires only its slot and
+     * returns false. Neither result grants rendering or interaction proof.
      */
     boolean ack(long eventSession, long eventSurface, long eventSequence) {
         checkOwner();
-        if (!matches(eventSession, eventSurface) || inFlight == null
-                || inFlight.sequence != eventSequence) return false;
+        if (inFlight == null || inFlight.session != eventSession
+                || inFlight.surface != eventSurface || inFlight.sequence != eventSequence) {
+            staleAcks = saturatingAdd(staleAcks, 1);
+            return false;
+        }
         inFlight = null;
+        boolean current = matches(eventSession, eventSurface);
+        if (!current) staleAcks = saturatingAdd(staleAcks, 1);
+        return current;
+    }
+
+    /**
+     * Report death of the exact attempt's or current ticket's registered Binder,
+     * not service disconnection, an exit request, or a timeout.
+     */
+    boolean onBinderDeath(long exactSession) {
+        checkOwner();
+        boolean newerDeath = Long.compareUnsigned(exactSession, retiredSession) > 0;
+        boolean current = newerDeath && session == exactSession;
+        boolean occupied = inFlight != null && inFlight.session == exactSession;
+        if (!current && !occupied) return false;
+        if (newerDeath) retiredSession = exactSession;
+        if (occupied) inFlight = null;
+        if (current) clearPending();
         return true;
+    }
+
+    Stats stats() {
+        checkOwner();
+        return new Stats(dispatchAttempts, dispatchAttemptBytes, coalescedFrames,
+                staleAcks, maxOutstandingBytes);
     }
 
     private boolean matches(long eventSession, long eventSurface) {
         return active && session == eventSession && surface == eventSurface;
     }
 
-    private void clear() {
+    private void clearPending() {
         active = false;
         pending = null;
-        inFlight = null;
+    }
+
+    private static long saturatingAdd(long value, int increment) {
+        return value > Long.MAX_VALUE - increment ? Long.MAX_VALUE : value + increment;
     }
 
     private void checkOwner() {

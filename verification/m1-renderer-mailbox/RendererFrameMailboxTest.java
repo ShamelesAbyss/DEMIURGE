@@ -28,6 +28,12 @@ public final class RendererFrameMailboxTest {
         RendererFrameMailbox.Frame newest = m.take();
         require(newest != null && newest.payload == latest && newest.sequence == sent.sequence + 2,
                 "newest accepted pending frame wins");
+        RendererFrameMailbox.Stats stats = m.stats();
+        require(stats.dispatchAttempts == 2 && stats.dispatchAttemptBytes == latest.length + 1
+                && stats.coalescedFrames == 1 && stats.staleAcks == 2
+                && stats.maxOutstandingBytes == latest.length, "bounded transport counters");
+        require(m.ack(newest.session, newest.surface, newest.sequence)
+                && m.stats().dispatchAttempts == 2, "ack is not a dispatch or presentation");
     }
 
     private static void ticketsAndLateCallbacks() {
@@ -40,16 +46,43 @@ public final class RendererFrameMailboxTest {
         require(!m.invalidate(1, 1) && m.isInFlight(old), "old invalidation is harmless");
         require(m.invalidate(1, 2), "current invalidation");
         require(!m.isInFlight(old) && m.take() == null, "scheduled stale dispatch and pending dropped");
-        require(!m.begin(1, 2) && !m.ack(1, 2, old.sequence), "no token resurrection");
-        require(m.begin(1, 3), "new surface in same process");
-        require(m.offer(new byte[] {3}), "first frame on next surface");
+        require(!m.begin(1, 2), "no token resurrection");
+        require(m.begin(1, 3) && m.offer(new byte[] {3}), "new surface in same process");
+        require(m.begin(2, 1) && m.offer(new byte[] {4}), "third ticket in replacement process");
+        require(m.take() == null && m.take() == null, "no ambiguous retry while old attempt is outstanding");
+        require(!m.ack(1, 3, old.sequence) && !m.ack(2, 1, old.sequence)
+                && !m.onBinderDeath(3) && m.take() == null, "only exact old attempt may release capacity");
+        require(!m.ack(1, 2, old.sequence), "exact stale completion releases slot but is not current");
         RendererFrameMailbox.Frame current = m.take();
-        require(old.sequence == current.sequence, "intentional same sequence across tickets");
-        require(!m.ack(1, 2, old.sequence) && m.isInFlight(current), "same-process late ack rejected");
-        require(m.begin(2, 1), "surface number restarts in new process");
+        require(current != null && current.payload[0] == 4 && old.sequence == current.sequence,
+                "third ticket receives only its newest payload with same sequence");
+        require(!m.ack(1, 2, old.sequence) && m.isInFlight(current), "duplicate old ack is harmless");
         require(!m.begin(1, -1L), "old session remains stale");
-        require(!m.ack(1, 3, current.sequence) && !m.invalidate(1, 3), "old process callbacks rejected");
-        require(m.take() == null, "new process starts without stale frames");
+        RendererFrameMailbox.Stats stats = m.stats();
+        require(stats.dispatchAttempts == 2 && stats.dispatchAttemptBytes == 2
+                && stats.coalescedFrames == 0 && stats.staleAcks == 4
+                && stats.maxOutstandingBytes == 1, "stats count transport attempts and stale completions");
+    }
+
+    private static void binderDeathOnlyReleasesMatchingSession() {
+        RendererFrameMailbox m = new RendererFrameMailbox();
+        require(m.begin(1, 1) && m.offer(new byte[] {1}), "initial ticket");
+        RendererFrameMailbox.Frame old = m.take();
+        require(m.begin(2, 7) && m.offer(new byte[] {2}) && m.take() == null, "wait for old attempt");
+        require(!m.onBinderDeath(7) && m.take() == null, "wrong Binder cannot release slot");
+        require(m.onBinderDeath(2) && !m.begin(2, 8) && !m.offer(new byte[] {2}),
+                "dead current session closes intake and cannot resurrect");
+        require(m.begin(3, 1) && m.offer(new byte[] {3}) && m.take() == null,
+                "death of newer Binder did not release older attempt");
+        require(m.onBinderDeath(1), "older outstanding exact Binder death still releases");
+        RendererFrameMailbox.Frame next = m.take();
+        require(next != null && next.payload[0] == 3 && !m.onBinderDeath(1)
+                && !m.ack(old.session, old.surface, old.sequence) && m.isInFlight(next),
+                "duplicate old callback cannot retire replacement");
+        require(m.onBinderDeath(next.session) && !m.isInFlight(next),
+                "active Binder death releases own slot");
+        require(m.begin(4, 1) && m.offer(new byte[] {4}) && m.take() != null,
+                "a genuinely new session can dispatch after exact death");
     }
 
     private static void unsignedTicketsAndSequences() throws Exception {
@@ -107,6 +140,7 @@ public final class RendererFrameMailboxTest {
     public static void main(String[] args) throws Exception {
         coalescingAndBounds();
         ticketsAndLateCallbacks();
+        binderDeathOnlyReleasesMatchingSession();
         unsignedTicketsAndSequences();
         ownerThreadHandoffAndPresentation();
         System.out.println("Renderer frame mailbox tests passed");
