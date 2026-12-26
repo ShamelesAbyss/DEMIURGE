@@ -692,6 +692,78 @@ mod tests {
     }
 
     #[test]
+    fn native_ignite_and_step_reroute_timber_and_reload_exactly() {
+        use crate::{terrain_toolbar as tb, world_ffi as ffi};
+        use demiurge_core::settlement::CampSupply;
+        const W:i32 = 588;
+        const H:i32 = 1174;
+        let mut world = WorldView::default();
+        let (x,y) = (264,264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))),Biome::Sand).unwrap();
+        world.terrain_state.paint([(x,y-1),(x+2,y),(x+2,y+1),(x+2,y+2)],Biome::Forest).unwrap();
+        world.terrain_state.paint([(x,y-2)],Biome::Grass).unwrap();
+        let select = |world:&mut WorldView, tool| {
+            let (px,py) = (0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                let p=(px as f32,py as f32);
+                (tb::hit(W,H,p.0,p.1) == Some(Some(tool))).then_some(p)
+            })).unwrap();
+            assert_eq!(unsafe { ffi::dm_world_tap(world,W,H,px,py) },2);
+        };
+        let tap = |world:&mut WorldView, x:u16,y:u16| {
+            let v=world.viewport(W,H).unwrap();
+            let px=v.origin_x+(f32::from(x-v.offset_x)+0.5)*v.tile_pitch;
+            let py=v.origin_y+(f32::from(y-v.offset_y)+0.5)*v.tile_pitch;
+            assert_eq!(crate::world_pick::pick_world_tile(&v,W,H,px,py),Some((x,y)));
+            unsafe { ffi::dm_world_tap(world,W,H,px,py) }
+        };
+        let packet_wood = |world:&WorldView| {
+            let mut quads=[[0f32;16];1024];
+            let mut flags=[0;1024];
+            let n=unsafe { ffi::dm_world_toolbar(world,W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) } as usize;
+            assert!((1..=1024).contains(&n));
+            let wood=quads[..n].iter().filter(|q| q[8..12] == crate::camp_routes::WOOD
+                // Exclude the screen-space HUD caption.
+                && q[1] > (H/3) as f32 && q[3] < (2*H/3) as f32).copied().collect::<Vec<_>>();
+            assert!(!wood.is_empty());
+            wood
+        };
+        let path = |world:&WorldView| {
+            let CampSupply::Open(route)=world.camp.as_ref().unwrap()
+                .supply_traces(world.surface.as_ref().unwrap()).wood else { panic!("missing timber route"); };
+            route.points().to_vec()
+        };
+
+        select(&mut world,tb::TOOL_CAMP);
+        assert_eq!(tap(&mut world,x,y),3);
+        assert_eq!(path(&world),[(x,y),(x,y-1)]);
+        let dry_packet = packet_wood(&world);
+        select(&mut world,tb::TOOL_IGNITE);
+        assert_eq!(tap(&mut world,x+2,y+2),3);
+        assert_eq!(path(&world),[(x,y),(x+1,y),(x+2,y),(x+2,y+1)]);
+        let ignited = world.snapshot_edits().unwrap();
+        let mut reopened=WorldView::default();
+        assert_eq!(unsafe { ffi::dm_world_restore(&mut reopened,ignited.as_ptr(),ignited.len() as i32) },1);
+        assert_eq!(reopened.snapshot_edits().unwrap(),ignited);
+        select(&mut world,tb::TOOL_STEP);
+        select(&mut reopened,tb::TOOL_STEP);
+        assert_eq!(tap(&mut world,x,y),3);
+        assert_eq!(tap(&mut reopened,x,y),3);
+        let lab=world.surface.as_ref().unwrap();
+        assert!(lab.tile(x+2,y+1).unwrap().burning);
+        assert!(!lab.tile(x+2,y).unwrap().burning);
+        let saved=world.snapshot_edits().unwrap();
+        assert_eq!(path(&world),[(x,y),(x+1,y),(x+2,y)]);
+        assert_eq!(path(&world),path(&reopened));
+        assert_ne!(packet_wood(&world),dry_packet);
+        assert_eq!(world.snapshot_edits().unwrap(),saved);
+        assert_eq!(reopened.snapshot_edits().unwrap(),saved);
+        let ledger=world.camp.as_ref().unwrap().ledger().wood;
+        assert_eq!(ledger.harvested,4);
+        assert!(ledger.balanced());
+    }
+
+    #[test]
     fn native_timber_pile_appears_on_harvest_and_clears_when_spent() {
         use crate::settlement_atlas::{SettlementSprite, texturing_uv};
         use demiurge_core::settlement::WOOD_PER_HOUSE;

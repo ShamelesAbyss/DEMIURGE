@@ -342,12 +342,13 @@ impl Settlement {
             let field_food = if sheltered && i == CENTER { 0 } else { cell.food.available_at(food) };
             (field_food, cell.wood.available_at(wood))
         });
-        let pressure = self.fields_in_fire_path(region);
+        let pressure = self.stocks_in_fire_path(region);
         let trace = |wood: bool| {
-            if !wood {
-                if let Some(i) = (0..CELLS).find(|&i| pressure[i] && routes[i].is_some() && available[i].0 != 0) {
-                    return Open(self.route_points(&routes, i));
-                }
+            if let Some(i) = (0..CELLS).find(|&i| {
+                let (food, timber) = available[i];
+                pressure[i] && routes[i].is_some() && (if wood { timber } else { food }) != 0
+            }) {
+                return Open(self.route_points(&routes, i));
             }
             let mut has_stock = false;
             let mut water_can_explain_cut = false;
@@ -374,13 +375,13 @@ impl Settlement {
         CampSupplyTraces { food: trace(false), wood }
     }
 
-    // Order real reachable dry forage ahead of safe stores when a current
+    // Order real reachable dry field stocks ahead of safe stocks when a current
     // dry burning/lava neighbor can spread fire. This is not a forecast of
     // the next weather edit. Resource loss is still owned by the Surface Lab.
-    fn fields_in_fire_path(&self, region: &SurfaceRegion) -> [bool; CELLS] {
+    fn stocks_in_fire_path(&self, region: &SurfaceRegion) -> [bool; CELLS] {
         self.cells.map(|cell| {
             let Some(cell) = cell else { return false; };
-            if cell.food.remaining() == 0 { return false; }
+            if cell.food.remaining() == 0 && cell.wood.remaining() == 0 { return false; }
             let Some(tile)=region.tile(cell.x,cell.y) else { return false; };
             if tile.water != 0 || tile.fuel == 0 || !passable(tile) { return false; }
             let (x,y)=(cell.x,cell.y);
@@ -437,7 +438,7 @@ impl Settlement {
         if report.site_safe || sheltered {
             let people = u16::from(self.population);
             let food_goal = if sheltered { people.saturating_sub(opening.food.stored) } else { people * 3 };
-            let pressure = self.fields_in_fire_path(region);
+            let pressure = self.stocks_in_fire_path(region);
             // Save threatened forage first; retain stable row-major ties
             // within each group. Capacity and gathering quota are unchanged.
             for urgent in [true,false] {
@@ -453,10 +454,14 @@ impl Settlement {
                 // Leave timber in the forest when already covered by stores.
                 let remaining = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
                 let goal = remaining.saturating_sub(opening.wood.stored).min(u16::from(self.population) * 2);
-                for (i, cell) in self.cells.iter_mut().enumerate() {
-                    if !reachable[i] { continue; }
-                    if let Some(cell) = cell {
-                        report.gathered_wood += cell.wood.take(goal - report.gathered_wood);
+                // Rescue usable timber from threatened groves first, but
+                // never exceed the existing work budget or shelter demand.
+                for urgent in [true, false] {
+                    for (i, cell) in self.cells.iter_mut().enumerate() {
+                        if !reachable[i] || pressure[i] != urgent { continue; }
+                        if let Some(cell) = cell {
+                            report.gathered_wood += cell.wood.take(goal - report.gathered_wood);
+                        }
                     }
                 }
             }
@@ -1058,6 +1063,51 @@ mod tests {
             assert_eq!(camp.checkpoint_bytes(),restored.checkpoint_bytes());
             let ledger=camp.ledger();
             assert!(ledger.food.balanced() && ledger.wood.balanced());
+        }
+    }
+
+    #[test]
+    fn camp_rescues_only_reachable_dry_timber_without_exceeding_the_normal_budget() {
+        let seed = 1;
+        let mut terrain = TerrainEdits::new(seed);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
+        terrain.paint([(X,Y-1),(X+2,Y),(X+2,Y+1),(X+2,Y+2)],Biome::Forest).unwrap();
+        terrain.paint([(X,Y-2)],Biome::Grass).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let mut camp = Settlement::found(&lab,X,Y).unwrap();
+        let mut quiet = lab.clone();
+        let mut quiet_camp = camp.clone();
+        lab.inject(X+2,Y+2,SurfaceInput::Ignite,1).unwrap();
+        lab.step(Weather::default()).unwrap();
+        quiet.step(Weather::default()).unwrap();
+        assert!(lab.tile(X+2,Y+1).unwrap().burning);
+        assert!(!lab.tile(X+2,Y).unwrap().burning);
+        let ordinary = quiet_camp.step(&quiet).unwrap();
+        let threatened = camp.step(&lab).unwrap();
+        assert_eq!((threatened.fed,threatened.gathered_wood),(2,4));
+        assert_eq!(threatened.gathered_wood,ordinary.gathered_wood);
+        let risky = CENTER + 2;
+        let safe = CENTER - SIDE;
+        assert_eq!(camp.cells[risky].unwrap().wood.gathered,4);
+        assert_eq!(camp.cells[safe].unwrap().wood.gathered,0);
+        assert_eq!(quiet_camp.cells[risky].unwrap().wood.gathered,0);
+        assert_eq!(quiet_camp.cells[safe].unwrap().wood.gathered,4);
+        let CampSupply::Open(route)=camp.supply_traces(&lab).wood else { panic!("missing threatened timber route"); };
+        assert_eq!(route.points(),&[(X,Y),(X+1,Y),(X+2,Y)]);
+        let before = camp.checkpoint_bytes();
+        let mut damp = lab.clone();
+        damp.inject(X+2,Y,SurfaceInput::Water,1).unwrap();
+        let CampSupply::Open(route)=camp.supply_traces(&damp).wood else { panic!("missing ordinary timber route"); };
+        assert_eq!(route.points(),&[(X,Y),(X,Y-1)]);
+        assert_eq!(camp.checkpoint_bytes(),before);
+        let mut restored_lab = SurfaceRegion::from_checkpoint(seed,&lab.checkpoint()).unwrap();
+        let mut restored = Settlement::from_checkpoint_bytes(&restored_lab,&before).unwrap();
+        for _ in 0..3 {
+            lab.step(Weather::default()).unwrap();
+            restored_lab.step(Weather::default()).unwrap();
+            assert_eq!(camp.step(&lab).unwrap(),restored.step(&restored_lab).unwrap());
+            assert_eq!(camp.checkpoint_bytes(),restored.checkpoint_bytes());
+            assert!(camp.ledger().wood.balanced());
         }
     }
 
