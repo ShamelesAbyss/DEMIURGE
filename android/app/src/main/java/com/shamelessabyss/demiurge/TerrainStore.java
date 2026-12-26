@@ -269,18 +269,23 @@ final class TerrainStore {
         }, callback);
     }
 
-    boolean describeNamedWorld(long session, int id, WorldCatalog.Validate validate,
-                               WorldBackupInspector.Describe describe,
-                               CatalogListener<String> callback) {
+    boolean inspectNamedWorld(long session, int id, WorldCatalog.Validate validate,
+                              WorldBackupInspector.Describe describe,
+                              CatalogListener<WorldBackupInspector.Inspection> callback) {
         if (validate == null || describe == null) return false;
-        return catalogJob(session, new CatalogJob<String>() {
-            @Override public WorldCatalog.Result<String> run() {
+        return catalogJob(session, new CatalogJob<WorldBackupInspector.Inspection>() {
+            @Override public WorldCatalog.Result<WorldBackupInspector.Inspection> run() {
                 WorldCatalog.Result<WorldCatalog.Snapshot> saved = catalog.read(id, validate);
                 if (saved.status != WorldCatalog.Status.OK) return new WorldCatalog.Result<>(saved.status, null);
-                WorldBackupInspector.Inspection inspection = WorldBackupInspector.checkPayload(saved.value.bytes, describe);
+                WorldBackupInspector.Inspection inspection = WorldBackupInspector.checkPayload(saved.value.bytes,
+                        new WorldBackupInspector.Describe() {
+                    @Override public String describe(byte[] payload) {
+                        return describe.describe(payload.clone());
+                    }
+                });
                 return inspection.checkedPayload == null
-                        ? new WorldCatalog.Result<String>(WorldCatalog.Status.INVALID_WORLD, null)
-                        : new WorldCatalog.Result<>(WorldCatalog.Status.OK, inspection.summary);
+                        ? new WorldCatalog.Result<WorldBackupInspector.Inspection>(WorldCatalog.Status.INVALID_WORLD, null)
+                        : new WorldCatalog.Result<>(WorldCatalog.Status.OK, inspection);
             }
         }, callback);
     }

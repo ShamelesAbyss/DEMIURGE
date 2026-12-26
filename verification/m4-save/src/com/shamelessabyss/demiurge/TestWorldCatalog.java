@@ -152,6 +152,47 @@ final class TestWorldCatalog {
         checkWorker(root, good, catalog);
         check(Arrays.equals(Files.readAllBytes(primary), live));
         check(Arrays.equals(Files.readAllBytes(recovery), old));
+
+        TerrainStore disk = TerrainStore.get(new Context(root.toFile()));
+        long session = disk.load((who, result) -> check(result.state == TerrainStore.State.LOADED));
+        dispatch();
+        AtomicFile.writePolicy = file -> {};
+        byte[] archiveBefore = Files.readAllBytes(catalog);
+        final byte[][] checked = new byte[1][];
+        check(disk.inspectNamedWorld(session, 3, ACCEPT_FIXTURE, bytes -> "Valid synthetic world",
+                (who, result) -> {
+                    check(result.status == WorldCatalog.Status.OK);
+                    checked[0] = result.value.checkedPayload;
+                }));
+        dispatch();
+        check(Arrays.equals(Files.readAllBytes(primary), live)); // inspecting cannot activate
+        check(Arrays.equals(Files.readAllBytes(recovery), old));
+        AtomicFile.writePolicy = new AtomicFile.WritePolicy() {
+            boolean failedOnce;
+
+            @Override public void start(File file) {}
+            @Override public void read(File file) throws IOException {
+                if (file.toPath().equals(primary) && !failedOnce) {
+                    check(Arrays.equals(Files.readAllBytes(primary), checked[0]));
+                    failedOnce = true;
+                    throw new IOException("named copy reached primary but verification failed");
+                }
+            }
+        };
+        check(disk.replaceConfirmed(session, live, checked[0],
+                (who, result) -> check(result == TerrainStore.RestoreResult.ROLLED_BACK)));
+        dispatch();
+        check(Arrays.equals(Files.readAllBytes(primary), live));
+        check(Arrays.equals(Files.readAllBytes(recovery), live));
+        check(Arrays.equals(Files.readAllBytes(catalog), archiveBefore));
+
+        AtomicFile.writePolicy = file -> {};
+        check(disk.replaceConfirmed(session, live, checked[0],
+                (who, result) -> check(result == TerrainStore.RestoreResult.REPLACED)));
+        dispatch();
+        check(Arrays.equals(Files.readAllBytes(primary), checked[0]));
+        check(Arrays.equals(Files.readAllBytes(recovery), live));
+        check(Arrays.equals(Files.readAllBytes(catalog), archiveBefore));
     }
 
     private static void dispatch() throws Exception {
@@ -199,20 +240,21 @@ final class TestWorldCatalog {
         dispatch(); // catalog listing sees new stable ID
         dispatch(); // separate named read gives captured bytes, never applied
         dispatch(); // final slot of the bounded queue
-        check(disk.describeNamedWorld(current, 3, ACCEPT_FIXTURE, bytes -> {
+        check(disk.inspectNamedWorld(current, 3, ACCEPT_FIXTURE, bytes -> {
             check(bytes[5] == 6);
             bytes[5] = 99; // inspection receives detached bytes, not serialized storage
             return "Seed: 42";
         }, (session, result) -> {
-            check(result.status == WorldCatalog.Status.OK && result.value.equals("Seed: 42"));
+            check(result.status == WorldCatalog.Status.OK && result.value.summary.equals("Seed: 42")
+                    && result.value.checkedPayload[5] == 6);
         }));
         dispatch();
-        check(disk.describeNamedWorld(current, 3, ACCEPT_FIXTURE, bytes -> {
+        check(disk.inspectNamedWorld(current, 3, ACCEPT_FIXTURE, bytes -> {
             check(bytes[5] == 6);
             return null;
         }, (session, result) -> check(result.status == WorldCatalog.Status.INVALID_WORLD && result.value == null)));
         dispatch();
-        check(disk.describeNamedWorld(current, 8, ACCEPT_FIXTURE,
+        check(disk.inspectNamedWorld(current, 8, ACCEPT_FIXTURE,
                 bytes -> { throw new AssertionError("missing slot inspected"); },
                 (session, result) -> check(result.status == WorldCatalog.Status.NOT_FOUND)));
         dispatch();
