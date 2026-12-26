@@ -44,9 +44,9 @@ Install JDK 21 and Android Build-Tools 35.0.0 as in [the build instructions](REA
   export DEMIURGE_STORE_PASSWORD DEMIURGE_KEY_PASSWORD
 
   bash android/tools/sign-release.sh \
-    local-build/android-arm64/Demiurge-vulkan-foundation-arm64-unsigned.apk \
-    local-build/android-arm64/Demiurge-vulkan-foundation-arm64-signed.apk \
-    com.shamelessabyss.demiurge 1
+    local-build/android-arm64/Demiurge-wildlife-arm64-unsigned.apk \
+    local-build/android-arm64/Demiurge-release-arm64-signed.apk \
+    com.shamelessabyss.demiurge APPROVED_VERSION_CODE
 )
 ```
 

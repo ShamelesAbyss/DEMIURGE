@@ -295,7 +295,8 @@ impl WorldView {
         };
         let ledger = camp.ledger();
         crate::camp_panel::compose_supply(width, height, camp.population(), camp.houses(),
-            ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), placement, out)
+            ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), placement,
+            camp.next_resident_food_requirement(), out)
     }
 
     pub(crate) fn emit_camp_routes(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
@@ -365,7 +366,7 @@ impl WorldView {
             let (dx, dy, size, kind): (f32, f32, f32, SettlementSprite) = match i {
                 0 => (0.0, 0.0, 1.4, SettlementSprite::Camp),
                 1 => (-0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
-                2 => (0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
+                2 => (0.9, -0.4, 1.2, SettlementSprite::RidgeCottage),
                 _ => (0.0, -1.0, 1.2, SettlementSprite::TimberShelter),
             };
             let edge = (v.tile_pitch * size).floor().max(1.0);
@@ -596,6 +597,58 @@ mod tests {
     }
 
     #[test]
+    fn actual_second_home_uses_distinct_native_art_after_construction() {
+        use crate::settlement_atlas::{texturing_uv, SettlementSprite};
+        use demiurge_core::settlement::WOOD_PER_HOUSE;
+        let mut world = WorldView::default();
+        let (x, y) = (264, 264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx, yy))), Biome::Forest).unwrap();
+        world.found_camp(x, y).unwrap();
+        let verify = |world: &WorldView, expected_homes: usize| {
+            let saved = world.snapshot_edits();
+            for (w, h) in [(288, 640), (1076, 1635), (2076, 2152)] {
+                let mut quads = [[0f32; 16]; 1024];
+                let mut flags = [0; 1024];
+                let n = unsafe {
+                    crate::world_ffi::dm_world_toolbar(world, w, h,
+                        quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024)
+                } as usize;
+                assert!((1..=1024).contains(&n));
+                let sprites = [SettlementSprite::Camp, SettlementSprite::TimberShelter,
+                    SettlementSprite::RidgeCottage].map(texturing_uv);
+                for (i, uv) in sprites.into_iter().enumerate() {
+                    let matches = quads[..n].iter().zip(&flags).filter(|(quad, flag)|
+                        **flag == 1 && quad[4..8] == uv).collect::<Vec<_>>();
+                    assert_eq!(matches.len(), usize::from(i <= expected_homes));
+                    for (q, _) in matches {
+                        assert!(q[0] >= 0. && q[1] >= 0. && q[2] <= w as f32 && q[3] <= h as f32);
+                        assert!(q[0] < q[2] && q[1] < q[3]);
+                    }
+                }
+            }
+            assert_eq!(world.snapshot_edits(), saved);
+        };
+        verify(&world, 0);
+        let mut checked_first = false;
+        for _ in 0..64 {
+            world.step_surface(x, y).unwrap();
+            let camp = world.camp.as_ref().unwrap();
+            match camp.houses() {
+                1 if !checked_first => { verify(&world, 1); checked_first = true; }
+                2 => {
+                    assert!(checked_first);
+                    assert_eq!(camp.ledger().wood.used, 2 * WOOD_PER_HOUSE);
+                    verify(&world, 2);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("the fertile, reachable camp did not construct a second shelter");
+    }
+
+    #[test]
     fn actual_camp_harvest_reduces_native_panel_timber_deficit_without_saving() {
         use demiurge_core::settlement::WOOD_PER_HOUSE;
         let mut world = WorldView::default();
@@ -663,6 +716,44 @@ mod tests {
         assert_eq!(world.surface.as_ref().unwrap().tick_count(), 0);
         assert_eq!(site_color(&world), [1.,0.67,0.48,1.]);
         assert_eq!(world.snapshot_edits(), wet);
+    }
+
+    #[test]
+    fn native_growth_food_footnote_corresponds_to_current_stock_even_when_flooded() {
+        fn scenario(fertile: bool) -> WorldView {
+            let mut world = WorldView::default();
+            let (x,y) = (264,264);
+            let terrain = if fertile { Biome::Forest } else { Biome::Sand };
+            world.terrain_state.paint((y-4..=y+4)
+                .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), terrain).unwrap();
+            world.terrain_state.paint([(x+1,y)], Biome::Forest).unwrap();
+            world.found_camp(x,y).unwrap();
+            for _ in 0..4 { world.step_surface(x,y).unwrap(); }
+            if !fertile { world.surface.as_mut().unwrap().rain(x,y,64).unwrap(); }
+            world
+        }
+        for (fertile, color) in [(false,[1.,0.67,0.48,1.]), (true,[0.49,0.91,0.73,1.])] {
+            let world = scenario(fertile);
+            let camp = world.camp.as_ref().unwrap();
+            let need = camp.next_resident_food_requirement().unwrap();
+            let gap = need.saturating_sub(camp.ledger().food.stored);
+            assert_eq!(gap, if fertile { 0 } else { 5 });
+            let saved = world.snapshot_edits();
+            for (width,height) in [(288,220),(320,640),(2076,2152)] {
+                let mut quads = [[0f32;16]; 1024];
+                let mut flags = [0; 1024];
+                let n = unsafe { crate::world_ffi::dm_world_toolbar(&world, width, height,
+                    quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024) } as usize;
+                assert!((1..=1024).contains(&n));
+                let panel = quads[..n].iter().find(|q| q[8..12] == [0.67,0.53,0.31,1.]).unwrap();
+                let scale = (panel[2] - panel[0]) / 88.;
+                let footer = |q: &&[f32;16]| q[0] >= panel[0] + 44.*scale && q[1] >= panel[1] + 42.*scale
+                    && q[2] < panel[2] && q[3] <= panel[1] + 47.*scale;
+                assert!(quads[..n].iter().filter(footer).any(|q| q[8..12] == color));
+                assert_eq!(quads[..n].iter().filter(footer).any(|q| q[8..12] == [1.,0.94,0.79,1.]), gap > 0);
+            }
+            assert_eq!(world.snapshot_edits(), saved);
+        }
     }
 
     #[test]
