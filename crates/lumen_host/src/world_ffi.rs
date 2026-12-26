@@ -374,9 +374,9 @@ pub struct DmResidentRow {
 }
 
 /// Create a *detached* explicitly resident-enabled native world from a
-/// canonical empty DME1 seed or detached DRW1. No active handle is replaced.
+/// canonical empty DME1, pristine resident DRS1, or detached DRW1. No active handle is replaced.
 /// The caller owns the returned view and destroys it with dm_world_destroy.
-/// Empty worlds do not emit DRW1 until a camp has been founded.
+/// A pristine resident world captures DRS1; an established camp captures DRW1.
 ///
 /// # Safety
 /// Non-null bytes must refer to len readable initialized bytes.
@@ -402,6 +402,13 @@ pub unsafe extern "C" fn dm_resident_world_open(
             }
             view
         }
+        b"DRS1" => {
+            let Some(seed) = demiurge_core::settlement::workforce::world_codec::decode_resident_seed(bytes)
+                else { return core::ptr::null_mut(); };
+            let mut view = WorldView::new(seed);
+            assert!(view.enable_resident_trial());
+            view
+        }
         b"DRW1" => {
             let mut view = WorldView::default();
             if !view.restore_resident_trial(bytes) { return core::ptr::null_mut(); }
@@ -412,8 +419,9 @@ pub unsafe extern "C" fn dm_resident_world_open(
     Box::into_raw(Box::new(view))
 }
 
-/// Capture DRW1 only, returning zero without writing if there is no camp or
-/// if the supplied capacity is insufficient.
+/// Capture pristine DRS1 or founded DRW1. A nonpristine world without a
+/// camp is unsupported and returns zero without writing, as does insufficient
+/// capacity. Neither format is accepted by ordinary native restore.
 ///
 /// # Safety
 /// Non-null view is live and readable; non-null out is disjoint writable
@@ -423,8 +431,13 @@ pub unsafe extern "C" fn dm_resident_world_snapshot(
     view: *const WorldView, out: *mut u8, capacity: i32,
 ) -> i32 {
     if out.is_null() || capacity <= 0 { return 0; }
-    let Some(bytes) = (unsafe { view.as_ref() }).and_then(WorldView::snapshot_resident_trial)
-        else { return 0; };
+    let Some(view) = (unsafe { view.as_ref() }) else { return 0; };
+    if let Some(bytes) = view.snapshot_resident_seed() {
+        if bytes.len() > capacity as usize { return 0; }
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        return bytes.len() as i32;
+    }
+    let Some(bytes) = view.snapshot_resident_trial() else { return 0; };
     if bytes.len() > capacity as usize { return 0; }
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
     bytes.len() as i32
@@ -1151,8 +1164,26 @@ mod tests {
             assert!(!world.is_null());
             assert_eq!(dm_resident_world_count(world),0);
             let mut output = vec![0xb5;MAX_RESIDENT_WORLD_BYTES];
-            assert_eq!(dm_resident_world_snapshot(world,output.as_mut_ptr(),output.len() as i32),0);
+            use demiurge_core::settlement::workforce::world_codec::{decode_resident_seed,RESIDENT_SEED_BYTES};
+            assert_eq!(dm_resident_world_snapshot(world,output.as_mut_ptr(),15),0);
             assert_eq!(output[0],0xb5);
+            assert_eq!(dm_resident_world_snapshot(world,output.as_mut_ptr(),output.len() as i32),16);
+            let marker=output[..RESIDENT_SEED_BYTES].to_vec();
+            assert_eq!(decode_resident_seed(&marker),Some(4507));
+            assert_eq!(dm_world_restore(legacy,marker.as_ptr(),marker.len() as i32),0);
+            assert!(dm_prepare_world_restore(marker.as_ptr(),marker.len() as i32).is_null());
+            for n in 0..marker.len() {
+                assert!(dm_resident_world_open(marker.as_ptr(),n as i32).is_null());
+            }
+            let mut damaged=marker.clone(); damaged[4]^=1;
+            assert!(dm_resident_world_open(damaged.as_ptr(),damaged.len() as i32).is_null());
+            let reopened_seed=dm_resident_world_open(marker.as_ptr(),marker.len() as i32);
+            assert!(!reopened_seed.is_null());
+            assert_eq!(dm_resident_world_count(reopened_seed),0);
+            assert_eq!(dm_resident_world_snapshot(reopened_seed,output.as_mut_ptr(),output.len() as i32),16);
+            assert_eq!(&output[..RESIDENT_SEED_BYTES],marker.as_slice());
+            dm_world_destroy(world);
+            let world=reopened_seed;
             assert!(dm_resident_world_open(empty.as_ptr(),31).is_null());
             let mut edited=TerrainEdits::new(4507);
             edited.paint([(256,256)],Biome::Mountain).unwrap();
@@ -1167,6 +1198,14 @@ mod tests {
                 assert_eq!(dm_world_tap(view,w,h,x,y),2);
             };
             let tap=|v|dm_world_tap(v,w,h,w as f32/2.,h as f32/2.);
+            let lab_only=dm_resident_world_open(marker.as_ptr(),marker.len() as i32);
+            assert!(!lab_only.is_null());
+            choose(lab_only,terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(lab_only),3);
+            output[0]=0xb5;
+            assert_eq!(dm_resident_world_snapshot(lab_only,output.as_mut_ptr(),output.len() as i32),0);
+            assert_eq!(output[0],0xb5);
+            dm_world_destroy(lab_only);
             choose(world,terrain_toolbar::TOOL_CAMP);
             assert_eq!(tap(world),3);
             assert_eq!(dm_resident_world_count(world),2);
@@ -1197,6 +1236,7 @@ mod tests {
                 data
             };
             let drw=capture(world);
+            assert!(drw.starts_with(b"DRW1"));
             let mut damaged=drw.clone(); damaged[20]^=1;
             assert!(dm_resident_world_open(damaged.as_ptr(),damaged.len() as i32).is_null());
             assert_eq!(capture(world),drw);

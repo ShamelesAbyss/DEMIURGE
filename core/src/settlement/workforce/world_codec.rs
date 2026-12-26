@@ -13,6 +13,27 @@ const CRC: usize = 4;
 pub const MAX_RESIDENT_WORLD_BYTES: usize =
     HEADER + MAX_WORLD_SNAPSHOT_BYTES + MAX_WORKFORCE_BYTES + CRC;
 
+const SEED_MAGIC: &[u8; 4] = b"DRS1";
+pub const RESIDENT_SEED_BYTES: usize = 16;
+
+/// Marker for an explicitly resident-enabled but still pristine world.
+/// This contains no edits, lab or roster, and cannot represent such state.
+pub fn encode_resident_seed(seed: u64) -> [u8; RESIDENT_SEED_BYTES] {
+    let mut bytes = [0; RESIDENT_SEED_BYTES];
+    bytes[..4].copy_from_slice(SEED_MAGIC);
+    bytes[4..12].copy_from_slice(&seed.to_le_bytes());
+    let crc = crc32(&bytes[..12]);
+    bytes[12..].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+pub fn decode_resident_seed(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() != RESIDENT_SEED_BYTES || !bytes.starts_with(SEED_MAGIC) { return None; }
+    let expected = u32::from_le_bytes(bytes[12..].try_into().ok()?);
+    if crc32(&bytes[..12]) != expected { return None; }
+    Some(u64::from_le_bytes(bytes[4..12].try_into().ok()?))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResidentWorldBytesError {
     Envelope,

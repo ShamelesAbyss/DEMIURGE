@@ -198,6 +198,15 @@ impl WorldView {
         }
     }
 
+    pub(crate) fn snapshot_resident_seed(&self) -> Option<[u8; world_codec::RESIDENT_SEED_BYTES]> {
+        if !self.resident_trial || self.surface.is_some() || self.wildlife.is_some() || self.camp.is_some()
+            || self.terrain_state != TerrainEdits::new(self.terrain_state.seed())
+        {
+            return None;
+        }
+        Some(world_codec::encode_resident_seed(self.terrain_state.seed()))
+    }
+
     pub fn snapshot_resident_trial(&self) -> Option<Vec<u8>> {
         let CampAuthority::Residents(workforce) = self.camp.as_ref()? else { return None; };
         world_codec::snapshot_resident_world(&self.terrain_state, self.surface.as_ref()?,
