@@ -97,7 +97,7 @@ mod tests {
         surface_region::{REGION_SIDE,SurfaceInput},
         wildlife_grid::{Species,WildlifeGrid},
     };
-    use super::super::safe;
+    use super::super::{safe, Intent, OutputAllele};
     use std::{fs, path::PathBuf, sync::atomic::{AtomicU32, Ordering}};
 
     struct TempPair(PathBuf);
@@ -347,11 +347,12 @@ mod tests {
         region: &SurfaceRegion,
         trial: &mut Trial,
         lineage: &mut Option<BirthReceipt>,
+        allele: OutputAllele,
     ) -> super::super::TrialResult {
         use crate::wildlife_grid::VACANT;
         const RESERVE: u16 = 44;
         const TRANSFER: u16 = 24;
-        let outcome = trial.step(region).unwrap();
+        let outcome = trial.step_with_allele(region,allele).unwrap();
         if lineage.is_some() || outcome.forage_eaten == 0 { return outcome; }
         let Ok(parent) = trial.grazer() else { return outcome; };
         if parent.energy < RESERVE + TRANSFER { return outcome; }
@@ -382,7 +383,7 @@ mod tests {
         let mut lineage = None;
         for _ in 0..3 {
             region.step(Weather::default()).unwrap();
-            let receipt = birth_trial_tick(&region, &mut trial, &mut lineage);
+            let receipt = birth_trial_tick(&region, &mut trial, &mut lineage, OutputAllele::NEUTRAL);
             assert_eq!(receipt.forage_eaten,4);
             assert_eq!(lineage,None);
             assert_eq!(trial.grid.animals().len(),1);
@@ -402,8 +403,8 @@ mod tests {
             assert_eq!(hab.inject(262,260,SurfaceInput::Water,40).unwrap().accepted,40);
         }
 
-        let tick4=birth_trial_tick(&region,&mut trial,&mut lineage);
-        let copy=birth_trial_tick(&reopened.region,&mut reopened.trial,&mut reopened_lineage);
+        let tick4=birth_trial_tick(&region,&mut trial,&mut lineage,OutputAllele::NEUTRAL);
+        let copy=birth_trial_tick(&reopened.region,&mut reopened.trial,&mut reopened_lineage,OutputAllele::NEUTRAL);
         assert_eq!(tick4,copy);
         assert_eq!(lineage,reopened_lineage);
         let birth=lineage.expect("well-fed grazer spawned a real child");
@@ -449,6 +450,74 @@ mod tests {
             }
             assert_eq!(save(&terrain,&region,&child_trial).unwrap(),
                 save(&child_copy.terrain,&child_copy.region,&child_copy.trial).unwrap());
+        }
+    }
+
+    #[test]
+    fn inherited_fixed_preference_is_separate_from_learned_state_on_a_real_child() {
+        let (terrain, mut region, mut parent)=start();
+        // A small real forage patch is accessible to the future child but
+        // less attractive than the existing founder's food patch.
+        assert!(parent.grid.set_forage(5,6,4));
+        let parent_allele=OutputAllele::rest(92).unwrap();
+        assert!(OutputAllele::rest(97).is_none());
+        let mut lineage=None;
+        for tick in 1..=4 {
+            region.step(Weather::default()).unwrap();
+            if tick==4 {
+                assert_eq!(region.inject(262,260,SurfaceInput::Water,40).unwrap().accepted,40);
+            }
+            let receipt=birth_trial_tick(&region,&mut parent,&mut lineage,parent_allele);
+            assert_eq!(receipt.forage_eaten,4);
+            assert_eq!(receipt.plan.unwrap().decision.intent,Intent::Forage);
+        }
+        let birth=lineage.expect("one actual birth");
+        assert_eq!(birth.child.0,2);
+        assert_eq!(birth.child_cell,(5,5));
+        assert_ne!(parent.controller.learned_delta(),[[0;5];3]);
+        // Both matched probes now start from the exact same completed world,
+        // including the same newborn ID, physical state and parent.
+        let neutral=Trial::new(parent.grid,&region,birth.child,false).unwrap();
+        let (dme,side)=save(&terrain,&region,&neutral).unwrap();
+        let mut reset=load(&dme,&side).unwrap();
+        let mut inherited=load(&dme,&side).unwrap();
+        assert_eq!(reset.trial.checkpoint(),inherited.trial.checkpoint());
+        for instance in [&mut reset,&mut inherited] {
+            assert_eq!(instance.trial.controller.decisions(),0);
+            assert_eq!(instance.trial.controller.learned_delta(),[[0;5];3]);
+            instance.region.step(Weather::default()).unwrap();
+            // Apply the same actual terrain input in both matched child arms.
+            assert_eq!(instance.region.inject(260,261,SurfaceInput::Water,40).unwrap().accepted,40);
+        }
+        // Keep the inherited descriptor separate from the DNC1 bytes. The
+        // chosen Rest preference is code-given, not evolved or learned.
+        let inherited_receipt=inherited.trial.step_with_allele(&inherited.region,parent_allele).unwrap();
+        let neutral_receipt=reset.trial.step(&reset.region).unwrap();
+        let a=inherited_receipt.plan.unwrap();
+        let b=neutral_receipt.plan.unwrap();
+        assert_eq!(a.sensors,b.sensors);
+        assert_eq!(a.available,b.available);
+        assert_eq!(a.available,[true,false,true]);
+        assert_eq!(a.default_destination,b.default_destination);
+        assert_eq!(a.decision.scores[2]-b.decision.scores[2],92);
+        assert_eq!(a.decision.scores[..2],b.decision.scores[..2]);
+        assert_eq!((a.decision.intent,a.accepted,inherited_receipt.forage_eaten,inherited_receipt.energy_after),
+            (Intent::Rest,(5,5),0,Some(23)));
+        assert_eq!((b.decision.intent,b.accepted,neutral_receipt.forage_eaten,neutral_receipt.energy_after),
+            (Intent::Forage,(5,6),4,Some(35)));
+        // Controller bytes do not gain the allele even after selection.
+        assert_eq!(inherited.trial.controller.snapshot(),reset.trial.controller.snapshot());
+        for (probe, receipt, plan) in [
+            (&inherited,inherited_receipt,a), (&reset,neutral_receipt,b),
+        ] {
+            let child=probe.trial.grazer().unwrap();
+            assert_eq!((child.id,child.x,child.y),(birth.child,plan.accepted.0,plan.accepted.1));
+            assert_eq!(receipt.ledger.tick,birth.tick+1);
+            assert_eq!(probe.trial.controller.decisions(),1);
+            assert_eq!(probe.trial.controller.learned_delta(),[[0;5];3]);
+            assert_eq!(Some(child.energy),receipt.energy_after);
+            println!("child {:?} fixed preference probe {:?}: ate {}, energy {} -> {:?}",
+                birth.child,plan,receipt.forage_eaten,receipt.energy_before,receipt.energy_after);
         }
     }
 }
