@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod checkpoint;
+pub mod workforce;
 pub use checkpoint::{SETTLEMENT_CHECKPOINT_BYTES, SettlementCheckpointError};
 
 const RADIUS: u16 = 3;
@@ -392,6 +393,10 @@ impl Settlement {
     /// Consume one already-completed Surface Lab tick. Rejected calls make
     /// no mutation; polling and rendering cannot advance the economy.
     pub fn step(&mut self, region: &SurfaceRegion) -> Result<SettlementTick, SettlementError> {
+        self.step_with_work(region,None)
+    }
+
+    fn step_with_work(&mut self, region: &SurfaceRegion, quota: Option<(u16,u16)>) -> Result<SettlementTick, SettlementError> {
         if !self.lab_matches(region) {
             return Err(SettlementError::WrongLab);
         }
@@ -411,6 +416,7 @@ impl Settlement {
         if report.site_safe || sheltered {
             let people = u16::from(self.population);
             let food_goal = if sheltered { people.saturating_sub(opening.food.stored) } else { people * 3 };
+            let food_goal = quota.map_or(food_goal, |(food,_)| food_goal.min(food));
             // Row-major order is a tie-break, independent of FPS/threads.
             for (i, cell) in self.cells.iter_mut().enumerate() {
                 if !reachable[i] || (sheltered && i == CENTER) { continue; }
@@ -423,6 +429,7 @@ impl Settlement {
                 // Leave timber in the forest when already covered by stores.
                 let remaining = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
                 let goal = remaining.saturating_sub(opening.wood.stored).min(u16::from(self.population) * 2);
+                let goal = quota.map_or(goal, |(_,wood)| goal.min(wood));
                 for (i, cell) in self.cells.iter_mut().enumerate() {
                     if !reachable[i] { continue; }
                     if let Some(cell) = cell {
