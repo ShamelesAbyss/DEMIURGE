@@ -16,7 +16,7 @@ use demiurge_core::{
     sim_clock::{SimClock, SimRate},
     wildlife_grid::{AnimalId, SpawnError, Species},
     surface_dynamics::Weather,
-    surface_region::{REGION_SIDE, SurfaceInput, SurfaceRegion},
+    surface_region::{DrainReceipt, REGION_SIDE, SurfaceInput, SurfaceRegion},
 };
 
 pub const DEFAULT_WORLD_SEED: u64 = 4507;
@@ -427,6 +427,13 @@ impl WorldView {
         let changed = self.surface.as_mut()?.rain(x, y, RAIN_PER_CELL)?.changed_cells != 0;
         if changed { self.surface_revision = revision; }
         Some(changed)
+    }
+
+    pub(crate) fn drain_surface(&mut self, x: u16, y: u16) -> Option<DrainReceipt> {
+        let revision = self.surface_revision.checked_add(1)?;
+        let receipt = self.surface.as_mut()?.drain(x, y)?;
+        if receipt.changed_cells > 0 { self.surface_revision = revision; }
+        Some(receipt)
     }
 
     pub fn paint(&mut self, tile: Tile, brush: Brush, biome: Biome) -> Result<EditReceipt, EditError> {

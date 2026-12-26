@@ -87,6 +87,10 @@ int main() {
     assert(dm_world_tap(world, 588, 1174, 249.f, 1117.f) == 2); // Select Rain.
     assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3); // Rain in actual active Lab.
     generated_round_trip(world, 588, 1174, true, true);
+    assert(dm_world_tap(world, 588, 1174, 294.f, 982.f) == 2); // Select Drain above the original rows.
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3); // Drain Rain from the active Lab.
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == -6); // No phantom change when dry.
+    generated_round_trip(world, 588, 1174, true);
     assert(dm_world_pan(world, -120.5f, 150.25f, 2152, 2076));
     assert(dm_world_zoom(world, 0.7f, 601.f, 800.f, 2152, 2076));
     generated_round_trip(world, 2152, 2076);

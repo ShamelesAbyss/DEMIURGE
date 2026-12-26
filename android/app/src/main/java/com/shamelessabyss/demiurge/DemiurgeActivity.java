@@ -39,7 +39,7 @@ import org.json.JSONObject;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup, Drain.";
     private static final int REQUEST_BACKUP = 1009;
     private static final int REQUEST_INSPECT_BACKUP = 1010;
     private static final String INSPECT_PICKER_OPEN = "demiurge.inspect_picker_open";
@@ -299,13 +299,20 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         if (result == -4) {
                             Toast.makeText(DemiurgeActivity.this,
-                                    "Rain and Ignite work inside the amber Surface Lab boundary.",
+                                    "Rain, Ignite, and Drain work inside the amber Surface Lab boundary.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
                         if (result == -5) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "One camp per Surface Lab. Found it on dry, safe ground.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == -6 || result == -7) {
+                            Toast.makeText(DemiurgeActivity.this, result == -6
+                                    ? "No water to drain here."
+                                    : "Step once before draining the lab's original water.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }

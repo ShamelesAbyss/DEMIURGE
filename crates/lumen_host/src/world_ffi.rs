@@ -88,7 +88,8 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 /// experiment edit/step/spawn, 4 for a time-mode change, 5 to open the backup picker, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
 /// changing time without an active patch, -4 for an out-of-lab weather
-/// tap, -5 when a camp cannot be founded, or 0 for no change.
+/// tap, -5 when a camp cannot be founded, -6 for a dry Drain tap,
+/// -7 for Drain at the before-first-Step activation water floor, or 0 for no change.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -121,6 +122,14 @@ pub unsafe extern "C" fn dm_world_tap(
     }
     if tool == terrain_toolbar::TOOL_CAMP {
         return if world.found_camp(x, y).is_some() { 3 } else { -5 };
+    }
+    if tool == terrain_toolbar::TOOL_DRAIN {
+        return match world.drain_surface(x, y) {
+            Some(receipt) if receipt.removed > 0 => 3,
+            Some(receipt) if receipt.held_by_activation => -7,
+            Some(_) => -6,
+            None => -4,
+        };
     }
     let weather_change = match tool {
         terrain_toolbar::TOOL_RAIN => Some(world.rain_surface(x, y)),
@@ -516,6 +525,91 @@ mod tests {
             assert_eq!(dm_world_snapshot(view, after.as_mut_ptr(), after.len() as i32), len);
             assert_eq!(before, after);
             dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn drain_native_phone_taps_refresh_water_tiles_and_restore_camp_work() {
+        use demiurge_core::{settlement::CampCondition, settlement_snapshot::restore};
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        let center = (W as f32 / 2., H as f32 / 2.);
+        unsafe {
+            let world = dm_world_create();
+            let tap = |world, (x,y)| dm_world_tap(world,W,H,x,y);
+            let choose = |world, id| {
+                let point = (0..H).rev().step_by(4).find_map(|y|
+                    (0..W).step_by(4).find_map(|x| {
+                        let p=(x as f32,y as f32);
+                        (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(id))).then_some(p)
+                    })).unwrap();
+                assert_eq!(tap(world,point),2);
+            };
+            let save = |world: *mut WorldView| (&*world).snapshot_edits().unwrap();
+            let packet = |world| {
+                let mut p = MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(world,W,H,p.as_mut_ptr()),1);
+                let p = p.assume_init();
+                (p.revision, core::slice::from_raw_parts(p.terrain, (p.cols*p.rows) as usize).to_vec())
+            };
+            choose(world,terrain_toolbar::TOOL_DRAIN);
+            let no_lab = save(world);
+            assert_eq!(tap(world,center),-4);
+            assert_eq!(save(world),no_lab);
+            choose(world,terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(world,center),3);
+            choose(world,terrain_toolbar::TOOL_CAMP);
+            assert_eq!(tap(world,center),3);
+            choose(world,terrain_toolbar::TOOL_STEP);
+            for _ in 0..3 { assert_eq!(tap(world,center),3); }
+            let before = save(world);
+            let dry = restore(&before).unwrap();
+            let dry_lab = dry.lab.experiment.as_ref().unwrap().0.clone();
+            let dry_camp = dry.camp.unwrap();
+            assert_eq!(dry_camp.condition(&dry_lab),CampCondition::Safe);
+            let (_,dry_ids) = packet(world);
+
+            choose(world,terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(world,center),3);
+            let wet = restore(&save(world)).unwrap();
+            let wet_lab = wet.lab.experiment.unwrap().0;
+            assert_eq!(wet.camp.unwrap().condition(&wet_lab),CampCondition::Flooded);
+            let (wet_revision,wet_ids) = packet(world);
+            assert_eq!(wet_ids.iter().zip(&dry_ids).filter(|(a,b)| *a!=*b).count(),3);
+
+            choose(world,terrain_toolbar::TOOL_DRAIN);
+            let vp = (&*world).viewport(W,H).unwrap();
+            let world_coord = pick_world_tile(&vp,W,H,center.0,center.1).unwrap();
+            assert_eq!(world_coord,dry_camp.site());
+            let p = (center.0-vp.tile_pitch,center.1);
+            let outside = pick_world_tile(&vp,W,H,p.0,p.1).unwrap();
+            assert!(!wet_lab.contains(outside.0,outside.1));
+            let wet_bytes=save(world);
+            assert_eq!(tap(world,p),-4);
+            assert_eq!(save(world),wet_bytes);
+            assert_eq!(packet(world),(wet_revision,wet_ids));
+            assert_eq!(tap(world,center),3);
+            let (drained_revision,drained_ids) = packet(world);
+            assert!(drained_revision>wet_revision);
+            assert_eq!(drained_ids,dry_ids);
+            assert_eq!(save(world),before, "Drain exactly reversed the paused rain");
+            assert_eq!(tap(world,center),-6);
+            assert_eq!(packet(world).0,drained_revision);
+            let restored = restore(&save(world)).unwrap();
+            let drained_lab = restored.lab.experiment.unwrap().0;
+            assert_eq!(restored.camp.clone().unwrap(),dry_camp);
+            assert_eq!(restored.camp.unwrap().condition(&drained_lab),CampCondition::Safe);
+            assert_eq!(drained_lab.tick_count(),wet_lab.tick_count());
+
+            let reopened=dm_world_create();
+            assert_eq!(dm_world_restore(reopened,before.as_ptr(),before.len() as i32),1);
+            assert_eq!(save(reopened),before);
+            choose(reopened,terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(reopened,center),3);
+            let camp=restore(&save(reopened)).unwrap().camp.unwrap();
+            assert!(camp.ledger().food.harvested>dry_camp.ledger().food.harvested);
+            dm_world_destroy(reopened);
+            dm_world_destroy(world);
         }
     }
 
