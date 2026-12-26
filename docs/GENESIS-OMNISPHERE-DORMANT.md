@@ -1,0 +1,12 @@
+# OMNISPHERE: frozen resident-region pages
+
+Additive Rust-only follow-up to draft #16 (`e7acb3c`). The registry explicitly moves an active region into an internally held, versioned **OMDP v1** page; it can reopen that page later. There is no automatic unloading, camera dependency, background Android service, or DME save-format change. The active game and native host do not use this registry.
+
+- Exactly one representation owns a given region coordinate. An active region holds a physical grid. An unloaded coordinate instead holds one bounded, checksummed page, takes no normal inputs, and cannot be reinitialized by activation. Both admission and failure preserve ownership. Reload restores the frozen activation baseline and current cells, not present-day terrain paint, and does not advance dormant local time.
+- Up to 16 active and 32 frozen patches. The registry is sparse by patch key, not by the cells inside the fixed 32² page. Each page is exactly 10,280 bytes: 36-byte header (magic, version, reserved, seed, origin, frozen epoch, local tick), 1,024 row-major 10-byte biome/physical records and 4-byte CRC. Maximum encoded frozen payload: 328,960 bytes, excluding allocation metadata and active-grid state. The CRC detects corruption; it is not authentication.
+- A typed registry checkpoint carries ordered frozen pages and separate active region states. The decoder checks fixed length and page version before allocating, validates integrity/cell ranges and ordering/ownership before returning, and rejects wrong seed or future/invalid epochs. It does not implement on-disk writes, full save migration, eviction policy, or external page import.
+- Missing/frozen neighbors stay closed. Global tick advances active regions only. A deterministic seeded fixture holds a cross-boundary receiver unloaded for four ticks, verifies zero seam movement with it absent, then reloads its exact frozen tile and observes 32 units cross under the single shared transport budget without mass loss.
+
+Verify with Rust 1.100.1: `CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --offline -p demiurge-core --lib`.
+
+Code25 draft #19 (`3639bd4`) leaves its active Surface Lab closed and its Drain operation preserves the activation floor required by existing DME readers, so no new game migration is implied. Merging both drafts should retain #19's layer/Drain behavior and this registry's opt-in freeze/reload rules.
