@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PIN = "df648a1e032a4903f7773ceb5f142f5d1baca695"
+PIN = "8be5e885e94770352b965be508c9e097e6425de0"
 PATCH_SHA = "b22238eb04ddabe6905ff42b76dfa36e5c7f459c0b44ef4e75dca7bc506f2f85"
 CPP_BEFORE_AFTER = {
     "eidolith_lumen_vk.cpp": (

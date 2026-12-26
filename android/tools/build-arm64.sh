@@ -9,8 +9,8 @@ NDK_REVISION=27.2.12479018
 MIN_SDK=26
 COMPILE_SDK=35
 BUILD_TOOLS_VERSION=35.0.0
-ENGINE_PIN=df648a1e032a4903f7773ceb5f142f5d1baca695
-ENGINE_VERSION=0.4.0
+ENGINE_PIN=8be5e885e94770352b965be508c9e097e6425de0
+ENGINE_VERSION=0.5.0
 EIDOLITH_ROOT="${EIDOLITH_ROOT:-$ROOT/upstream}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:?Set ANDROID_SDK_ROOT to an Android SDK 35 installation}"
 ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_SDK_ROOT/ndk/$NDK_REVISION}"
@@ -111,7 +111,7 @@ esac
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
-printf 'EIDOLITH LEVIATHAN v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
+printf 'EIDOLITH NOOSPHERE v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
 touch -t 198001010000 "$STAGE/pkg/classes.dex" "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so" \
     "$STAGE/pkg/META-INF/"*

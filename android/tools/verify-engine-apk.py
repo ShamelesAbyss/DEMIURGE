@@ -21,11 +21,20 @@ def load_spirv(header, variable):
     return struct.pack(f"<{len(words)}I", *words)
 
 
+# An archived package must explicitly select that version and exact pin.
+# Matching shared SPIR-V alone cannot identify a release family.
+KNOWN_RELEASES = {
+    "0.4.0": ("LEVIATHAN", "df648a1e032a4903f7773ceb5f142f5d1baca695"),
+    "0.5.0": ("NOOSPHERE", "8be5e885e94770352b965be508c9e097e6425de0"),
+}
+
+
 def verify(apk, lumen, version, pin):
-    if not re.fullmatch(r"[0-9a-f]{40}", pin) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("expected a full commit pin and numeric release version")
+    if version not in KNOWN_RELEASES or pin != KNOWN_RELEASES[version][1]:
+        raise ValueError("unknown engine release version and pin pair")
+    release_name = KNOWN_RELEASES[version][0]
     notice = (
-        f"EIDOLITH LEVIATHAN v{version}\nCommit: {pin}\n"
+        f"EIDOLITH {release_name} v{version}\nCommit: {pin}\n"
         "Source: https://github.com/ShamelesAbyss/EIDOLITH\n"
     ).encode("ascii")
     with ZipFile(apk) as archive:
