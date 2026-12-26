@@ -1,0 +1,11 @@
+[package]
+name = "demiurge-quench-chamber"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# This first experiment is separate from the Android game build.
+[workspace]
+
+[dependencies]
+eidolith = { path = "../../upstream/engine/eidolith", default-features = false }
