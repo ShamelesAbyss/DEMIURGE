@@ -216,4 +216,117 @@ mod tests {
         assert_eq!(load(&later,&changed_side).err(),Some(Error::Binding));
         assert!(load(&later,&later_side).is_ok());
     }
+
+    #[test]
+    fn actual_seeded_habitat_learning_changes_the_authorized_grazer_move() {
+        use crate::wildlife_grid::anthropos::{Intent, TrialValues};
+        const TICKS: u64 = 16;
+        const OWNER: u64 = 1;
+
+        fn trained(food: bool, learning: bool) -> Trial {
+            let (_, mut region, mut initial) = start();
+            if !food { assert!(initial.grid.set_forage(6, 5, 0)); }
+            let mut trial = Trial::new(initial.grid, &region, crate::wildlife_grid::AnimalId(OWNER), learning).unwrap();
+            let mut gathered = 0;
+            for _ in 0..TICKS {
+                region.step(Weather::default()).unwrap();
+                let receipt = trial.step(&region).unwrap();
+                let ledger = receipt.ledger;
+                assert_eq!(ledger.forage_before, ledger.forage_after + ledger.forage_eaten);
+                assert_eq!(receipt.intake_energy, 3 * receipt.forage_eaten);
+                let net = receipt.energy_after.unwrap() as i16 - receipt.energy_before as i16;
+                assert_eq!(receipt.reward, Some((net * 4).clamp(-32, 32)));
+                gathered += receipt.forage_eaten;
+            }
+            assert_eq!(trial.controller.decisions(), TICKS);
+            assert_eq!(trial.controller.agent_id(), OWNER);
+            assert_eq!(gathered > 0, food);
+            assert_eq!(trial.controller.learned_delta() == [[0; 5]; 3], !learning);
+            println!("trained food={food} learning={learning}, ate={gathered}, energy={}, delta={:?}",
+                trial.grazer().unwrap().energy, trial.controller.learned_delta());
+            trial
+        }
+
+        let rich = trained(true, true);
+        let poor = trained(false, true);
+        let rich_frozen = trained(true, false);
+        let poor_frozen = trained(false, false);
+        let (terrain, mut region, seed_fixture) = start();
+        let origin = region.origin();
+        let mut shared = WildlifeGrid::new(terrain.seed(), REGION_SIDE, REGION_SIDE,
+            seed_fixture.grid.forage().to_vec()).unwrap();
+        for _ in 0..TICKS {
+            region.step(Weather::default()).unwrap();
+            shared.step(|x,y| safe(&region, origin, x, y)).unwrap();
+        }
+        let owner = shared.spawn(Species::Grazer, 5, 5, 28, |x,y| safe(&region, origin, x, y)).unwrap();
+        assert_eq!(owner.0, OWNER);
+        let common_dme = lab_snapshot::snapshot(&terrain, &region, &shared).unwrap();
+        let mut paired = Vec::new();
+        let mut cap = None;
+        for trained in [&rich, &poor, &rich_frozen, &poor_frozen] {
+            let restored = lab_snapshot::restore(&common_dme).unwrap();
+            let (r, g) = restored.experiment.unwrap();
+            let mut controller = trained.controller.snapshot();
+            // Keep exactly the real learned weights and decision count. Reset
+            // only DNC1 recurrent memory to the same real fresh history for
+            // every arm; bind to the same Grazer ID and exact DME2 habitat.
+            controller[22..30].copy_from_slice(&crate::wildlife_grid::neural_fixture::Controller::new(OWNER, false).unwrap().snapshot()[22..30]);
+            assert_eq!(controller[30..], trained.controller.snapshot()[30..]);
+            let mut non_weights = controller[..30].to_vec();
+            non_weights[20] = 0; // The explicit learning-off ablation flag.
+            assert_eq!(non_weights, *cap.get_or_insert_with(|| non_weights.clone()));
+            let trial = Trial::restore(TrialValues { habitat: g.checkpoint(), controller, origin }, &r).unwrap();
+            let (dme, side) = save(&restored.terrain, &r, &trial).unwrap();
+            assert_eq!(dme, common_dme);
+            paired.push((dme, side));
+        }
+        let disk = TempPair::new();
+        let mut outcomes = Vec::new();
+        for (arm, (dme, side)) in paired.into_iter().enumerate() {
+            let dme_path = disk.0.join(format!("arm{arm}.dme"));
+            let side_path = disk.0.join(format!("arm{arm}.dng1"));
+            fs::write(&dme_path, &dme).unwrap();
+            fs::write(&side_path, side).unwrap();
+            let mut oracle = load(&dme, &side).unwrap();
+            let loaded_dme = fs::read(&dme_path).unwrap();
+            let loaded_side = fs::read(&side_path).unwrap();
+            let mut resumed = load(&loaded_dme, &loaded_side).unwrap();
+            assert_eq!(save(&resumed.terrain, &resumed.region, &resumed.trial).unwrap(), (dme, side));
+            for step in 0..8 {
+                oracle.region.step(Weather::default()).unwrap();
+                resumed.region.step(Weather::default()).unwrap();
+                let a = oracle.trial.step(&oracle.region).unwrap();
+                let b = resumed.trial.step(&resumed.region).unwrap();
+                assert_eq!(a, b);
+                assert_eq!(save(&oracle.terrain, &oracle.region, &oracle.trial).unwrap(),
+                    save(&resumed.terrain, &resumed.region, &resumed.trial).unwrap());
+                if step == 0 {
+                    let grazer = oracle.trial.grazer().unwrap();
+                    let p = a.plan.unwrap();
+                    assert_eq!(grazer.id.0, OWNER);
+                    assert_eq!((grazer.x, grazer.y), p.accepted);
+                    assert_eq!(Some(grazer.energy), a.energy_after);
+                    assert_eq!(a.ledger.moved, u16::from(p.accepted != p.original));
+                    assert_eq!(a.ledger.forage_before - a.ledger.forage_after, u64::from(a.forage_eaten));
+                    println!("arm {arm} actual {:?}, ate {}, E {}->{:?}", a.plan, a.forage_eaten,
+                        a.energy_before, a.energy_after);
+                    outcomes.push(a);
+                }
+            }
+        }
+        let plans: Vec<_> = outcomes.iter().map(|x| x.plan.unwrap()).collect();
+        for p in &plans {
+            assert_eq!(p.sensors, plans[0].sensors);
+            assert_eq!(p.available, [true,false,true]);
+            assert_eq!(p.original, (5,5));
+            assert_eq!(p.default_destination, (6,5));
+        }
+        assert_eq!((plans[0].decision.intent, plans[0].accepted), (Intent::Forage, (6,5)));
+        assert_eq!((plans[1].decision.intent, plans[1].accepted), (Intent::Rest, (5,5)));
+        assert_eq!((outcomes[0].forage_eaten, outcomes[0].energy_after), (4, Some(39)));
+        assert_eq!((outcomes[1].forage_eaten, outcomes[1].energy_after), (0, Some(27)));
+        assert_eq!((plans[2].decision.intent, plans[2].accepted), (Intent::Forage, (6,5)));
+        assert_eq!(outcomes[2], outcomes[3]);
+    }
 }
