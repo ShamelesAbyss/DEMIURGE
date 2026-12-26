@@ -75,6 +75,51 @@ mod tests {
     }
 
     #[test]
+    fn actual_regional_flow_changes_only_the_wet_receiving_tile_in_control_pair() {
+        use demiurge_core::{
+            surface_dynamics::Weather,
+            surface_region::SurfaceInput,
+            surface_registry::{RegionalTileSample, SurfaceRegistry},
+            terrain_edits::TerrainEdits,
+        };
+
+        let seed = 1;
+        let mut terrain = TerrainEdits::new(seed);
+        for y in 0..32 { terrain.paint((0..64).map(|x| (x, y)), Biome::Sand).unwrap(); }
+        let mut registry = SurfaceRegistry::new(seed);
+        assert_eq!(registry.activate(&terrain, 0, 0), Ok(true));
+        assert_eq!(registry.activate(&terrain, 32, 0), Ok(true));
+
+        let ((sx, sy), (dx, dy)) = (1..31u16).find_map(|y| {
+            [((31, y), (32, y)), ((32, y), (31, y))].into_iter().find(|&((sx, sy), (dx, dy))| {
+                let lower = registry.tile(dx, dy).unwrap().elevation;
+                registry.tile(sx, sy).unwrap().elevation > lower
+                    && [(sx - 1, sy), (sx + 1, sy), (sx, sy - 1), (sx, sy + 1)].into_iter()
+                        .filter(|&p| p != (dx, dy))
+                        .all(|(x, y)| registry.tile(x, y).unwrap().elevation > lower)
+            })
+        }).expect("real downhill seam on the fixed seed");
+        let control = (dx, if dy < 28 { dy + 3 } else { dy - 3 });
+        let ids = |world: &SurfaceRegistry| {
+            [(dx, dy), control].map(|(x, y)| match world.sample(x, y) {
+                RegionalTileSample::Active { baseline, current } =>
+                    visible_tile(baseline, current).unwrap_or_else(|| atlas_id(Biome::Sand)),
+                other => panic!("region should be active: {other:?}"),
+            })
+        };
+        assert_eq!(ids(&registry), [atlas_id(Biome::Sand); 2]);
+        assert_eq!(registry.inject(sx, sy, SurfaceInput::Water, 64).unwrap().accepted, 64);
+        let after_injection = registry.checkpoint();
+        let mut reopened = SurfaceRegistry::from_checkpoint(&after_injection).unwrap();
+        let step = registry.step(Weather::default()).unwrap();
+        assert_eq!((step.cross_region_water, step.total.water_before, step.total.water_after), (32, 64, 64));
+        assert_eq!(reopened.step(Weather::default()).unwrap(), step);
+        assert_eq!(ids(&registry), [atlas_id(Biome::Shallows), atlas_id(Biome::Sand)]);
+        assert_eq!(ids(&reopened), ids(&registry));
+        assert_eq!(registry.checkpoint(), reopened.checkpoint());
+    }
+
+    #[test]
     fn visual_reaction_prefers_real_fluid_then_exposed_cooled_stone() {
         let before = SurfaceTile::default();
         let wet = SurfaceTile { water: 9, stone: 3, ..before };
