@@ -1,6 +1,6 @@
-# Living Shores · source checkpoint
+# Living Shores · internal candidate
 
-This source-only checkpoint stacks on [Timber Shelter](https://github.com/ShamelesAbyss/DEMIURGE/pull/32). It is not a new Android build or release.
+Android version `0.1.28-living-shores` (code 30) packages the [Living Shores source checkpoint](https://github.com/ShamelesAbyss/DEMIURGE/pull/35) for internal ARM64 qualification. It is neither signed nor a public release. Android startup, device presentation and physical Fold performance remain unverified.
 
 - The camp panel shows the site condition separately from lumber and supply-route status. Rain can make the actual site **WET** without moving the timber ledger or advancing a tick. **SITE OPEN** is not a construction promise; supplies, workers and construction rules still matter.
 - Prowlers stretch forward and gather their weight through the existing sprite loop. The artwork changes only the five Prowler slots; the game has no new predator behavior, timing or locomotion.
