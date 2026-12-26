@@ -21,48 +21,60 @@ pub fn visible_tile(base: &SurfaceTile, now: &SurfaceTile) -> Option<i16> {
     None
 }
 
-fn exposed_ground(x: usize, y: usize, grain: u8, ash: bool) -> [u8; 4] {
-    // Periodic multi-scale fields only run while the startup atlas is filled.
-    // Keep cooled crust blue-slate and ash warmer and drier; neither borrows
-    // the living hazard colors. Vary tone across flakes instead of flat fill.
-    let broad = field(x, y, 8, if ash { 201 } else { 321 });
-    let detail = field(x, y, 4, if ash { 263 } else { 347 });
+fn ash_ground(x: usize, y: usize, grain: u8) -> [u8; 4] {
+    let broad = field(x, y, 8, 201);
+    let detail = field(x, y, 4, 263);
     let variation = i32::from(grain) - 11;
-    let color = if ash {
-        let loam = blend([58, 54, 50], [125, 111, 91],
-            (broad * 3 + detail * 2) / 5 + variation);
-        let crease = (detail - broad).abs();
-        if crease > 54 {
-            blend(loam, [60, 49, 43], (crease - 53).min(75))
-        } else {
-            loam
-        }
+    let loam = blend([58,54,50],[125,111,91],(broad*3 + detail*2)/5+variation);
+    let crease=(detail-broad).abs();
+    let color=if crease>54 {
+        blend(loam,[60,49,43],(crease-53).min(75))
     } else {
-        let depth = (broad * 2 + detail * 3) / 5;
-        let band = match depth {
-            0..=103 => 57,
-            104..=133 => 91,
-            134..=161 => 123,
-            _ => 151,
-        };
-        let plate = blend([53, 67, 80], [130, 147, 156], band + variation / 2);
-        // Deliberately broken hairline fissures, not a repeating full-width
-        // diagonal. Each tuple is a native (x,y), with a one-pixel bevel below.
-        let cracks = [(3,4),(4,5),(5,5),(6,6),(6,7),
-                      (14,3),(15,3),(15,4),(16,5),(17,5),
-                      (9,11),(9,12),(10,13),(11,13),(12,14),
-                      (19,14),(20,15),(21,15),(22,16),(22,17),
-                      (2,19),(3,19),(4,20),(4,21),(5,22),
-                      (14,20),(15,20),(16,19),(17,19)];
-        if cracks.contains(&(x,y)) {
-            blend(plate, [46, 58, 69], 121)
-        } else if y > 0 && cracks.contains(&(x,y-1)) {
-            blend(plate, [133, 150, 155], 75)
-        } else {
-            plate
-        }
+        loam
     };
-    [color[0], color[1], color[2], 255]
+    [color[0],color[1],color[2],255]
+}
+
+/// Obsidian-like plates on exposed quench crust. The nearest periodic seeds
+/// define the broad faces; their difference shades the fractured seam.
+fn quench_crust(x: usize, y: usize, grain: u8) -> [u8;4] {
+    const PLATES: [(i32,i32,i32);9] = [
+        (2,3,48),(10,1,83),(20,4,54),(5,12,92),(12,10,47),
+        (21,13,112),(1,21,73),(11,20,66),(18,22,98),
+    ];
+    let periodic = |a: usize,b: i32| (a as i32-b+12).rem_euclid(24)-12;
+    let mut nearest=i32::MAX;
+    let mut second=i32::MAX;
+    let mut facing=(0,0,0);
+    for (cx,cy,value) in PLATES {
+        let dx=periodic(x,cx);
+        let dy=periodic(y,cy);
+        let distance=2*dx*dx+3*dy*dy+dx*dy;
+        if distance<nearest {
+            second=nearest;
+            nearest=distance;
+            facing=(dx,dy,value);
+        } else if distance<second {
+            second=distance;
+        }
+    }
+    let (dx,dy,value)=facing;
+    let fleck=field(x,y,4,393);
+    let contour=field(x,y,8,361);
+    let key=dx+dy*2;
+    let solid=blend([27,37,49],[134,155,168],value+(contour-100)/4
+        +(fleck-115)/6+(i32::from(grain)-11)/2 + if key<0 { 28 } else { -9 });
+    let gap=second-nearest;
+    let color=if gap<9 {
+        blend(solid,[17,27,40],156)
+    } else if gap<27 && key < -1 {
+        blend(solid,[143,166,175],(108-gap*2).clamp(38,94))
+    } else if key == -2 && fleck > 122 {
+        blend(solid,[128,149,161],62)
+    } else {
+        solid
+    };
+    [color[0],color[1],color[2],255]
 }
 
 /// Patterned opaque texture cells for burning, ash and cooled lava. The
@@ -84,7 +96,8 @@ pub fn compose(rgba: &mut [u8]) -> bool {
                     FIRE_ID if (x * 7 + y * 3 + y * y) % 19 < 5 => [238, 98 + grain, 26, 255],
                     FIRE_ID if (x * 11 + y * 13) % 31 < 4 => [245, 176 + grain, 62, 255],
                     FIRE_ID => [61 + grain, 32 + grain / 2, 37, 255],
-                    _ => exposed_ground(x, y, grain, id == ASH_ID),
+                    ASH_ID => ash_ground(x,y,grain),
+                    _ => quench_crust(x,y,grain),
                 };
                 let offset = ((oy + ay) * W + ox + ax) * 4;
                 rgba[offset..offset + 4].copy_from_slice(&pixel);
@@ -139,6 +152,33 @@ mod tests {
             }
             assert!(values.into_iter().filter(|&x| x).count() >= 24);
         }
+    }
+
+    #[test]
+    fn matching_water_really_quenches_visible_lava_to_cold_crust() {
+        use demiurge_core::surface_dynamics::{SurfaceGrid,Weather};
+        let dry=SurfaceTile::default();
+        let mut grid=SurfaceGrid::new(3,1,vec![dry;3]).unwrap();
+        assert_eq!(grid.pour_lava(1,0,64),Some(64));
+        assert_eq!(visible_tile(&dry,grid.tile(1,0).unwrap()),Some(atlas_id(Biome::Lava)));
+        assert_eq!(grid.pour_water(1,0,64),Some(64));
+        assert_eq!(visible_tile(&dry,grid.tile(1,0).unwrap()),Some(atlas_id(Biome::Lava)));
+        let receipt=grid.step(Weather::default());
+        assert_eq!((receipt.steam_generated,receipt.stone_generated),(64,64));
+        assert_eq!(visible_tile(&dry,grid.tile(1,0).unwrap()),Some(COOLED_STONE_ID));
+        assert_eq!(visible_tile(&dry,grid.tile(0,0).unwrap()),None);
+        let atlas=|kind| (kind as usize/16*28+2,kind as usize%16*28+2);
+        let mut rgba=vec![0x44;448*420*4];
+        assert!(crate::terrain_atlas::compose_terrain_atlas(&mut rgba));
+        assert!(compose(&mut rgba));
+        let (row,col)=atlas(COOLED_STONE_ID);
+        let mut lo=255; let mut hi=0;
+        for dy in 0..24 { for dx in 0..24 {
+            let p=((row+dy)*448+col+dx)*4;
+            assert!(rgba[p+2]>rgba[p]); // no orange flecks that imply active lava
+            lo=lo.min(rgba[p]); hi=hi.max(rgba[p]);
+        } }
+        assert!(hi-lo>=52,"cracks and faces have distinct values");
     }
 
     #[test]

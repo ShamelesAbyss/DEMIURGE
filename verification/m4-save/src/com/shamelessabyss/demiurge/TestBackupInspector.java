@@ -53,6 +53,24 @@ final class TestBackupInspector {
         actions[1] = "tampered";
         require("Inspect a backup".contentEquals(WorldBackupInspector.compactWorldActionLabels()[1]));
 
+        String[] emptyList = WorldBackupInspector.worldListLabels(new String[0]);
+        require(emptyList.length == 1 && "Active world info".equals(emptyList[0]));
+        require(WorldBackupInspector.namedCopyIndex(0, 0) == -1);
+        String[] names = { "Active world info", "Previous world", "A", "B", "C", "D", "E", "F" };
+        String[] full = WorldBackupInspector.worldListLabels(names);
+        require(full.length == 9 && "Copy: Active world info".equals(full[1]));
+        require("Copy: Previous world".equals(full[2]));
+        for (int row = 1; row < full.length; row++) {
+            require(WorldBackupInspector.namedCopyIndex(row, names.length) == row - 1);
+        }
+        require(WorldBackupInspector.namedCopyIndex(-1, 8) == -1);
+        require(WorldBackupInspector.namedCopyIndex(Integer.MAX_VALUE, 8) == -1);
+        String activeInfo = WorldBackupInspector.activeWorldMessage(new WorldBackupInspector.Inspection(
+                "Seed: 18446744073709551615\nWorld: 512 x 512 tiles\nLab: absent\nCamp: absent",
+                new byte[] { 1 }));
+        require(activeInfo.contains("18446744073709551615"));
+        require(activeInfo.contains("R0 paints one tile") && activeInfo.contains("R2 paints up to 13 tiles"));
+        require(WorldBackupInspector.activeWorldMessage(null).startsWith("The active world could not be read."));
         WorldBackupInspector.Describe unexpected = bytes -> { throw new AssertionError("decoded unexpectedly"); };
         require(WorldBackupInspector.inspect(null, unexpected) == null);
         require(WorldBackupInspector.inspect(() -> null, unexpected).equals(WorldBackupInspector.UNREADABLE));

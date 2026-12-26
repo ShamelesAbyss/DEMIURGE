@@ -71,6 +71,8 @@ pub enum CampSupply {
     /// No path even if the water-depth constraint is removed.
     RouteCut,
     ShelterCap,
+    /// Workable timber, held while known food cannot feed all residents.
+    FoodFirst,
     SiteUnsafe,
     NoResidents,
     Unavailable,
@@ -171,6 +173,10 @@ pub struct Settlement {
     population: u8,
     houses: u8,
     food_used: u16,
+}
+
+fn can_feed_all(population: u8, stores: u16, accessible_food: u16) -> bool {
+    stores.saturating_add(accessible_food) >= u16::from(population)
 }
 
 fn passable(tile: &SurfaceTile) -> bool {
@@ -275,6 +281,7 @@ impl Settlement {
     /// Describe paused/live route access without advancing the camp or
     /// mutating the economy. Uses the same traversal and row-major priority
     /// as gathering; endpoint capacities account for fire losses immediately.
+    /// FoodFirst assesses present supply, not future weather or a Step outcome.
     pub fn supply_traces(&self, region: &SurfaceRegion) -> CampSupplyTraces {
         use CampSupply::*;
         let both = |state| CampSupplyTraces { food: state, wood: state };
@@ -290,25 +297,34 @@ impl Settlement {
         let no_water_limits = Self::gathering_parents(live.map(|tile|
             tile.is_some_and(|tile| tile.lava == 0 && !tile.burning)));
         let available = core::array::from_fn::<_, CELLS, _>(|i| {
-            let (Some(cell), Some(tile)) = (self.cells[i], live[i]) else { return (false, false); };
+            let (Some(cell), Some(tile)) = (self.cells[i], live[i]) else { return (0, 0); };
             let (food, wood) = capacity(cell.biome, tile);
-            (cell.food.available_at(food) > 0, cell.wood.available_at(wood) > 0)
+            (cell.food.available_at(food), cell.wood.available_at(wood))
         });
         let trace = |wood: bool| {
             let mut has_stock = false;
             let mut water_can_explain_cut = false;
             for (i, &(food, timber)) in available.iter().enumerate() {
-                if !(if wood { timber } else { food }) { continue; }
+                if (if wood { timber } else { food }) == 0 { continue; }
                 has_stock = true;
                 if routes[i].is_some() { return Open(self.route_points(&routes, i)); }
                 water_can_explain_cut |= no_water_limits[i].is_some();
             }
             if !has_stock { NoStock } else if water_can_explain_cut { FloodCut } else { RouteCut }
         };
-        CampSupplyTraces {
-            food: trace(false),
-            wood: if self.houses == MAX_HOUSES { ShelterCap } else { trace(true) },
-        }
+        let wood = if self.houses == MAX_HOUSES { ShelterCap } else { trace(true) };
+        let wood = if matches!(wood, Open(_)) {
+            let accessible_food = available.iter().zip(&routes)
+                .filter(|(_, route)| route.is_some()).map(|(&(food, _), _)| food).sum();
+            if can_feed_all(self.population, self.ledger().food.stored, accessible_food) {
+                wood
+            } else {
+                FoodFirst
+            }
+        } else {
+            wood
+        };
+        CampSupplyTraces { food: trace(false), wood }
     }
 
     fn route_points(&self, parents: &[Option<usize>; CELLS], mut index: usize) -> CampRoute {
@@ -359,7 +375,7 @@ impl Settlement {
                 }
             }
             // Confirm everyone can eat before committing work to shelters.
-            if opening.food.stored + report.gathered_food >= u16::from(self.population) {
+            if can_feed_all(self.population, opening.food.stored, report.gathered_food) {
                 // Leave timber in the forest when already covered by stores.
                 let remaining = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
                 let goal = remaining.saturating_sub(opening.wood.stored).min(u16::from(self.population) * 2);
@@ -698,11 +714,18 @@ mod tests {
         let camp = Settlement::found(&lab, X, Y).unwrap();
         let bytes = camp.checkpoint_bytes();
         let saved = lab.checkpoint();
+        assert!(matches!(camp.supply_traces(&lab).food, CampSupply::Open(_)));
+        assert_eq!(camp.supply_traces(&lab).wood, CampSupply::FoodFirst);
+        assert_eq!(camp.checkpoint_bytes(), bytes);
+        assert_eq!(lab.checkpoint(), saved);
         let mut reopened = SurfaceRegion::from_checkpoint(SEED, &saved).unwrap();
         let mut stranded = Settlement::from_checkpoint_bytes(&reopened, &bytes).unwrap();
         assert_eq!(stranded.checkpoint_bytes(), bytes);
         let mut recovered = stranded.clone();
         assert_eq!(lab.drain(X-2,Y).unwrap().removed, 40);
+        assert!(matches!(recovered.supply_traces(&lab).wood, CampSupply::Open(_)));
+        assert_eq!(stranded.supply_traces(&reopened).wood, CampSupply::FoodFirst);
+        assert_eq!(recovered.checkpoint_bytes(), bytes);
         lab.step(Weather::default()).unwrap();
         reopened.step(Weather::default()).unwrap();
 

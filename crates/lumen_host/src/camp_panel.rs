@@ -176,6 +176,7 @@ fn supply_label(supply: demiurge_core::settlement::CampSupply) -> &'static [u8] 
         FloodCut => b"FLOOD CUT",
         RouteCut => b"ROUTE CUT",
         ShelterCap => b"HOMES FULL",
+        FoodFirst => b"FOOD FIRST",
         SiteUnsafe => b"UNSAFE",
         NoResidents => b"NO PEOPLE",
         Unavailable => b"NO DATA",
@@ -468,7 +469,8 @@ mod tests {
     #[test]
     fn supply_captions_fit_width_and_foreground_budget() {
         use demiurge_core::settlement::{CampSupply::*, CampSupplyTraces};
-        let options = [NoStock,FloodCut,RouteCut,ShelterCap,SiteUnsafe,NoResidents,Unavailable];
+        assert_eq!(supply_label(FoodFirst), b"FOOD FIRST");
+        let options = [NoStock,FloodCut,RouteCut,ShelterCap,FoodFirst,SiteUnsafe,NoResidents,Unavailable];
         let mut quads = [[0.;16];MAX_QUADS];
         for a in options {
             for b in options {

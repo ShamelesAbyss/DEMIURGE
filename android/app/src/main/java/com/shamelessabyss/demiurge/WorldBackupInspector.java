@@ -65,6 +65,27 @@ final class WorldBackupInspector {
         return width >= Math.round(184 * density) && height >= minWorld + row ? row : 0;
     }
 
+    static final int ACTIVE_WORLD_ROW = 0;
+
+    static String[] worldListLabels(String[] namedWorlds) {
+        String[] labels = new String[namedWorlds.length + 1];
+        labels[ACTIVE_WORLD_ROW] = "Active world info";
+        for (int i = 0; i < namedWorlds.length; i++) labels[i + 1] = "Copy: " + namedWorlds[i];
+        return labels;
+    }
+
+    static int namedCopyIndex(int row, int count) {
+        return row > ACTIVE_WORLD_ROW && row <= count ? row - 1 : -1;
+    }
+
+    static String activeWorldMessage(Inspection info) {
+        String overview = info != null && info.checkedPayload != null
+                ? info.summary.trim() : "The active world could not be read.";
+        return overview + "\n\nPAINT: R0 paints one tile. R1 paints up to 5 tiles. R2 paints up to 13 tiles. "
+                + "Select Water, Forest or Lava to find the Paint button; tap it to cycle the radius. "
+                + "Water and Lava inside the Surface Lab keep their one-tile behavior.";
+    }
+
     static final String RECOVERY_TITLE = "Previous world · Recovery";
     static final String RECOVERY_EXPLANATION =
             "The game keeps one automatic recovery copy when you replace a world. "
