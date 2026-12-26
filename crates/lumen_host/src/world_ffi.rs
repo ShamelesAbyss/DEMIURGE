@@ -1708,6 +1708,7 @@ mod tests {
             let ids = core::slice::from_raw_parts(first.terrain, n);
             assert!(ids.iter().all(|id| (32..=40).contains(id)
                 || crate::terrain_atlas::FOREST_VARIANT_IDS.contains(id)
+                || crate::terrain_atlas::MEADOW_DISPLAY_IDS.contains(id)
                 || crate::terrain_atlas::FOREST_SAPLING_IDS.contains(id) || crate::shoreline_atlas::is_shore(*id)));
             assert!(ids.iter().any(|id| *id != ids[0]), "initial camera must show distinct biomes");
             assert!(core::slice::from_raw_parts(first.lights, n).iter().all(|x| *x == 15));

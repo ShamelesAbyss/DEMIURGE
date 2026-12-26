@@ -7,6 +7,9 @@ const COLUMNS: usize = 16;
 const INTERIOR: usize = 24;
 const GUTTER: usize = 2;
 // 32–40 biome material, 41–43 reactions, 48–57 fauna, 60–61 camp.
+const GRASS_BASE_ID: i16 = 35;
+// Decorative meadow pigments, not additional simulation terrain.
+pub(crate) const MEADOW_DISPLAY_IDS: [i16; 3] = [104, 105, 106];
 pub const FOREST_BASE_ID: i16 = 36;
 pub const HILLS_BASE_ID: i16 = 37;
 pub const HILL_VARIANT_IDS: [i16; 3] = [76, 77, 78];
@@ -43,17 +46,31 @@ fn forest_display_id(seed: u64, x: u32, y: u32) -> i16 {
     if (n>>24)&7==4 { FOREST_SAPLING_IDS[v] } else { FOREST_DISPLAY_IDS[v] }
 }
 
+fn meadow_display_id(seed: u64, x: usize, y: usize) -> i16 {
+    let salt = seed as u32 ^ ((seed >> 32) as u32).rotate_left(11) ^ 0xe1a5_bd6e;
+    // Interpolate a six-cell lattice: neighboring accents can form loose patches,
+    // with neither camera-relative variation nor hard grid-aligned clumps.
+    let (gx, gy) = (x / 6, y / 6);
+    let (fx, fy) = (x % 6, y % 6);
+    let low = usize::from(hash(gx,gy,salt)) * (6-fx) + usize::from(hash(gx+1,gy,salt)) * fx;
+    let high = usize::from(hash(gx,gy+1,salt)) * (6-fx) + usize::from(hash(gx+1,gy+1,salt)) * fx;
+    if (low * (6-fy) + high * fy) / 36 < 145 { return GRASS_BASE_ID; }
+    MEADOW_DISPLAY_IDS[usize::from(hash(x,y,salt ^ 0x563f_441b)) % MEADOW_DISPLAY_IDS.len()]
+}
+
 /// Only mutate the final render packet, after authoritative surface overlays.
 pub(crate) fn apply_terrain_display_variants(seed: u64, x: u16, y: u16, cols: u16, ids: &mut [i16]) {
     use crate::surface_overlay::{ASH_ID, ASH_DISPLAY_IDS, FIRE_ID, FIRE_DISPLAY_IDS};
     debug_assert!(cols > 0);
     let width = usize::from(cols);
     for (i,id) in ids.iter_mut().enumerate() {
-        if !matches!(*id, FOREST_BASE_ID | HILLS_BASE_ID | ASH_ID | FIRE_ID) { continue; }
+        if !matches!(*id, GRASS_BASE_ID | FOREST_BASE_ID | HILLS_BASE_ID | ASH_ID | FIRE_ID) { continue; }
         let x = u32::from(x) + (i % width) as u32;
         let y = u32::from(y) + (i / width) as u32;
         if *id == FOREST_BASE_ID {
             *id = forest_display_id(seed,x,y);
+        } else if *id == GRASS_BASE_ID {
+            *id = meadow_display_id(seed,x as usize,y as usize);
         } else if *id == FIRE_ID {
             let salt = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(17) ^ 0x99c2_b4ef;
             *id = FIRE_DISPLAY_IDS[usize::from(hash(x as usize,y as usize,salt) >> 6)];
@@ -183,10 +200,14 @@ fn forest_variant(x: usize,y: usize,v: usize) -> Color {
 
 /// Open meadow: the upper blade color and lee pockets distinguish fine
 /// grasses from the forest's overlapping canopy islands.
-fn meadow(x: usize, y: usize, soft: i32, fine: i32, grain: i32) -> Color {
+fn meadow_wash(x: usize, y: usize, soft: i32, grain: i32) -> Color {
     let sun=field(x,y,6,1249);
     let wind=field(x,y,8,1291);
-    let wash=blend([73,116,58],[155,183,88],136+((2*sun+wind+soft)/4-128)/3+(grain-127)/21);
+    blend([73,116,58],[155,183,88],136+((2*sun+wind+soft)/4-128)/3+(grain-127)/21)
+}
+
+fn meadow(x: usize, y: usize, soft: i32, fine: i32, grain: i32) -> Color {
+    let wash=meadow_wash(x,y,soft,grain);
     for (cx,cy,lean) in [(5,6,-1),(17,14,1),(9,20,1)] {
         let dx=x as i32-cx;
         let dy=y as i32-cy;
@@ -196,6 +217,28 @@ fn meadow(x: usize, y: usize, soft: i32, fine: i32, grain: i32) -> Color {
         }
     }
     wash
+}
+
+/// Move the tuft silhouettes inside the same meadow wash. Preserve the two
+/// source edge rings and keep differences subtle enough for adjacent terrain.
+fn meadow_variant(x: usize, y: usize, k: usize) -> Color {
+    let base = pixel(Terrain::Grass,x,y);
+    if x.min(y).min(23-x).min(23-y) < 2 { return base; }
+    let seed = Terrain::Grass as u32 + 17;
+    let wash = meadow_wash(x,y,field(x,y,8,seed+29),i32::from(hash(x,y,seed)));
+    let (px,py)=(x as i32,y as i32);
+    let (dx,dy)=(px-[9,15,12][k],py-[14,10,16][k]);
+    let skirt = (88-3*dx*dx/2-2*dy*dy).max(0);
+    let edge = x.min(y).min(23-x).min(23-y);
+    let strength = skirt.min((edge as i32-1)*13);
+    let color = blend(wash,[[159,168,92],[82,130,82],[146,170,104]][k],strength);
+    let stems=[[(7,11,1),(13,17,-1),(19,8,1)],[(7,17,-1),(16,9,-1),(19,19,1)],[(5,10,1),(11,13,1),(17,18,-1)]];
+    for (cx,cy,lean) in stems[k] {
+        let (dx,dy)=(px-cx,py-cy);
+        if dy==0 && dx.abs()<2 {return blend(color,[64,97,51],88);}
+        if (dx==0 && dy==-1) || (dx==lean && dy==-2) {return blend(color,[192,194,108],64);}
+    }
+    color
 }
 
 /// Warm sunlit shoulders fall away into cooler, muted ochre lee slopes.
@@ -436,7 +479,8 @@ pub fn compose_terrain_atlas(rgba: &mut [u8]) -> bool {
     let variants = FOREST_VARIANT_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s+1,false));
     let saplings = FOREST_SAPLING_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s,true));
     let terraces = HILL_VARIANT_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Hills,s+1,false));
-    for (id, terrain, variant, sapling) in originals.chain(variants).chain(saplings).chain(terraces) {
+    let meadows = MEADOW_DISPLAY_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Grass,s+1,false));
+    for (id, terrain, variant, sapling) in originals.chain(variants).chain(saplings).chain(terraces).chain(meadows) {
         let ox = (id % COLUMNS) * STRIDE;
         let oy = (id / COLUMNS) * STRIDE;
         for ay in 0..STRIDE {
@@ -445,6 +489,7 @@ pub fn compose_terrain_atlas(rgba: &mut [u8]) -> bool {
                 let x = ax.saturating_sub(GUTTER).min(INTERIOR - 1);
                 let [r, g, b] = if sapling { forest_sapling(x,y,variant) }
                     else if variant == 0 { pixel(terrain,x,y) }
+                    else if matches!(terrain,Terrain::Grass) { meadow_variant(x,y,variant-1) }
                     else if matches!(terrain,Terrain::Hills) { highland_variant(x,y,variant-1) }
                     else { forest_variant(x,y,variant) };
                 let p = ((oy + ay) * WIDTH + ox + ax) * 4;
@@ -519,7 +564,7 @@ mod tests {
             assert_eq!(a[(row+2)*12+2..(row+3)*12],b[row*10..(row+1)*10]);
         }
         for id in HILL_DISPLAY_IDS { assert!(a.contains(&id)); }
-        let mut unaffected = [32,33,34,35,38,39,40,43,62,69];
+        let mut unaffected = [32,33,34,38,39,40,43,62,69];
         let old = unaffected;
         apply_terrain_display_variants(4507,124,118,12,&mut unaffected);
         assert_eq!(unaffected,old);
@@ -535,7 +580,7 @@ mod tests {
             for x in 0..WIDTH {
                 let id = ((y / STRIDE) * COLUMNS + x / STRIDE) as i16;
                 let value = rgba_at(&out, x, y);
-                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) || FOREST_SAPLING_IDS.contains(&id) || HILL_VARIANT_IDS.contains(&id) {
+                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) || FOREST_SAPLING_IDS.contains(&id) || HILL_VARIANT_IDS.contains(&id) || MEADOW_DISPLAY_IDS.contains(&id) {
                     assert_eq!(value[3], 255);
                 } else {
                     assert_eq!(value, rgba_at(&initial, x, y));
@@ -547,7 +592,7 @@ mod tests {
     #[test]
     fn gutters_match_all_edges_and_corners() {
         let out = atlas();
-        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS).chain(FOREST_SAPLING_IDS).chain(HILL_VARIANT_IDS) {
+        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS).chain(FOREST_SAPLING_IDS).chain(HILL_VARIANT_IDS).chain(MEADOW_DISPLAY_IDS) {
             for y in 0..STRIDE {
                 for x in 0..STRIDE {
                     assert_eq!(
@@ -589,7 +634,8 @@ mod tests {
         assert!((85..181).contains(&sparse));
         let mut scene=[32,33,35,36,37,40,41,42,43];
         apply_terrain_display_variants(4507,26,42,9,&mut scene);
-        assert_eq!([scene[0],scene[1],scene[2],scene[5],scene[8]], [32,33,35,40,43]);
+        assert_eq!([scene[0],scene[1],scene[5],scene[8]], [32,33,40,43]);
+        assert!(scene[2]==GRASS_BASE_ID || MEADOW_DISPLAY_IDS.contains(&scene[2]));
         assert!(HILL_DISPLAY_IDS.contains(&scene[4]));
         assert!(FOREST_DISPLAY_IDS.contains(&forest_canopy_display_id(scene[3])));
     }
@@ -676,7 +722,8 @@ fn ash_variants_are_world_anchored_and_preserve_other_reactions() {
     let mut control = [FIRE_ID, COOLED_STONE_ID, 40, 35];
     apply_terrain_display_variants(4507,250,210,4,&mut control);
     assert!(crate::surface_overlay::FIRE_DISPLAY_IDS.contains(&control[0]));
-    assert_eq!(&control[1..], &[COOLED_STONE_ID, 40, 35]);
+    assert_eq!(&control[1..3], &[COOLED_STONE_ID, 40]);
+    assert!(control[3]==GRASS_BASE_ID || MEADOW_DISPLAY_IDS.contains(&control[3]));
 }
 
 #[cfg(test)]
@@ -689,4 +736,33 @@ fn active_fire_variants_are_world_anchored() {
     let mut crop = [FIRE_ID; 16];
     apply_terrain_display_variants(4507, 253, 212, 4, &mut crop);
     for y in 0..4 { assert_eq!(&crop[y*4..y*4+4], &all[(y+2)*8+3..(y+2)*8+7]); }
+}
+
+#[cfg(test)]
+#[test]
+fn meadow_variants_follow_world_and_match_base_perimeter() {
+    let mut wide = [GRASS_BASE_ID; 36*28];
+    apply_terrain_display_variants(4507,240,242,36,&mut wide);
+    for id in [GRASS_BASE_ID,104,105,106] { assert!(wide.contains(&id)); }
+    let mut crop = [GRASS_BASE_ID; 14*12];
+    apply_terrain_display_variants(4507,245,247,14,&mut crop);
+    for y in 0..12 {
+        assert_eq!(&crop[y*14..(y+1)*14],&wide[(y+5)*36+5..(y+5)*36+19]);
+    }
+    let mut a = vec![0; WIDTH * HEIGHT * 4];
+    assert!(compose_terrain_atlas(&mut a));
+    let pixel=|id: i16, x, y| {
+        let id=id as usize;
+        let p=((id/COLUMNS*STRIDE+y)*WIDTH + id%COLUMNS*STRIDE+x)*4;
+        &a[p..p+4]
+    };
+    for id in MEADOW_DISPLAY_IDS {
+        let mut different = 0;
+        for y in 0..STRIDE { for x in 0..STRIDE {
+            let changed = pixel(id,x,y) != pixel(GRASS_BASE_ID,x,y);
+            if x.min(y).min(STRIDE-1-x).min(STRIDE-1-y)<4 { assert!(!changed); }
+            different+=usize::from(changed);
+        }}
+        assert!(different>80);
+    }
 }
