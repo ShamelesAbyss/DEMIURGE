@@ -164,7 +164,7 @@ fn letter(c:u8)->[u16;7] {
         b'V'=>[17,17,17,17,17,10,4], b'W'=>[17,17,17,21,21,21,10],
         b'I'=>[14,4,4,4,4,4,14], b'M'=>[17,27,21,21,17,17,17],
         b'U'=>[17,17,17,17,17,17,14], b'X'=>[17,17,10,4,10,17,17],
-        b'1'=>[4,12,4,4,4,4,14], b'2'=>[14,17,1,2,4,8,31], b'5'=>[31,16,30,1,1,17,14],
+        b'0'=>[14,17,19,21,25,17,14], b'1'=>[4,12,4,4,4,4,14], b'2'=>[14,17,1,2,4,8,31], b'5'=>[31,16,30,1,1,17,14],
         _=>[0;7],
     }
 }
@@ -215,6 +215,58 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
     }
 }
 
+// The added Paint chip never splits, shifts, or overlaps an existing button.
+fn paint_chip(width: i32, height: i32, selected: u8) -> Option<Rect> {
+    if !(1..=3).contains(&selected) || width < 220 || height < 220 { return None; }
+    let l = layout(width, height)?;
+    let drain = l.buttons[usize::from(TOOL_DRAIN)];
+    let (x0, y0, bw, bh) = if drain.y1 <= l.buttons[0].y0 {
+        (drain.x1 + 3, drain.y0, l.bw.max(44), l.bh)
+    } else {
+        let bw = l.bw.clamp(48, 68);
+        (l.panel.x1 - bw, l.panel.y0 - 51, bw, 48)
+    };
+    (x0 >= 0 && x0 + bw <= width && y0 >= 0 && y0 + bh <= height).then_some(Rect {
+        x0, y0, x1: x0 + bw, y1: y0 + bh,
+    })
+}
+
+pub(crate) fn hit_paint_chip(width: i32, height: i32, selected: u8, x: f32, y: f32) -> bool {
+    paint_chip(width, height, selected).is_some_and(|b| b.contains(x, y))
+}
+
+fn emit_paint_chip(b: Rect, radius: u8, writer: &mut Writer<'_>) {
+    writer.solid(b, AMBER);
+    writer.solid(b.inset(1), BUTTON);
+    let bw = b.x1 - b.x0;
+    let bh = b.y1 - b.y0;
+    let upper = b"PAINT";
+    let label = [b'R', b'0' + radius];
+    let top = b.y0 + (bh - 25) / 2;
+    for (i, &ch) in upper.iter().enumerate() {
+        writer.pattern(b.x0 + (bw - 29) / 2 + i as i32 * 6, top, 1, 5, &letter(ch), LABEL);
+    }
+    for (i, &ch) in label.iter().enumerate() {
+        writer.pattern(b.x0 + (bw - 22) / 2 + i as i32 * 12, top + 11, 2, 5, &letter(ch), AMBER);
+    }
+}
+
+pub(crate) fn paint_chip_quads(width: i32, height: i32, selected: u8, radius: u8) -> usize {
+    let Some(b) = paint_chip(width, height, selected) else { return 0; };
+    let mut writer = Writer { out: None, count: 0 };
+    emit_paint_chip(b, radius, &mut writer);
+    writer.count
+}
+
+pub(crate) fn compose_paint_chip(width: i32, height: i32, selected: u8, radius: u8,
+    out: &mut [[f32;16]]) -> usize {
+    let Some(b) = paint_chip(width, height, selected) else { return 0; };
+    if out.len() < paint_chip_quads(width, height, selected, radius) { return 0; }
+    let mut writer = Writer { out: Some(out), count: 0 };
+    emit_paint_chip(b, radius, &mut writer);
+    writer.count
+}
+
 pub(crate) fn quad_count(width:i32,height:i32,selected:u8,rate:Option<SimRate>)->usize {
     let Some(l)=layout(width,height) else {return 0};
     if !is_selectable(selected) {return 0;}
@@ -239,6 +291,30 @@ pub fn compose(width:i32,height:i32,selected:u8,rate:Option<SimRate>,out:&mut [[
 mod tests {
     use super::*;
     fn border(b:Rect)->[f32;4] {[b.x0 as f32,b.y0 as f32,b.x1 as f32,b.y1 as f32]}
+
+    #[test]
+    fn paint_chip_retains_all_existing_hit_rectangles_and_stays_in_bounds() {
+        for (w,h) in [(220,288),(288,640),(320,240),(588,1174),(1076,1635),(2076,2152),(2400,320)] {
+            let l = layout(w,h).unwrap();
+            let chip = paint_chip(w,h,1).unwrap();
+            let x = (chip.x0+chip.x1) as f32 / 2.;
+            let y = (chip.y0+chip.y1) as f32 / 2.;
+            assert!(hit_paint_chip(w,h,1,x,y));
+            assert!(!hit_paint_chip(w,h,0,x,y));
+            for (i,b) in l.buttons.iter().enumerate() {
+                assert!(chip.x1 <= b.x0 || chip.x0 >= b.x1 || chip.y1 <= b.y0 || chip.y0 >= b.y1);
+                assert_eq!(hit(w,h,(b.x0+b.x1) as f32/2.,(b.y0+b.y1) as f32/2.),Some(Some(i as u8)));
+            }
+            let mut a = [[0.;16];100];
+            let mut b = a;
+            let n = compose_paint_chip(w,h,1,1,&mut a);
+            assert_eq!(n, paint_chip_quads(w,h,1,1));
+            assert!(n > 10);
+            let m = compose_paint_chip(w,h,1,2,&mut b);
+            assert_ne!(&a[..n],&b[..m]);
+            assert!(a[..n].iter().all(|q| q[0]>=0. && q[1]>=0. && q[2]<=w as f32 && q[3]<=h as f32));
+        }
+    }
 
     #[test]
     fn selected_label_fits_its_button_without_changing_hit_rectangles() {
