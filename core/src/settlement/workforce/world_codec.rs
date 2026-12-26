@@ -1,0 +1,84 @@
+//! Detached whole-world workforce saves; never read by the live Android host.
+use super::{Workforce, WorkforceBytesError, MAX_WORKFORCE_BYTES};
+use crate::{
+    settlement_snapshot::{self, WorldSnapshotError, MAX_WORLD_SNAPSHOT_BYTES},
+    surface_region::SurfaceRegion,
+    terrain_edits::{TerrainEdits, terrain_edit_snapshot::crc32},
+    wildlife_grid::WildlifeGrid,
+};
+
+const MAGIC: &[u8; 4] = b"DRW1";
+const HEADER: usize = 12;
+const CRC: usize = 4;
+pub const MAX_RESIDENT_WORLD_BYTES: usize =
+    HEADER + MAX_WORLD_SNAPSHOT_BYTES + MAX_WORKFORCE_BYTES + CRC;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResidentWorldBytesError {
+    Envelope,
+    Integrity,
+    World(WorldSnapshotError),
+    Roster(WorkforceBytesError),
+    SettlementMismatch,
+}
+
+pub struct RestoredResidentWorld {
+    pub terrain: TerrainEdits,
+    pub region: SurfaceRegion,
+    pub wildlife: WildlifeGrid,
+    pub workforce: Workforce,
+}
+
+pub fn snapshot_resident_world(
+    terrain: &TerrainEdits,
+    region: &SurfaceRegion,
+    wildlife: &WildlifeGrid,
+    workforce: &Workforce,
+) -> Result<Vec<u8>, ResidentWorldBytesError> {
+    let world = settlement_snapshot::snapshot(terrain, region, wildlife, workforce.settlement())
+        .map_err(ResidentWorldBytesError::World)?;
+    let roster = workforce.snapshot_bytes();
+    let mut out = Vec::with_capacity(HEADER + world.len() + roster.len() + CRC);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&(world.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(roster.len() as u32).to_le_bytes());
+    out.extend_from_slice(&world);
+    out.extend_from_slice(&roster);
+    out.extend_from_slice(&crc32(&out).to_le_bytes());
+    Ok(out)
+}
+
+pub fn restore_resident_world(bytes: &[u8]) -> Result<RestoredResidentWorld, ResidentWorldBytesError> {
+    use ResidentWorldBytesError as E;
+    if !(HEADER + 8 + CRC..=MAX_RESIDENT_WORLD_BYTES).contains(&bytes.len())
+        || !bytes.starts_with(MAGIC)
+    {
+        return Err(E::Envelope);
+    }
+    let world_len = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let roster_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let end = bytes.len() - CRC;
+    if !(4..=MAX_WORLD_SNAPSHOT_BYTES).contains(&world_len)
+        || !(4..=MAX_WORKFORCE_BYTES).contains(&roster_len)
+        || world_len + roster_len != end - HEADER
+    {
+        return Err(E::Envelope);
+    }
+    let boundary = HEADER + world_len;
+    let world = &bytes[HEADER..boundary];
+    let roster = &bytes[boundary..end];
+    if !world.starts_with(b"DME3") || !roster.starts_with(b"DWF1") {
+        return Err(E::Envelope);
+    }
+    if crc32(&bytes[..end]) != u32::from_le_bytes(bytes[end..].try_into().unwrap()) {
+        return Err(E::Integrity);
+    }
+    let restored = settlement_snapshot::restore(world).map_err(E::World)?;
+    let (region, wildlife) = restored.lab.experiment.ok_or(E::Envelope)?;
+    let camp = restored.camp.ok_or(E::Envelope)?;
+    let workforce = Workforce::restore_bytes(&region, roster).map_err(E::Roster)?;
+    if camp.checkpoint_bytes() != workforce.settlement().checkpoint_bytes() {
+        return Err(E::SettlementMismatch);
+    }
+    Ok(RestoredResidentWorld { terrain: restored.lab.terrain, region, wildlife, workforce })
+}

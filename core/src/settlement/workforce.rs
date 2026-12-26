@@ -6,6 +6,7 @@ use super::{capacity, passable, Settlement, SettlementCheckpointError, Settlemen
     SettlementTick, SurfaceRegion, CENTER, FOUNDER_POP, MAX_HOUSES,
     POP_PER_HOUSE, SETTLEMENT_CHECKPOINT_BYTES, WOOD_PER_HOUSE};
 
+pub mod world_codec;
 mod codec;
 pub use codec::{MAX_WORKFORCE_BYTES, WorkforceBytesError};
 
@@ -241,7 +242,7 @@ mod tests {
         let mut broken=saved.clone();
         broken.next_id=2;
         assert_eq!(Workforce::restore(broken,&lab),Err(WorkforceError::InvalidRoster));
-        let mut other_lab=SurfaceRegion::from_checkpoint(SEED,&lab.checkpoint()).unwrap();
+        let other_lab=SurfaceRegion::from_checkpoint(SEED,&lab.checkpoint()).unwrap();
         let mut wildlife=WildlifeGrid::new(SEED,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
         for _ in 0..lab.tick_count() { wildlife.step(|_,_|true).unwrap(); }
         let old=settlement_snapshot::snapshot(&terrain,&lab,&wildlife,people.settlement()).unwrap();
@@ -253,10 +254,40 @@ mod tests {
         let path=disk.0.join("camp.dwf1");
         fs::write(&path,&bytes).unwrap();
         let loaded=fs::read(&path).unwrap();
-        let mut other=Workforce::restore_bytes(&other_lab,&loaded).unwrap();
+        let other=Workforce::restore_bytes(&other_lab,&loaded).unwrap();
         assert_eq!(people.checkpoint(),other.checkpoint());
         assert_eq!(other.snapshot_bytes(), bytes);
         assert_eq!(settlement_snapshot::restore(&old).unwrap().camp.unwrap().checkpoint_bytes(),saved.settlement);
+
+        use super::world_codec::{snapshot_resident_world,restore_resident_world,ResidentWorldBytesError};
+        let all=snapshot_resident_world(&terrain,&lab,&wildlife,&people).unwrap();
+        assert_eq!(&all[12..12+old.len()],old.as_slice());
+        assert_eq!(&all[12+old.len()..all.len()-4],bytes.as_slice());
+        assert!(settlement_snapshot::restore(&all).is_err());
+        assert!(restore_resident_world(&old).is_err());
+        let path=disk.0.join("world.drw1");
+        fs::write(&path,&all).unwrap();
+        let reopened=restore_resident_world(&fs::read(&path).unwrap()).unwrap();
+        let mut other_lab=reopened.region;
+        let mut other=reopened.workforce;
+        let mut other_wild=reopened.wildlife;
+        assert_eq!(all,snapshot_resident_world(&reopened.terrain,&other_lab,&other_wild,&other).unwrap());
+        for n in 0..all.len() { assert!(restore_resident_world(&all[..n]).is_err()); }
+        let mut extra=all.clone(); extra.push(0);
+        assert!(matches!(restore_resident_world(&extra),Err(ResidentWorldBytesError::Envelope)));
+        let mut tampered=all.clone(); tampered[20]^=1;
+        assert!(matches!(restore_resident_world(&tampered),Err(ResidentWorldBytesError::Integrity)));
+        // An independently valid camp at the same seed, location and tick
+        // has a different ledger (found after the three simulated days).
+        let alternate=Settlement::found(&lab,X,Y).unwrap();
+        let alternate=settlement_snapshot::snapshot(&terrain,&lab,&wildlife,&alternate).unwrap();
+        assert_eq!(alternate.len(),old.len());
+        let mut mismatched=all.clone();
+        mismatched[12..12+old.len()].copy_from_slice(&alternate);
+        let end=mismatched.len()-4;
+        let sum=crate::terrain_edits::terrain_edit_snapshot::crc32(&mismatched[..end]);
+        mismatched[end..].copy_from_slice(&sum.to_le_bytes());
+        assert!(matches!(restore_resident_world(&mismatched),Err(ResidentWorldBytesError::SettlementMismatch)));
 
         let mut born=Vec::new();
         for _ in 0..12 {
@@ -269,6 +300,10 @@ mod tests {
             assert_eq!(actual,other.step(&other_lab).unwrap());
             assert_eq!(people.checkpoint(),other.checkpoint());
             assert_eq!(people.snapshot_bytes(),other.snapshot_bytes());
+            wildlife.step(|_,_|true).unwrap();
+            other_wild.step(|_,_|true).unwrap();
+            assert_eq!(snapshot_resident_world(&terrain,&lab,&wildlife,&people).unwrap(),
+                snapshot_resident_world(&reopened.terrain,&other_lab,&other_wild,&other).unwrap());
             if let Some(id)=actual.birth {
                 assert_eq!(overflow.step(&lab),Err(WorkforceError::IdExhausted));
                 assert_eq!(overflow.checkpoint(),spent_ids);
@@ -287,6 +322,10 @@ mod tests {
             assert_eq!(actual,other.step(&other_lab).unwrap());
             assert_eq!(people.checkpoint(),other.checkpoint());
             assert_eq!(people.snapshot_bytes(),other.snapshot_bytes());
+            wildlife.step(|_,_|true).unwrap();
+            other_wild.step(|_,_|true).unwrap();
+            assert_eq!(snapshot_resident_world(&terrain,&lab,&wildlife,&people).unwrap(),
+                snapshot_resident_world(&reopened.terrain,&other_lab,&other_wild,&other).unwrap());
             losses.extend(actual.deaths);
             let ledger=people.settlement().ledger();
             assert!(ledger.food.balanced() && ledger.wood.balanced());
