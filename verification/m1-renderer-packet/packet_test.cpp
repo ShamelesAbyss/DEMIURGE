@@ -1,0 +1,85 @@
+#include "render_packet.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+extern "C" {
+struct DmWorld;
+struct DmWorldPacket {
+    const std::int16_t* terrain;
+    const std::uint8_t* lights;
+    std::uint64_t revision;
+    std::int32_t cols, rows;
+    float origin_x, origin_y, pitch;
+};
+DmWorld* dm_world_create();
+void dm_world_destroy(DmWorld*);
+std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
+std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
+std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
+std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
+}
+
+using namespace demiurge::wire;
+static_assert(kMaxBytes == 118832);
+static_assert(sizeof(DmWorldPacket) == 48);
+
+void generated_round_trip(DmWorld* world, int w, int h) {
+    Frame decoded;
+    std::array<float, kMaxQuads * kFloatLanes> hud{};
+    std::array<std::int32_t, kMaxQuads> flags{};
+    const auto quads = dm_world_toolbar(world, w, h, hud.data(), flags.data(), kMaxQuads);
+    assert(quads > 0);
+    DmWorldPacket packet{};
+    assert(dm_world_frame(world, w, h, &packet));
+    const Meta m{unsigned(w), unsigned(h), unsigned(packet.cols), unsigned(packet.rows), unsigned(quads),
+                 packet.origin_x, packet.origin_y, packet.pitch, packet.revision};
+    std::vector<std::uint8_t> storage(kMaxBytes + 2, 0xcc);
+    auto* wire = storage.data() + 1; // an IPC buffer need not be native-aligned
+    const auto used = encode(m, packet.terrain, packet.lights, hud.data(), flags.data(), wire, kMaxBytes);
+    assert(used > 0 && used == byte_count(m));
+    assert(storage.front() == 0xcc && storage[used + 1] == 0xcc);
+    assert(decode(wire, used, decoded));
+    assert(decoded.meta.width == m.width && decoded.meta.height == m.height);
+    assert(decoded.meta.cols == m.cols && decoded.meta.rows == m.rows);
+    assert(decoded.meta.quads == m.quads && decoded.meta.revision == m.revision);
+    assert(decoded.meta.origin_x == m.origin_x && decoded.meta.origin_y == m.origin_y &&
+           decoded.meta.pitch == m.pitch);
+    assert(std::equal(packet.terrain, packet.terrain + m.cols*m.rows, decoded.terrain.data()));
+    assert(std::equal(packet.lights, packet.lights + m.cols*m.rows, decoded.lights.data()));
+    assert(std::equal(hud.data(), hud.data() + quads*kFloatLanes, decoded.foreground.data()));
+    assert(std::equal(flags.data(), flags.data() + quads, decoded.flags.data()));
+
+    assert(!decode(wire, used - 1, decoded) && !decoded.meta.revision);
+    assert(!decode(wire, used + 1, decoded));
+    assert(!decode(nullptr, used, decoded));
+    const auto reject = [&](unsigned offset, std::uint32_t replacement) {
+        const auto original = u32(wire + offset);
+        put32(wire + offset, replacement);
+        assert(!decode(wire, used, decoded) && !decoded.meta.revision);
+        put32(wire + offset, original);
+    };
+    reject(0, 0); reject(16, 0xffffffff); reject(24, kMaxQuads + 1);
+    reject(28, 0x7f800000); reject(36, 0x7fc00000);
+    reject(kHeaderBytes, 0x00001000);
+    reject(kHeaderBytes + m.cols*m.rows*3, 0x7f800000);
+    reject(kHeaderBytes + m.cols*m.rows*3 + 64, 2);
+    assert(decode(wire, used, decoded));
+    assert(!encode(m, packet.terrain, packet.lights, hud.data(), flags.data(), wire, used - 1));
+    assert(decode(wire, used, decoded)); // failed encode didn't change the packet
+}
+
+int main() {
+    auto* world = dm_world_create();
+    assert(world);
+    generated_round_trip(world, 1076, 1635);
+    assert(dm_world_pan(world, -120.5f, 150.25f, 2152, 2076));
+    assert(dm_world_zoom(world, 0.7f, 601.f, 800.f, 2152, 2076));
+    generated_round_trip(world, 2152, 2076);
+    assert(dm_world_zoom(world, 1.5f, 150.f, 140.f, 320, 640));
+    generated_round_trip(world, 320, 640);
+    dm_world_destroy(world);
+    std::puts("Real Rust terrain and HUD packets round-trip at three viewports; malformed packets rejected.");
+}

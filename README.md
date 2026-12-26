@@ -16,7 +16,9 @@ An [Android test of code 3](verification/m3-terrain/README.md) confirmed real
 Vulkan pixels, lava painting and persistent terrain paint after a cold reopen.
 Returning from Home still went black on the tested driver. The newer source
 adds [lifecycle diagnostics and a visible recovery notice](docs/M1_WSI_CAPABILITIES.md),
-not an automatic fix. Newer builds have not been device-tested.
+not an automatic fix. Native world state and rendering now have separate
+owners, with a tested [recovery boundary](docs/M1_RENDERER_RECOVERY.md). The
+renderer service is not connected yet; newer builds have not been device-tested.
 
 The Android host now queues [a full lab checkpoint](docs/M4_LAB_CHECKPOINTS.md):
 terrain, fluids, and wildlife. A loaded lab starts paused, and old terrain-only

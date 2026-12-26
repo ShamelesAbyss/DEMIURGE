@@ -1,7 +1,8 @@
 # Restartable renderer after terminal surface retirement
 
-Status: design and an isolated JVM policy test only. The Activity and JNI bridge
-do not use this policy yet. No new Android recovery or performance claim.
+Status: native world/render ownership is split, but still co-located in the
+Activity. The renderer service, IPC dispatch and recovery policy are not connected
+to the Activity. No new Android recovery or performance claim.
 
 ## What failed
 
@@ -31,8 +32,10 @@ Use one app-private bound Android service from the **first** renderer creation,
 with `android:process=":lumen"` and `android:exported="false"`. The service alone
 owns DirectVulkanRenderer, its worker, atlas upload and Vulkan resources. Main
 process owns the existing Rust world, camera, projection, input, checkpoint and
-clock. Split the JNI bridge's current Host at the `dm_world_frame` and
-`dm_world_toolbar` boundary. Generate the procedural atlas independently in the
+clock. The JNI bridge now separates
+`WorldHost` and `RendererHost` at the `dm_world_frame` and `dm_world_toolbar`
+boundary. The existing app path remains same-process and directly lends arrays
+without serializing each frame. Generate the procedural atlas independently in the
 renderer process once; do not send atlas pixels over Binder. Control-thread
 commands marshal render snapshots, never Rust pointers; retain the existing
 renderer mailbox semantics. Current maximum full frame arrays are about 116
@@ -42,6 +45,20 @@ the receiver before native copies. Use one in-flight frame with newest-pending
 coalescing and a finite byte limit; don't enqueue each Choreographer callback.
 No simulation work in the service.
 
+The local `DMR1` packet encodes dimensions, signed projection, revision,
+terrain/light cells and foreground quads explicitly in little endian. Its
+largest valid payload is 118,832 bytes. Decoder scratch is typed and aligned;
+malformed lengths, non-finite geometry, unsupported atlas indices and invalid
+color/texture selectors cannot publish a usable frame. Session and surface
+tokens are transport metadata, not contents of the packet. A future service
+must match the packet dimensions to its active validated attachment and reject
+old or duplicate frame sequences. Packet revision controls terrain caching,
+never proof of display. `RendererFrameMailbox` retains one pending frame and
+one in-flight frame **for the current ticket**. Transport must not accumulate
+unretired Binder work across tickets: invalidate immediately, drain or retire
+the previous channel before dispatching to a replacement, and suppress stale
+acks. No transport copy or benchmark is claimed for the current app.
+
 Surface delivery needs an explicit stop-use contract. Android expects no
 rendering use after `surfaceDestroyed` returns. A fire-and-forget remote detach
 is not sufficient. Close intake immediately; make the renderer control path
@@ -50,6 +67,9 @@ retire the child on failure. If a reliable callback contract cannot be met
 with a Surface transferred from main, evaluate a service-owned SurfaceView
 hosted using SurfaceControlViewHost on supported Android APIs. Neither Binder
 ordering nor a detached window reference proves presentation retirement.
+In the pinned engine, even the return from the native void detach call is not
+a reliable acknowledgement: the bounded wait's result is discarded. Do not
+treat a Binder wrapper returning OK as a strengthened surface-use guarantee.
 
 ## Recovery behavior
 
@@ -84,9 +104,13 @@ lifecycle.
 
 ## Verification
 
-Run `verification/m1-renderer-recovery/run.sh`. It tests stale and duplicate
-callbacks, retained-surface proof arming, exact death before connecting a
-replacement, counter baseline, one attempt per foreground, and timeout.
+- `verification/m1-renderer-recovery/run.sh`: stale and duplicate callbacks,
+  retained-surface proof arming, exact death before reconnect, and timeout.
+- `verification/m1-renderer-mailbox/run.sh`: coalescing, byte cap, ticket and
+  sequence invalidation, strict owner thread, and no proof on transport ack.
+- `verification/m1-renderer-packet/run.sh`: encodes actual Rust terrain and HUD
+  data, round-trips three compact/large viewports through unaligned storage,
+  and rejects malformed input without publishing a frame.
 
 When integrated, verify a retained holder does **not** restart, then force a
 real holder replacement after an accepted present and verify new Vulkan
