@@ -245,6 +245,16 @@ impl SurfaceRegion {
         self.grid.tiles()
     }
 
+    #[cfg(feature = "regional-pilot")]
+    pub(crate) fn replace_tick_tile(&mut self, index: usize, tile: SurfaceTile) {
+        self.grid.tiles_mut()[index] = tile;
+    }
+
+    #[cfg(feature = "regional-pilot")]
+    pub(crate) fn advance_external_tick(&mut self) {
+        self.ticks = self.ticks.checked_add(1).expect("registry prevalidated tick count");
+    }
+
     pub fn tick_count(&self) -> u64 {
         self.ticks
     }

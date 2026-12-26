@@ -142,51 +142,67 @@ impl SurfaceGrid {
     pub fn step(&mut self, weather: Weather) -> SurfaceTick {
         let width = usize::from(self.width);
         let height = usize::from(self.height);
-        let mut report = SurfaceTick {
-            water_before: fluid_total(&self.tiles, Fluid::Water),
-            lava_before: fluid_total(&self.tiles, Fluid::Lava),
-            rain_requested: u64::from(weather.rain_per_tile) * self.tiles.len() as u64,
-            ..SurfaceTick::default()
-        };
-        // A tile made wet at any stage quenches fire for this tick, even if
-        // all of that water subsequently moved, reacted, or evaporated.
-        let mut wet = vec![false; self.tiles.len()];
-
-        for (cell, was_wet) in self.tiles.iter_mut().zip(&mut wet) {
-            let rain = weather.rain_per_tile.min(FLUID_CAPACITY - cell.water);
-            cell.water += rain;
-            report.rain_added += u64::from(rain);
-            *was_wet = cell.water != 0;
-            react(cell, &mut report);
-        }
-        report.rain_rejected = report.rain_requested - report.rain_added;
-
-        // The two independent flow channels inspect only elevations and their
-        // own liquid. Applying one never changes the other's proposals.
-        report.water_moved = flow(&mut self.tiles, width, height, Fluid::Water);
-        report.lava_moved = flow(&mut self.tiles, width, height, Fluid::Lava);
-
-        for (cell, was_wet) in self.tiles.iter_mut().zip(&mut wet) {
-            *was_wet |= cell.water != 0;
-            react(cell, &mut report);
-            let loss = weather.evaporation_per_tile.min(cell.water);
-            cell.water -= loss;
-            report.water_evaporated += u64::from(loss);
-        }
-
-        fire(&mut self.tiles, &wet, width, height, &mut report);
-        report.water_after = fluid_total(&self.tiles, Fluid::Water);
-        report.lava_after = fluid_total(&self.tiles, Fluid::Lava);
-        debug_assert_eq!(
-            report.water_before + report.rain_added,
-            report.water_after + report.steam_generated + report.water_evaporated
-        );
-        debug_assert_eq!(
-            report.lava_before,
-            report.lava_after + report.stone_generated
-        );
-        report
+        step_topology(&mut self.tiles, weather, |i| neighbors(i, width, height), |_, _| false).0
     }
+
+    #[cfg(feature = "regional-pilot")]
+    pub(crate) fn tiles_mut(&mut self) -> &mut [SurfaceTile] { &mut self.tiles }
+}
+
+/// Same tick over any bounded, ascending cardinal topology. Neighbors must be
+/// symmetric and sorted by the canonical index used for allocation ties.
+pub(crate) fn step_topology(
+    tiles: &mut [SurfaceTile],
+    weather: Weather,
+    neighbors_of: impl Fn(usize) -> [Option<usize>; 4],
+    crosses: impl Fn(usize, usize) -> bool,
+) -> (SurfaceTick, u64, u64) {
+    let mut report = SurfaceTick {
+        water_before: fluid_total(tiles, Fluid::Water),
+        lava_before: fluid_total(tiles, Fluid::Lava),
+        rain_requested: u64::from(weather.rain_per_tile) * tiles.len() as u64,
+        ..SurfaceTick::default()
+    };
+    // A tile made wet at any stage quenches fire for this tick, even if
+    // all of that water subsequently moved, reacted, or evaporated.
+    let mut wet = vec![false; tiles.len()];
+
+    for (cell, was_wet) in tiles.iter_mut().zip(&mut wet) {
+        let rain = weather.rain_per_tile.min(FLUID_CAPACITY - cell.water);
+        cell.water += rain;
+        report.rain_added += u64::from(rain);
+        *was_wet = cell.water != 0;
+        react(cell, &mut report);
+    }
+    report.rain_rejected = report.rain_requested - report.rain_added;
+
+    // The two independent flow channels inspect only elevations and their
+    // own liquid. Applying one never changes the other's proposals.
+    let (water_moved, seam_water) = flow(tiles, &neighbors_of, &crosses, Fluid::Water);
+    let (lava_moved, seam_lava) = flow(tiles, &neighbors_of, &crosses, Fluid::Lava);
+    report.water_moved = water_moved;
+    report.lava_moved = lava_moved;
+
+    for (cell, was_wet) in tiles.iter_mut().zip(&mut wet) {
+        *was_wet |= cell.water != 0;
+        react(cell, &mut report);
+        let loss = weather.evaporation_per_tile.min(cell.water);
+        cell.water -= loss;
+        report.water_evaporated += u64::from(loss);
+    }
+
+    fire(tiles, &wet, &neighbors_of, &mut report);
+    report.water_after = fluid_total(tiles, Fluid::Water);
+    report.lava_after = fluid_total(tiles, Fluid::Lava);
+    debug_assert_eq!(
+        report.water_before + report.rain_added,
+        report.water_after + report.steam_generated + report.water_evaporated
+    );
+    debug_assert_eq!(
+        report.lava_before,
+        report.lava_after + report.stone_generated
+    );
+    (report, seam_water, seam_lava)
 }
 
 fn react(tile: &mut SurfaceTile, report: &mut SurfaceTick) {
@@ -251,7 +267,8 @@ struct Proposal {
     amount: u16,
 }
 
-fn flow(cells: &mut [SurfaceTile], width: usize, height: usize, fluid: Fluid) -> u64 {
+fn flow(cells: &mut [SurfaceTile], neighbors_of: &impl Fn(usize) -> [Option<usize>; 4],
+        crosses: &impl Fn(usize, usize) -> bool, fluid: Fluid) -> (u64, u64) {
     let mut offers = vec![None; cells.len()];
     let mut incoming = vec![0u32; cells.len()];
     for (i, source) in cells.iter().enumerate() {
@@ -259,7 +276,7 @@ fn flow(cells: &mut [SurfaceTile], width: usize, height: usize, fluid: Fluid) ->
         if amount == 0 {
             continue;
         }
-        let best = neighbors(i, width, height)
+        let best = neighbors_of(i)
             .into_iter()
             .flatten()
             .filter(|&dst| {
@@ -274,6 +291,7 @@ fn flow(cells: &mut [SurfaceTile], width: usize, height: usize, fluid: Fluid) ->
     }
     let mut deltas = vec![0i32; cells.len()];
     let mut moved = 0;
+    let mut cross_moved = 0;
     for (dst, &total) in incoming.iter().enumerate() {
         if total == 0 {
             continue;
@@ -282,7 +300,7 @@ fn flow(cells: &mut [SurfaceTile], width: usize, height: usize, fluid: Fluid) ->
         // also sending fluid. This intentionally disallows using space freed
         // by outgoing movement until the next tick.
         let cap = u32::from(FLUID_CAPACITY - fluid.amount(&cells[dst])).min(total);
-        let sources = neighbors(dst, width, height)
+        let sources = neighbors_of(dst)
             .into_iter()
             .flatten()
             .filter_map(|src| {
@@ -301,6 +319,7 @@ fn flow(cells: &mut [SurfaceTile], width: usize, height: usize, fluid: Fluid) ->
             deltas[src] -= accepted as i32;
             deltas[dst] += accepted as i32;
             moved += u64::from(accepted);
+            if crosses(src, dst) { cross_moved += u64::from(accepted); }
         }
         debug_assert_eq!(remainder, 0);
     }
@@ -309,14 +328,13 @@ fn flow(cells: &mut [SurfaceTile], width: usize, height: usize, fluid: Fluid) ->
         debug_assert!((0..=i32::from(FLUID_CAPACITY)).contains(&amount));
         fluid.set(tile, amount as u16);
     }
-    moved
+    (moved, cross_moved)
 }
 
 fn fire(
     cells: &mut [SurfaceTile],
     wet: &[bool],
-    width: usize,
-    height: usize,
+    neighbors_of: &impl Fn(usize) -> [Option<usize>; 4],
     report: &mut SurfaceTick,
 ) {
     let sources: Vec<bool> = cells
@@ -339,7 +357,7 @@ fn fire(
     for (i, tile) in cells.iter_mut().enumerate() {
         let next = !wet[i]
             && tile.fuel != 0
-            && (sources[i] || neighbors(i, width, height).into_iter().flatten().any(|n| sources[n]));
+            && (sources[i] || neighbors_of(i).into_iter().flatten().any(|n| sources[n]));
         report.ignited += u32::from(!tile.burning && next);
         report.extinguished += u32::from(tile.burning && !next);
         tile.burning = next;

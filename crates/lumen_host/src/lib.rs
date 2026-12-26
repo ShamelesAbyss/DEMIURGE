@@ -7,6 +7,8 @@ pub mod climate_view;
 pub mod fauna_atlas;
 pub mod fauna_quad;
 pub mod region_wildlife;
+#[cfg(feature = "regional-pilot")]
+pub mod regional_pilot;
 pub mod settlement_atlas;
 pub mod shoreline_atlas;
 pub mod terrain_atlas;

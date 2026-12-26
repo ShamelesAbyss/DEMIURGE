@@ -10,3 +10,6 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 demiurge-core = { path = "../../core" }
+
+[features]
+regional-pilot = ["demiurge-core/regional-pilot"]
