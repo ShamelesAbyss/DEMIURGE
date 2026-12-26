@@ -253,7 +253,7 @@ impl WorldView {
     pub(crate) fn dismiss_wildlife_inspector_at_pixel(
         &mut self, width: i32, height: i32, x: f32, y: f32,
     ) -> bool {
-        if self.wildlife_inspection.is_some() && crate::camp_panel::contains(width, height, x, y) {
+        if self.wildlife_inspection.is_some() && crate::camp_panel::contains_wildlife(width, height, x, y) {
             self.wildlife_inspection = None;
             return true;
         }
@@ -592,6 +592,43 @@ mod tests {
             origin_y: oy,
             tile_pitch: 12.0,
         }
+    }
+
+    #[test]
+    fn actual_camp_harvest_reduces_native_panel_timber_deficit_without_saving() {
+        use demiurge_core::settlement::WOOD_PER_HOUSE;
+        let mut world = WorldView::default();
+        let (x,y) = (264,264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), Biome::Forest).unwrap();
+        world.found_camp(x,y).unwrap();
+        let render_digits = |world: &WorldView| {
+            let mut quads = [[0f32;16]; 1024];
+            let mut flags = [0; 1024];
+            let n = unsafe { crate::world_ffi::dm_world_toolbar(world, 320, 640,
+                quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024) };
+            assert!((1..=1024).contains(&n));
+            let n = n as usize;
+            let camp = quads[..n].iter().find(|q| q[8..12] == [0.67,0.53,0.31,1.]).unwrap();
+            let panel_scale = (camp[2] - camp[0]) / 88.;
+            let row = camp[1] + 35. * panel_scale;
+            let timber = quads[..n].iter().filter(|q| q[0] >= camp[0] + 77.*panel_scale
+                && q[1] >= row && q[3] < camp[3] && q[8..12] == [1.,0.94,0.79,1.])
+                .copied().collect::<Vec<_>>();
+            assert!(!timber.is_empty());
+            timber
+        };
+        let before = world.snapshot_edits();
+        let deficit12 = render_digits(&world);
+        assert_eq!(world.snapshot_edits(), before);
+        assert_eq!(world.camp.as_ref().unwrap().ledger().wood.stored, 0);
+
+        world.step_surface(x,y).unwrap();
+        let after = world.snapshot_edits();
+        let still_needed = WOOD_PER_HOUSE - world.camp.as_ref().unwrap().ledger().wood.stored;
+        assert_eq!(still_needed, 8);
+        assert_ne!(render_digits(&world), deficit12);
+        assert_eq!(world.snapshot_edits(), after);
     }
 
     #[test]

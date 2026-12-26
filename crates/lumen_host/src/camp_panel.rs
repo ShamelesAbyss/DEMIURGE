@@ -2,7 +2,9 @@
 
 pub(crate) const MAX_QUADS: usize = 380;
 const CELLS_W: i32 = 88;
-const CELLS_H: i32 = 34;
+const WILDLIFE_H: i32 = 34;
+const CAMP_H: i32 = 42;
+use demiurge_core::settlement::{MAX_HOUSES, WOOD_PER_HOUSE};
 const BORDER: [f32; 4] = [0.67, 0.53, 0.31, 1.0];
 const PANEL: [f32; 4] = [0.042, 0.057, 0.073, 1.0];
 const LABEL: [f32; 4] = [0.72, 0.78, 0.82, 1.0];
@@ -19,14 +21,14 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(width: i32, height: i32) -> Option<Self> {
+    fn new(width: i32, height: i32, cells_h: i32) -> Option<Self> {
         if !(288..=65_536).contains(&width) || !(220..=65_536).contains(&height) {
             return None;
         }
         // Use the short side as well as the width: a wide, short landscape
         // display must retain room for the world and the bottom toolbar.
         let scale = ((width - 24) / CELLS_W)
-            .min((height / 2 - 12) / CELLS_H)
+            .min((height / 2 - 12) / cells_h)
             .clamp(2, 6);
         let x = (width - CELLS_W * scale) / 2;
         let y = (width.min(height) / 30).clamp(9, 28);
@@ -39,10 +41,18 @@ impl Layout {
 }
 
 pub(crate) fn contains(width: i32, height: i32, x: f32, y: f32) -> bool {
-    let Some(l) = Layout::new(width, height) else {
+    contains_card(width, height, x, y, CAMP_H)
+}
+
+pub(crate) fn contains_wildlife(width: i32, height: i32, x: f32, y: f32) -> bool {
+    contains_card(width, height, x, y, WILDLIFE_H)
+}
+
+fn contains_card(width: i32, height: i32, x: f32, y: f32, cells_h: i32) -> bool {
+    let Some(l) = Layout::new(width, height, cells_h) else {
         return false;
     };
-    let (right, bottom) = l.pt(CELLS_W, CELLS_H);
+    let (right, bottom) = l.pt(CELLS_W, cells_h);
     x >= l.x as f32 && x < right as f32 && y >= l.y as f32 && y < bottom as f32
 }
 
@@ -184,10 +194,21 @@ fn drain_hint(status: &[u8], traces: Option<demiurge_core::settlement::CampSuppl
     }
 }
 
+/// Compare available timber to the existing automatic shelter cost. This
+/// says nothing about next-tick access, food, safety, or completion.
+fn next_home(population: u8, houses: u8, wood: u16) -> (&'static [u8], Option<u16>) {
+    if houses >= MAX_HOUSES { return (b"HOMES FULL", None); }
+    if population == 0 { return (b"NO PEOPLE", None); }
+    match WOOD_PER_HOUSE.saturating_sub(wood) {
+        0 => (b"HOME WOOD READY", None),
+        missing => (b"WOOD TO HOME", Some(missing)),
+    }
+}
+
 fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
     traces: Option<demiurge_core::settlement::CampSupplyTraces>) {
     let l = w.layout;
-    let (right, bottom) = l.pt(CELLS_W, CELLS_H);
+    let (right, bottom) = l.pt(CELLS_W, CAMP_H);
     w.quad([l.x, l.y, right, bottom], BORDER);
     w.quad([l.x + 1, l.y + 1, right - 1, bottom - 1], PANEL);
     w.cells(43, 3, 1, 13, [0.22, 0.27, 0.28, 1.0]);
@@ -220,6 +241,10 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
     if let Some(text) = hint {
         w.word(center + (status.len() as i32 + 2) * 4, 27, text, TOOL_HINT);
     }
+    w.cells(4, 33, 80, 1, [0.22, 0.27, 0.28, 1.0]);
+    let (label, deficit) = next_home(population, houses, wood);
+    w.word(4, 35, label, LABEL);
+    if let Some(missing) = deficit { w.number(84, 35, missing); }
 }
 
 pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
@@ -228,7 +253,7 @@ fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
     animal: Option<demiurge_core::wildlife_grid::Animal>) {
     use demiurge_core::wildlife_grid::{MAX_ENERGY, Species};
     let l = w.layout;
-    let (right, bottom) = l.pt(CELLS_W, CELLS_H);
+    let (right, bottom) = l.pt(CELLS_W, WILDLIFE_H);
     let cyan = [0.38, 0.83, 0.85, 1.0];
     w.quad([l.x, l.y, right, bottom], cyan);
     w.quad([l.x + 1, l.y + 1, right - 1, bottom - 1], PANEL);
@@ -271,7 +296,7 @@ pub(crate) fn compose_wildlife(
     width: i32, height: i32, id: demiurge_core::wildlife_grid::AnimalId,
     animal: Option<demiurge_core::wildlife_grid::Animal>, out: &mut [[f32; 16]],
 ) -> usize {
-    let Some(layout) = Layout::new(width, height) else { return 0; };
+    let Some(layout) = Layout::new(width, height, WILDLIFE_H) else { return 0; };
     let mut count = Writer { layout, out: None, count: 0 };
     draw_wildlife(&mut count, id, animal);
     if count.count > MAX_WILDLIFE_QUADS || count.count > out.len() { return 0; }
@@ -293,7 +318,7 @@ pub(crate) fn compose_supply(
     traces: Option<demiurge_core::settlement::CampSupplyTraces>,
     out: &mut [[f32; 16]],
 ) -> usize {
-    let Some(layout) = Layout::new(width, height) else {
+    let Some(layout) = Layout::new(width, height, CAMP_H) else {
         return 0;
     };
     let mut count = Writer { layout, out: None, count: 0 };
@@ -314,6 +339,30 @@ fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_timber_caption_is_exact_and_has_no_build_prediction() {
+        assert_eq!(next_home(2, 0, 0), (&b"WOOD TO HOME"[..], Some(WOOD_PER_HOUSE)));
+        assert_eq!(next_home(2, 1, WOOD_PER_HOUSE - 1), (&b"WOOD TO HOME"[..], Some(1)));
+        assert_eq!(next_home(2, 1, WOOD_PER_HOUSE), (&b"HOME WOOD READY"[..], None));
+        assert_eq!(next_home(2, MAX_HOUSES, 2), (&b"HOMES FULL"[..], None));
+        assert_eq!(next_home(0, 0, 2), (&b"NO PEOPLE"[..], None));
+        let layout = Layout::new(288, 220, CAMP_H).unwrap();
+        let (_, row) = layout.pt(0, 35);
+        let mut a = [[0.;16]; MAX_QUADS];
+        let mut b = a;
+        let na = compose(288, 220, 2, 0, 0, 0, b"FOOD EMPTY", &mut a);
+        let nb = compose(288, 220, 2, 0, 0, 4, b"FOOD EMPTY", &mut b);
+        assert!(na > 0 && nb > 0);
+        let timber_digits = |q: &[f32;16]| q[0] > layout.pt(76, 0).0 as f32
+            && q[1] >= row as f32 && q[8..12] == VALUE;
+        let a_digits = a[..na].iter().filter(|q| timber_digits(q)).collect::<Vec<_>>();
+        let b_digits = b[..nb].iter().filter(|q| timber_digits(q)).collect::<Vec<_>>();
+        assert!(!a_digits.is_empty() && !b_digits.is_empty());
+        assert_ne!(a_digits,b_digits);
+        assert!(contains(288, 220, layout.pt(2, 0).0 as f32, row as f32));
+        assert!(!contains_wildlife(288, 220, layout.pt(2, 0).0 as f32, row as f32));
+    }
 
     #[test]
     fn wildlife_card_checks_full_width_id_and_atomic_buffer() {
@@ -392,7 +441,7 @@ mod tests {
             let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,&mut out);
             assert!(size > 0 && size <= MAX_QUADS);
             let panel = out[0];
-            let layout = Layout::new(width,height).unwrap();
+            let layout = Layout::new(width,height,CAMP_H).unwrap();
             let (_, footer_y) = layout.pt(0,27);
             let hints = out[..size].iter().filter(|q| q[8..12] == TOOL_HINT).collect::<Vec<_>>();
             assert!(!hints.is_empty());

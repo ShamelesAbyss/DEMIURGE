@@ -150,8 +150,31 @@ fn timber_shelter() -> Sprite {
             };
         }
     }
-    sprite[2][14] = rgb(66, 48, 35);
-    sprite[1][14] = rgb(156, 120, 78);
+    // A chimney large enough to read at native map scale, with a stone cap,
+    // cool lit face and softly shadowed return. No painted smoke: that would
+    // imply an active simulation state the existing shelter does not report.
+    for (y, row) in sprite.iter_mut().enumerate().take(7).skip(2) {
+        row[15] = if y % 2 == 0 { rgb(125, 116, 100) } else { rgb(151, 139, 115) };
+        row[16] = rgb(92, 83, 75);
+        row[17] = rgb(57, 54, 50);
+    }
+    sprite[1][14..=17].copy_from_slice(&[
+        rgb(79, 72, 65), rgb(165, 153, 132), rgb(140, 130, 115), rgb(63, 60, 55),
+    ]);
+    // Long eave, two broad exposed posts and a low foundation. Reserve
+    // the existing amber window and row-20 feet as state/readability anchors.
+    for x in 3..=20 {
+        sprite[12][x] = if x < 13 { rgb(86, 69, 46) } else { rgb(47, 43, 38) };
+    }
+    for row in &mut sprite[13..20] {
+        row[6] = rgb(193, 144, 89);
+        row[7] = rgb(84, 58, 40);
+        row[12] = rgb(154, 105, 67);
+        row[13] = rgb(73, 49, 37);
+    }
+    for (x, pixel) in sprite[20][5..=18].iter_mut().enumerate() {
+        *pixel = if x % 4 < 2 { rgb(91, 88, 75) } else { rgb(61, 58, 50) };
+    }
     sprite
 }
 
@@ -230,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_alpha_footprints_are_preserved_exactly() {
+    fn camp_silhouette_is_unchanged_and_shelter_keeps_its_anchored_footprint() {
         let masks = |sprite: Sprite| sprite.map(|row| row.into_iter().enumerate()
             .fold(0u32, |bits,(x,p)| bits | (u32::from(p[3] == 255) << x)));
         assert_eq!(masks(camp()), [
@@ -239,7 +262,7 @@ mod tests {
             0x3bfff8,0x3ffffc,0,0,0
         ]);
         assert_eq!(masks(timber_shelter()), [
-            0,0x4000,0x4000,0x7e00,0x7e00,0xff00,0x1ff80,0x3ffc0,0x3ffc0,
+            0,0x3c000,0x38000,0x3fe00,0x3fe00,0x3ff00,0x3ff80,0x3ffc0,0x3ffc0,
             0xffff0,0xffff0,0x1ffff8,0x3ffffc,0xffff0,0xffff0,0xffff0,0xffff0,
             0xffff0,0xffff0,0xffff0,0xffff0,0,0,0
         ]);
