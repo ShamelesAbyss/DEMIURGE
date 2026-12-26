@@ -43,6 +43,17 @@ impl Intent {
     fn index(self) -> usize { self as usize }
 }
 
+/// One bounded experimental immutable output preference. Not part of
+/// controller state or the DNC1 test codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OutputAllele(i16);
+impl OutputAllele {
+    pub(super) const NEUTRAL: Self = Self(0);
+    pub(super) fn rest(bias: i16) -> Option<Self> {
+        (-96..=96).contains(&bias).then_some(Self(bias))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyError {
     InvalidId,
@@ -90,6 +101,10 @@ impl Controller {
     /// cue. Host maps observations into −256..=256 and validates legal intent
     /// separately. Calling code must settle or discard exactly once per result.
     pub fn select(&mut self, sensors: [i16; SENSOR_COUNT], legal: [bool; OUTPUTS]) -> Result<Decision, PolicyError> {
+        self.select_with_allele(sensors, legal, OutputAllele::NEUTRAL)
+    }
+
+    pub(super) fn select_with_allele(&mut self, sensors: [i16; SENSOR_COUNT], legal: [bool; OUTPUTS], allele: OutputAllele) -> Result<Decision, PolicyError> {
         if self.pending.is_some() { return Err(PolicyError::DecisionPending); }
         if sensors.iter().any(|v| !(-Q..=Q).contains(v)) { return Err(PolicyError::InvalidSensors); }
         if !legal.iter().any(|&v| v) { return Err(PolicyError::NoLegalIntent); }
@@ -101,7 +116,8 @@ impl Controller {
         let scores = core::array::from_fn(|i| {
             let weights = core::array::from_fn(|j| W_OUT[i][j] + self.delta[i][j]);
             let bias = i32::from(BIAS[i]) + i32::from(self.delta[i][HIDDEN_COUNT]);
-            (bias + dot(weights,hidden) / i32::from(Q)) as i16
+            let preference = if i == Intent::Rest.index() { i32::from(allele.0) } else { 0 };
+            (bias + preference + dot(weights,hidden) / i32::from(Q)) as i16
         });
         let mut best = None;
         for i in 0..OUTPUTS {

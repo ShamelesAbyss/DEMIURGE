@@ -2,7 +2,7 @@
 //! game cannot use this module. WildlifeGrid remains the sole source of truth
 //! for occupancy, movement, forage, energy, starvation and predation.
 use super::{Animal, AnimalId, Species, WildlifeCheckpoint, WildlifeGrid, WildlifeTick, MAX_ENERGY,
-    MAX_FORAGE, VACANT, neural_fixture::{Controller, Decision, Intent, PolicyError, REWARD_CAP, SNAPSHOT_BYTES}};
+    MAX_FORAGE, VACANT, neural_fixture::{Controller, Decision, Intent, OutputAllele, PolicyError, REWARD_CAP, SNAPSHOT_BYTES}};
 use crate::{WADE_MAX, surface_region::SurfaceRegion};
 mod sidecar;
 
@@ -94,6 +94,10 @@ impl Trial {
     }
 
     fn step(&mut self, region: &SurfaceRegion) -> Result<TrialResult,TrialError> {
+        self.step_with_allele(region, OutputAllele::NEUTRAL)
+    }
+
+    fn step_with_allele(&mut self, region: &SurfaceRegion, allele: OutputAllele) -> Result<TrialResult,TrialError> {
         if region.origin()!=self.origin {return Err(TrialError::WrongRegion);}
         let pre=self.grazer().map_err(|_| TrialError::TrialSealed)?.energy;
         // The tiny host fixture stages its one step on a clone so a rejected
@@ -102,7 +106,7 @@ impl Trial {
         let mut next_grid=self.grid.clone();
         let mut next_brain=self.controller.clone();
         let id=AnimalId(next_brain.agent_id());
-        let mut hook=StepHook { id, brain:&mut next_brain, plan:None, error:None, eaten:0, gain:0 };
+        let mut hook=StepHook { id, brain:&mut next_brain, allele, plan:None, error:None, eaten:0, gain:0 };
         let ledger=next_grid.step_internal(|x,y| safe(region,self.origin,x,y),Some(&mut hook))
             .ok_or(TrialError::StepExhausted)?;
         if let Some(e)=hook.error {return Err(TrialError::Neural(e));}
@@ -129,6 +133,7 @@ impl Trial {
 pub(super) struct StepHook<'a> {
     id: AnimalId,
     brain: &'a mut Controller,
+    allele: OutputAllele,
     plan: Option<Plan>,
     error: Option<PolicyError>,
     eaten: u16,
@@ -156,7 +161,7 @@ impl StepHook<'_> {
             if grid.passable[here] {0} else {256},
             open*64,
         ];
-        let decision=match self.brain.select(sensors,available) {
+        let decision=match self.brain.select_with_allele(sensors,available,self.allele) {
             Ok(d)=>d,
             Err(e)=>{self.error=Some(e);return fallback;}
         };
