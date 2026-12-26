@@ -10,6 +10,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Source preview: [Wildlife Trails](docs/WILDLIFE_TRAILS.md).** A ground ring follows the inspected animal, nearby wildlife no longer senses targets through an impassable short route, and a gesture started before a surface resize cannot edit the new view. No new APK or Android version.
 
+**Source preview: [Hearth Routes](docs/HEARTH_ROUTES.md).** Camps feed residents before committing timber to shelters; backup inspection and world copies remain reachable when the Android header is hidden. Grazers lower their heads on real forage ticks.
+
 **Source preview: [Wild Frontiers](docs/WILD_FRONTIERS.md).** Paint radius can be adjusted without moving existing toolbar targets. Joined wet-sand bands follow every real shallow edge, without changing water or terrain rules. No new APK or Android version.
 
 **Internal Android candidate: [0.1.30 · River Signs](docs/RIVER_SIGNS_ANDROID.md), code 32.** Seed-locked hill terraces refine the view without changing biome rules. Rain and Ignite report when an action has no effect. This candidate is unsigned and unreleased.

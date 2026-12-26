@@ -10,6 +10,7 @@ const COLS: usize = 16;
 
 pub const FAUNA_ATLAS_FIRST_ID: i16 = 48;
 pub const FAUNA_ATLAS_LAST_ID: i16 = 57;
+pub const GRAZER_FEEDING_ATLAS_ID: i16 = 58;
 pub const WILDLIFE_FOCUS_ATLAS_ID: i16 = 90;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,17 +23,21 @@ pub enum FaunaSprite {
 pub enum FaunaPose {
     Idle,
     Walk(u8),
+    Feeding,
 }
 
 /// Walk phase wraps at four. The fifth cell of each block is independent idle.
 pub const fn fauna_atlas_id(kind: FaunaSprite, pose: FaunaPose) -> i16 {
+    if matches!(kind, FaunaSprite::Grazer) && matches!(pose, FaunaPose::Feeding) {
+        return GRAZER_FEEDING_ATLAS_ID;
+    }
     FAUNA_ATLAS_FIRST_ID
         + match kind {
             FaunaSprite::Grazer => 0,
             FaunaSprite::Prowler => 5,
         }
         + match pose {
-            FaunaPose::Idle => 4,
+            FaunaPose::Idle | FaunaPose::Feeding => 4,
             FaunaPose::Walk(phase) => (phase % 4) as i16,
         }
 }
@@ -118,6 +123,10 @@ fn toes(phase: usize, rear: i32, front: i32) -> [(i32, i32); 4] {
 }
 
 fn grazer(phase: usize) -> Sprite {
+    grazer_pose(phase,false)
+}
+
+fn grazer_pose(phase: usize, feeding: bool) -> Sprite {
     let mut s = [[[0; 4]; SIZE]; SIZE];
     let dark = ink(60, 32, 40);
     let shade = ink(119, 58, 45);
@@ -133,18 +142,36 @@ fn grazer(phase: usize) -> Sprite {
     mass(&mut s, (10, 13), (7, 4), [dark,shade,hide,sun]);
     limb(&mut s, (7, 14), (7, 17), c, hide, dark);
     limb(&mut s, (14, 14), (14, 17), d, sun, dark);
-    mass(&mut s, (15, 10), (3, 5), [dark,shade,hide,sun]);
-    mass(&mut s, (18, 8), (3, 3), [dark,shade,sun,cream]);
-    stroke(&mut s, (14, 8), (12, 7), hide);
-    stroke(&mut s, (16, 6), (14, 3), antler);
-    stroke(&mut s, (14, 4), (12, 3), antler);
-    stroke(&mut s, (14, 3), (14, 2), cream);
-    stroke(&mut s, (18, 6), (19, 3), antler);
-    stroke(&mut s, (19, 4), (21, 3), antler);
-    stroke(&mut s, (19, 3), (18, 2), cream);
-    stroke(&mut s, (19, 10), (21, 10), cream);
-    mark(&mut s, 21, 9, dark);
-    mark(&mut s, 19, 8, dark);
+    if feeding {
+        // Anchor the existing legs/torso and fold the neck forward.
+        // Antlers rotate with the brow rather than floating above its head.
+        mass(&mut s, (15, 12), (4, 3), [dark,shade,hide,sun]);
+        stroke(&mut s, (14, 11), (19, 15), sun);
+        stroke(&mut s, (15, 13), (20, 17), shade);
+        mass(&mut s, (19, 17), (3, 3), [dark,shade,sun,cream]);
+        stroke(&mut s, (17, 15), (15, 11), antler);
+        stroke(&mut s, (16, 13), (13, 12), antler);
+        mark(&mut s, 15, 10, cream);
+        stroke(&mut s, (20, 15), (22, 13), antler);
+        stroke(&mut s, (21, 14), (22, 11), antler);
+        mark(&mut s, 22, 11, cream);
+        stroke(&mut s, (21, 18), (22, 20), cream);
+        mark(&mut s, 22, 20, dark);
+        mark(&mut s, 20, 16, dark);
+    } else {
+        mass(&mut s, (15, 10), (3, 5), [dark,shade,hide,sun]);
+        mass(&mut s, (18, 8), (3, 3), [dark,shade,sun,cream]);
+        stroke(&mut s, (14, 8), (12, 7), hide);
+        stroke(&mut s, (16, 6), (14, 3), antler);
+        stroke(&mut s, (14, 4), (12, 3), antler);
+        stroke(&mut s, (14, 3), (14, 2), cream);
+        stroke(&mut s, (18, 6), (19, 3), antler);
+        stroke(&mut s, (19, 4), (21, 3), antler);
+        stroke(&mut s, (19, 3), (18, 2), cream);
+        stroke(&mut s, (19, 10), (21, 10), cream);
+        mark(&mut s, 21, 9, dark);
+        mark(&mut s, 19, 8, dark);
+    }
     for (x, y) in [(6,12),(9,11),(11,12),(8,13)] {
         mark(&mut s, x, y, cream);
     }
@@ -224,7 +251,7 @@ fn write_sprite(rgba: &mut [u8], id: usize, sprite: Sprite) {
     }
 }
 
-/// Write only slots 48–57 and 90, each with a 2 px nearest-edge gutter.
+/// Write only slots 48–58 and 90, each with a 2 px nearest-edge gutter.
 /// Returns false with no writes unless the packed RGBA buffer has the exact size.
 pub fn compose_fauna_atlas(rgba: &mut [u8]) -> bool {
     if rgba.len() != WIDTH * HEIGHT * 4 {
@@ -241,6 +268,7 @@ pub fn compose_fauna_atlas(rgba: &mut [u8]) -> bool {
             write_sprite(rgba,id,sprite);
         }
     }
+    write_sprite(rgba,GRAZER_FEEDING_ATLAS_ID as usize,grazer_pose(4,true));
     write_sprite(rgba,WILDLIFE_FOCUS_ATLAS_ID as usize,wildlife_focus());
     true
 }
@@ -267,6 +295,18 @@ mod tests {
     }
 
     #[test]
+    fn grazing_uses_a_real_lowered_muzzle_and_unchanged_hooves() {
+        let idle=grazer(4);
+        let feeding=grazer_pose(4,true);
+        assert_eq!(idle[21],feeding[21]);
+        assert_eq!(feeding[20][22],ink(60,32,40));
+        assert_eq!(idle[20][22],[0;4]);
+        assert_eq!(feeding[2..9],[[[0;4];SIZE];7]);
+        assert_eq!(fauna_atlas_id(FaunaSprite::Grazer,FaunaPose::Feeding),58);
+        assert_eq!(fauna_atlas_id(FaunaSprite::Prowler,FaunaPose::Feeding),57);
+    }
+
+    #[test]
     fn prowler_reaches_and_recovers_without_moving_its_foot_baseline() {
         let eye = ink(250, 197, 97);
         for (phase, (x, y)) in [(20, 11), (18, 10), (20, 11), (19, 10), (19, 10)].into_iter().enumerate() {
@@ -286,7 +326,7 @@ mod tests {
                 let id = ((ay / STRIDE) * COLS + ax / STRIDE) as i16;
                 let at = (ay * WIDTH + ax) * 4;
                 let p = &bytes[at..at + 4];
-                if (FAUNA_ATLAS_FIRST_ID..=FAUNA_ATLAS_LAST_ID).contains(&id) || id==WILDLIFE_FOCUS_ATLAS_ID {
+                if (FAUNA_ATLAS_FIRST_ID..=FAUNA_ATLAS_LAST_ID).contains(&id) || matches!(id,WILDLIFE_FOCUS_ATLAS_ID | GRAZER_FEEDING_ATLAS_ID) {
                     assert!(p[3] == 0 || p[3] == 255);
                     if p[3] == 0 {
                         assert_eq!(p, [0; 4]);

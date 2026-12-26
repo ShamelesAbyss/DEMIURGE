@@ -108,6 +108,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean simulationDrawPending;
     private boolean worldTouchActive;
     private AlertDialog catalogDialog;
+    private AlertDialog compactWorldActionsDialog;
+    private int measuredFileRowHeight;
     private boolean catalogBusy;
     private static final WorldCatalog.Validate CATALOG_VALIDATE = new WorldCatalog.Validate() {
         @Override public boolean valid(byte[] payload) { return inspectBackup(payload) != null; }
@@ -339,7 +341,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return true;
                         }
                         if (result == 5) {
-                            chooseBackupDestination();
+                            if (WorldBackupInspector.needsCompactWorldActions(measuredFileRowHeight)) {
+                                openCompactWorldActions();
+                            } else {
+                                chooseBackupDestination();
+                            }
                             return true;
                         }
                         if (result == 4) {
@@ -401,6 +407,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 int fileRow = WorldBackupInspector.fileRowHeightPx(
                         MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec),
                         getResources().getDisplayMetrics().density);
+                measuredFileRowHeight = fileRow;
                 fileControls.getLayoutParams().height = fileRow;
                 fileControls.setVisibility(fileRow > 0 ? View.VISIBLE : View.GONE);
                 super.onMeasure(widthSpec, heightSpec);
@@ -666,6 +673,21 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             case WRITE_BLOCKED: return "Copy storage could not be verified. Restart before trying to save another copy.";
             default: return "Copy storage could not be verified. Reopen World copies to check the result.";
         }
+    }
+
+    private void openCompactWorldActions() {
+        if (compactWorldActionsDialog != null && compactWorldActionsDialog.isShowing()) return;
+        compactWorldActionsDialog = new AlertDialog.Builder(this).setTitle("World files")
+                .setItems(WorldBackupInspector.compactWorldActionLabels(), (dialog, which) -> {
+                    if (compactWorldActionsDialog != dialog || isFinishing() || isDestroyed()) return;
+                    compactWorldActionsDialog = null;
+                    switch (WorldBackupInspector.compactWorldActionAt(which)) {
+                        case EXPORT: chooseBackupDestination(); break;
+                        case INSPECT: chooseBackupToInspect(); break;
+                        case COPIES: openWorldCatalog(); break;
+                        default: break;
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseBackupDestination() {
@@ -1158,6 +1180,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     protected void onPause() {
+        if (compactWorldActionsDialog != null) compactWorldActionsDialog.dismiss();
+        compactWorldActionsDialog = null;
         if (catalogDialog != null) catalogDialog.dismiss();
         catalogDialog = null;
         flushWorldSave();

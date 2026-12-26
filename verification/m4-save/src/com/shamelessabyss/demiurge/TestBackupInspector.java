@@ -31,6 +31,24 @@ final class TestBackupInspector {
         require(WorldBackupInspector.fileRowHeightPx(551, 1200, 3f) == 0);
         require(WorldBackupInspector.fileRowHeightPx(320, 269, .875f) == 49);
         require(WorldBackupInspector.fileRowHeightPx(320, 268, .875f) == 0);
+        int coverLandscape = WorldBackupInspector.fileRowHeightPx(2100, 887, 3f);
+        int unfolded = WorldBackupInspector.fileRowHeightPx(2076, 1900, 3f);
+        require(WorldBackupInspector.needsCompactWorldActions(coverLandscape));
+        require(!WorldBackupInspector.needsCompactWorldActions(unfolded));
+        require(WorldBackupInspector.needsCompactWorldActions(coverLandscape));
+        CharSequence[] actions = WorldBackupInspector.compactWorldActionLabels();
+        require(actions.length == 3);
+        require("Export a backup".contentEquals(actions[0]));
+        require("Inspect a backup".contentEquals(actions[1]));
+        require("World copies".contentEquals(actions[2]));
+        require(WorldBackupInspector.compactWorldActionAt(0) == WorldBackupInspector.WorldAction.EXPORT);
+        require(WorldBackupInspector.compactWorldActionAt(1) == WorldBackupInspector.WorldAction.INSPECT);
+        require(WorldBackupInspector.compactWorldActionAt(2) == WorldBackupInspector.WorldAction.COPIES);
+        require(WorldBackupInspector.compactWorldActionAt(-1) == WorldBackupInspector.WorldAction.NONE);
+        require(WorldBackupInspector.compactWorldActionAt(3) == WorldBackupInspector.WorldAction.NONE);
+        actions[1] = "tampered";
+        require("Inspect a backup".contentEquals(WorldBackupInspector.compactWorldActionLabels()[1]));
+
         WorldBackupInspector.Describe unexpected = bytes -> { throw new AssertionError("decoded unexpectedly"); };
         require(WorldBackupInspector.inspect(null, unexpected) == null);
         require(WorldBackupInspector.inspect(() -> null, unexpected).equals(WorldBackupInspector.UNREADABLE));
