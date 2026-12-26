@@ -2,7 +2,7 @@
 
 The new shape is printed into sparse visibly forested terrain cells by the existing world-coordinate canopy render pass. IDs 70–73 pair exactly with forest textures 36/44/45/46. Four placements preserve the paired canopy's pixels everywhere outside a small hand-authored pine needle/trunk stamp. A full-world-seed coordinate hash uses one branch in eight; a pan, camera size, or reload does not change selection. Floods, lava, fire and ash still override forest first. This is decorative art tied to the true final material, not a spawned unit, growth simulation, resource or gameplay blocker. As terrain it always stays behind actors and the toolbar.
 
-The baseline is Waterlines code28 adf2ff69a75c5af3bee9bc0c92e2be57e8913ec0. Its atlas fills terrain 32–40, reactions 41–43, forest variants 44–46, fauna 48–57, settlements 60–61, and wet shore 62–69. Atlas inspection confirms candidate slots 70–73 were genuinely empty before, and every prior tile byte stays identical including water IDs and their palettes.
+The baseline is World Waypoints code28 adf2ff69a75c5af3bee9bc0c92e2be57e8913ec0. Its atlas fills terrain 32–40, reactions 41–43, forest variants 44–46, fauna 48–57, settlements 60–61, and wet shore 62–69. Atlas inspection confirms candidate slots 70–73 were genuinely empty before, and every prior tile byte stays identical including water IDs and their palettes.
 
 ## Reproduce
 
