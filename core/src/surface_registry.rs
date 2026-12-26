@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     biome_field::MAX_COORD,
+    brush_mask::{Brush, BrushMode, Tile},
     surface_dynamics::{SurfaceTick, SurfaceTile, Weather, step_topology},
     surface_region::{InjectionReceipt, REGION_SIDE, REGION_TILES, SurfaceInput, SurfaceRegion, SurfaceRegionState},
     terrain_edits::TerrainEdits,
@@ -25,6 +26,7 @@ pub enum RegistryError {
     Capacity,
     DormantCapacity,
     DormantRequiresReload,
+    InactiveCenter,
     TickExhausted,
     InvalidCheckpoint,
 }
@@ -37,6 +39,20 @@ pub struct RegistryTick {
     /// Accepted, not proposed; subset of total movement across active seams.
     pub cross_region_water: u64,
     pub cross_region_lava: u64,
+}
+
+/// Accounting for a radius-one Rain tap. All amounts are exact integer water
+/// units. Accepted cross-region amounts are a subset of accepted, not tick flow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RegistryRain {
+    pub requested: u32,
+    pub outside_world: u32,
+    pub accepted: u32,
+    pub saturated: u32,
+    pub inactive: u32,
+    pub frozen: u32,
+    pub cross_region_accepted: u32,
+    pub changed_cells: u8,
 }
 
 /// Typed checkpoint, deliberately not a public wire or Android save format.
@@ -132,6 +148,39 @@ impl SurfaceRegistry {
 
     pub fn inject(&mut self, x: u16, y: u16, kind: SurfaceInput, amount: u16) -> Option<InjectionReceipt> {
         self.active.get_mut(&owner(x, y))?.inject(x, y, kind, amount)
+    }
+
+    /// Deposit into active tiles in the canonical five-cell brush. A center
+    /// outside the world or any active region rejects the entire action.
+    /// Requested units count all five nominal cells; clipped or unavailable
+    /// portions never mutate state. No physics, clock, or activation occurs.
+    pub fn rain(&mut self, x: u16, y: u16, amount: u16) -> Result<RegistryRain, RegistryError> {
+        if x > MAX_COORD || y > MAX_COORD { return Err(RegistryError::OutOfWorld); }
+        let center = owner(x, y);
+        if !self.active.contains_key(&center) { return Err(RegistryError::InactiveCenter); }
+        let brush = Brush::new(BrushMode::Circle, 1).expect("fixed valid radius");
+        let units = u32::from(amount);
+        let mut result = RegistryRain { requested: 5 * units, outside_world: 5 * units, ..RegistryRain::default() };
+        for tile in brush.tiles(Tile { x, y }).expect("validated center") {
+            let k = owner(tile.x, tile.y);
+            result.outside_world -= units;
+            match self.active.get_mut(&k) {
+                Some(region) => {
+                    let added = region.inject(tile.x, tile.y, SurfaceInput::Water, amount)
+                        .expect("owner contains tile").accepted;
+                    let accepted = u32::from(added);
+                    result.accepted += accepted;
+                    result.saturated += units - accepted;
+                    result.changed_cells += u8::from(added != 0);
+                    if k != center { result.cross_region_accepted += accepted; }
+                }
+                None if self.dormant.contains_key(&k) => result.frozen += units,
+                None => result.inactive += units,
+            }
+        }
+        debug_assert_eq!(result.requested, result.outside_world + result.accepted
+                         + result.saturated + result.inactive + result.frozen);
+        Ok(result)
     }
 
     pub fn checkpoint(&self) -> SurfaceRegistryState {
@@ -488,5 +537,70 @@ mod dormant_tests {
         let t=r.step(Weather::default()).unwrap();
         assert_eq!(t.regions_stepped,16);
         assert_eq!(r.checkpoint().dormant_pages,old.dormant_pages);
+    }
+}
+
+#[cfg(test)]
+mod rain_tests {
+    use super::*;
+    use crate::{biome_field::Biome, surface_dynamics::FLUID_CAPACITY};
+
+    #[test]
+    fn checks_all_unavailable_categories_and_no_runtime_side_effect() {
+        let mut terrain = TerrainEdits::new(2701);
+        for y in 0..64 {
+            terrain.paint((0..64).map(|x|(x,y)),Biome::Sand).unwrap();
+        }
+        let mut r=SurfaceRegistry::new(2701);
+        r.activate(&terrain,31,31).unwrap();
+        r.activate(&terrain,32,31).unwrap();
+        r.unload(32,31).unwrap();
+        r.inject(31,31,SurfaceInput::Water,FLUID_CAPACITY-3).unwrap();
+        let before=r.checkpoint();
+        for (x,y,error) in [(32,31,RegistryError::InactiveCenter),(31,32,RegistryError::InactiveCenter),
+                            (512,512,RegistryError::OutOfWorld)] {
+            assert_eq!(r.rain(x,y,37),Err(error));
+            assert_eq!(r.checkpoint(),before);
+        }
+        let expected=RegistryRain{requested:185,outside_world:0,accepted:77,saturated:34,
+                                  inactive:37,frozen:37,cross_region_accepted:0,changed_cells:3};
+        assert_eq!(r.rain(31,31,37),Ok(expected));
+        assert_eq!((r.tile(31,31).unwrap().water,r.tile(31,32),r.tile(32,31)),
+                   (FLUID_CAPACITY,None,None));
+        assert_eq!(r.checkpoint().epoch,before.epoch);
+        assert_eq!(r.checkpoint().dormant_pages,before.dormant_pages);
+        assert_eq!(r.checkpoint().regions[0].ticks,before.regions[0].ticks);
+        assert_eq!(r.rain(0,0,u16::MAX).unwrap().outside_world,2*u32::from(u16::MAX));
+        assert_eq!(r.rain(12,12,0).unwrap(),RegistryRain::default());
+    }
+
+    #[test]
+    fn corner_connected_rain_is_order_independent_conservative_and_does_not_touch_diagonal() {
+        let mut terrain=TerrainEdits::new(2701);
+        for y in 0..64 { terrain.paint((0..64).map(|x|(x,y)),Biome::Sand).unwrap(); }
+        let mut a=SurfaceRegistry::new(2701);
+        let mut b=SurfaceRegistry::new(2701);
+        let tiles=[(0,0),(32,0),(0,32),(32,32)];
+        for (x,y) in tiles { a.activate(&terrain,x,y).unwrap(); }
+        for (x,y) in tiles.into_iter().rev() { b.activate(&terrain,x,y).unwrap(); }
+        let initial=a.checkpoint();
+        assert_eq!(b.checkpoint(),initial);
+        let expected=RegistryRain{requested:185,outside_world:0,accepted:185,saturated:0,
+                                  inactive:0,frozen:0,cross_region_accepted:74,changed_cells:5};
+        assert_eq!(a.rain(31,31,37),Ok(expected));
+        assert_eq!(b.rain(31,31,37),Ok(expected));
+        assert_eq!(a.tile(32,32).unwrap().water,0);
+        assert_eq!(a.tile(32,31).unwrap().water,37);
+        assert_eq!(a.tile(31,32).unwrap().water,37);
+        let reopened=SurfaceRegistry::from_checkpoint(&a.checkpoint()).unwrap();
+        assert_eq!(reopened,a);
+        assert_eq!(a,b);
+        for _ in 0..8 {
+            let t=a.step(Weather::default()).unwrap();
+            assert_eq!(t.total.water_before,185);
+            assert_eq!(t.total.water_after,185);
+            assert_eq!(b.step(Weather::default()),Ok(t));
+        }
+        assert_eq!(a,b);
     }
 }
