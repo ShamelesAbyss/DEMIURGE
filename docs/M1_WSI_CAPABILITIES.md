@@ -69,7 +69,6 @@ dumps them on timeout. A native terminal retirement reason now shows a visible
 restart instruction rather than a blank screen. Ordinary timeouts are not
 labeled terminal. Neither recovery nor data clearing is automatic; this is a
 diagnostic and safe failure state, not a fix for Home return.
-
 Local verification: 101 Rust tests passed (51 core, 50 host). The ARM64
 unsigned code 8 `0.1.7-lifecycle-trace` passed static Vulkan and 16 KiB
 packaging inspection. Size: 2,468,428 bytes. SHA-256:

@@ -32,6 +32,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
     private static final int SIMULATION_POLL_MS = 25;
+    private static final long LAB_SAVE_INTERVAL_MS = 2000;
     private static final int LIFECYCLE_TRACE_LIMIT = 32;
     private static final String RECOVERY_MESSAGE =
             "DEMIURGE could not safely resume graphics.\n\n"
@@ -51,7 +52,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native boolean draw(long host);
     private static native void pan(long host, float dx, float dy);
     private static native void zoom(long host, float factor, float anchorX, float anchorY);
-    // 1 saved terrain edit, 2 tool selection, 3 temporary change; not render evidence.
+    // 1 saved terrain edit, 2 tool selection, 3 persistent lab change; not render evidence.
     private static native int tapWorld(long host, float physicalX, float physicalY);
     private static native int pumpSimulation(long host, long nowNanos);
     private static native void resetSimulationElapsed(long host);
@@ -88,6 +89,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private long saveSession;
     private boolean terrainReady;
     private boolean autosaveEnabled;
+    private boolean saveDirty;
+    private long lastSaveQueuedMs;
     private String saveWarning;
     private String rendererDescription = WORLD_DESCRIPTION;
     private int width;
@@ -124,7 +127,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 @Override
                 public void onWriteError(long session) {
                     if (host != 0 && session == saveSession) {
-                        disableAutosave("Terrain could not be saved. Autosave is off for this session.");
+                        disableAutosave("World could not be saved. Autosave is off for this session.");
                     }
                 }
             };
@@ -150,7 +153,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             describeRenderer("DEMIURGE: native renderer unavailable");
             Log.e(TAG, "Native host creation failed; no renderer fallback");
         } else {
-            describeRenderer("DEMIURGE: checking for saved terrain");
+            describeRenderer("DEMIURGE: checking for saved world");
             terrainStore = TerrainStore.get(this);
             saveSession = terrainStore.load(terrainLoadListener);
         }
@@ -220,10 +223,16 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         if (result == 4) {
                             simulationSpeed = simulationRate(host);
-                            if (simulationSpeed == 0) stopSimulationPump();
+                            if (simulationSpeed == 0) {
+                                stopSimulationPump();
+                                flushWorldSave();
+                            }
                             describeRenderer(WORLD_DESCRIPTION);
                         }
-                        if (result == 1) queueTerrainSave();
+                        if (result == 1 || result == 3) {
+                            saveDirty = true;
+                            flushWorldSave();
+                        }
                         if (result > 0) requestDraw();
                         return result > 0;
                     }
@@ -305,7 +314,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             case LOADED:
                 if (restoreEdits(host, result.bytes)) {
                     autosaveEnabled = true;
-                    Log.i(TAG, "Terrain edits restored");
+                    Log.i(TAG, result.bytes.length >= 4 && result.bytes[3] == '2'
+                            ? "Terrain and Surface Lab restored (paused)" : "Terrain edits restored");
                 } else {
                     disableAutosave("Terrain save did not validate. Its file is preserved; autosave is off.");
                 }
@@ -317,18 +327,28 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 disableAutosave("Terrain save is unreadable. Its file is preserved; autosave is off.");
                 break;
         }
+        if (result.writeBlocked) {
+            disableAutosave("An earlier save failed. To protect any readable checkpoint, "
+                    + "autosave is off until a full app restart.");
+        }
         terrainReady = true;
+        lastSaveQueuedMs = SystemClock.uptimeMillis();
         describeRenderer(WORLD_DESCRIPTION);
         updateActivityGate();
     }
 
-    private void queueTerrainSave() {
-        if (!autosaveEnabled || terrainStore == null || !terrainStore.isCurrent(saveSession)) return;
+    // Native capture runs on the host looper; TerrainStore owns disk serialization.
+    // A queued write is not a durability acknowledgement.
+    private void flushWorldSave() {
+        if (!saveDirty || host == 0 || !terrainReady || !autosaveEnabled
+                || terrainStore == null || !terrainStore.isCurrent(saveSession)) return;
         byte[] state = snapshotEdits(host);
-        boolean queued = terrainStore.save(saveSession, state, terrainWriteError);
-        if (!queued) {
-            disableAutosave("Terrain snapshot could not be saved. Autosave is off for this session.");
+        if (!terrainStore.save(saveSession, state, terrainWriteError)) {
+            disableAutosave("World snapshot could not be saved. Autosave is off for this session.");
+            return;
         }
+        lastSaveQueuedMs = SystemClock.uptimeMillis();
+        saveDirty = false;
     }
 
     private float surfaceScaleX() {
@@ -376,6 +396,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     private void reportPresentFailure(String stage, String description) {
         traceSurface(stage);
+        flushWorldSave();
         String backend = backendStatus(host);
         Log.w(TAG, "Vulkan " + stage + "; backend=" + backend);
         Log.w(TAG, "Vulkan lifecycle: " + surfaceTraceSummary());
@@ -476,6 +497,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     protected void onPause() {
+        flushWorldSave();
         resumed = false;
         traceSurface("pause");
         // A retained surface can prove a new present without changing generation.
@@ -487,6 +509,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     protected void onDestroy() {
+        flushWorldSave();
         traceSurface("destroy");
         cancelFrames();
         if (view != null) view.getHolder().removeCallback(this);
@@ -582,7 +605,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         simulationPosted = false;
         if (simulationSpeed == 0 || worldTouchActive || !drawable()) return;
         if (!tapSceneReady && !proofPending) return; // fail-closed presentation timeout
-        if (pumpSimulation(host, System.nanoTime()) > 0) simulationDirty = true;
+        if (pumpSimulation(host, System.nanoTime()) > 0) {
+            simulationDirty = true;
+            saveDirty = true;
+            if (SystemClock.uptimeMillis() - lastSaveQueuedMs >= LAB_SAVE_INTERVAL_MS) {
+                flushWorldSave();
+            }
+        }
         // Keep at most one pending draw; never reset a stuck proof deadline with ticks.
         if (simulationDirty && tapSceneReady && !proofPending) {
             simulationDirty = false;

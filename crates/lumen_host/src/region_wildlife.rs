@@ -25,6 +25,24 @@ pub struct RegionWildlife {
 }
 
 impl RegionWildlife {
+    pub(crate) fn restore(grid: WildlifeGrid, region: &SurfaceRegion) -> Option<Self> {
+        if grid.dimensions() != (REGION_SIDE, REGION_SIDE)
+            || grid.tick_count() != region.tick_count()
+        {
+            return None;
+        }
+        let mut restored = Self {
+            grid,
+            origin: region.origin(),
+            display: Vec::with_capacity(MAX_ANIMALS),
+            previous: Vec::with_capacity(MAX_ANIMALS),
+        };
+        restored.update_display();
+        Some(restored)
+    }
+
+    pub(crate) fn grid(&self) -> &WildlifeGrid { &self.grid }
+
     pub fn new(seed: u64, region: &SurfaceRegion) -> Option<Self> {
         let mut result = Self::empty(seed, region)?;
         let origin = result.origin;

@@ -16,9 +16,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
-/** App-private, ordered terrain persistence. This class never owns or calls a JNI handle. */
+/** App-private, ordered world persistence. This class never owns or calls a JNI handle. */
 final class TerrainStore {
-    static final int MAX_PAYLOAD_BYTES = 81_952; // DME1 Rust envelope maximum
+    static final int MAX_PAYLOAD_BYTES = 97_100; // DME2 Rust envelope maximum; DME1 still readable
     private static final String SAVE_NAME = "demiurge-terrain-v1.dme";
     private static TerrainStore instance;
 
@@ -27,10 +27,16 @@ final class TerrainStore {
     static final class ReadResult {
         final State state;
         final byte[] bytes;
+        final boolean writeBlocked;
 
         ReadResult(State state, byte[] bytes) {
+            this(state, bytes, false);
+        }
+
+        private ReadResult(State state, byte[] bytes, boolean writeBlocked) {
             this.state = state;
             this.bytes = bytes;
+            this.writeBlocked = writeBlocked;
         }
     }
 
@@ -79,7 +85,10 @@ final class TerrainStore {
     });
     private final Object writeLock = new Object();
     private Write pendingWrite;
-    private long blockedWriteSession;
+    // A failed write can leave an older readable save. A newer Activity must
+    // neither silently treat it as the latest checkpoint nor overwrite it.
+    // Kept for this process; a true cold start revalidates the on-disk bytes.
+    private boolean writesBlocked;
     private boolean drainScheduled;
     // Read and written only on the main looper.
     private long currentSession;
@@ -95,7 +104,11 @@ final class TerrainStore {
         io.execute(new Runnable() {
             @Override
             public void run() {
-                final ReadResult result = read();
+                ReadResult raw = read();
+                final ReadResult result;
+                synchronized (writeLock) {
+                    result = new ReadResult(raw.state, raw.bytes, writesBlocked);
+                }
                 main.post(new Runnable() {
                     @Override
                     public void run() {
@@ -119,7 +132,7 @@ final class TerrainStore {
             return false;
         }
         synchronized (writeLock) {
-            if (blockedWriteSession == session) return false;
+            if (writesBlocked) return false;
             pendingWrite = new Write(session, bytes, error);
             if (!drainScheduled) {
                 drainScheduled = true;
@@ -148,10 +161,8 @@ final class TerrainStore {
             }
             if (!write(work.bytes)) {
                 synchronized (writeLock) {
-                    blockedWriteSession = work.session;
-                    if (pendingWrite != null && pendingWrite.session == work.session) {
-                        pendingWrite = null;
-                    }
+                    writesBlocked = true;
+                    pendingWrite = null;
                 }
                 main.post(new Runnable() {
                     @Override
@@ -162,6 +173,8 @@ final class TerrainStore {
                         }
                     }
                 });
+                // Loop once more under the lock to clear drainScheduled. No
+                // subsequent request can enqueue while writesBlocked is true.
             }
         }
     }

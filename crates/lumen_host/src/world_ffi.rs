@@ -83,8 +83,8 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
     i32::from(compose_terrain_atlas(bytes) && crate::surface_overlay::compose(bytes) && crate::fauna_atlas::compose_fauna_atlas(bytes))
 }
 
-/// Returns 1 for a saved biome edit, 2 for tool selection, 3 for an
-/// ephemeral edit/step/spawn, 4 for a time-mode change, -1 when stepping
+/// Returns 1 for a biome edit, 2 for tool selection, 3 for an
+/// experiment edit/step/spawn, 4 for a time-mode change, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
 /// changing time without an active patch, or 0 for no change.
 ///
@@ -213,7 +213,7 @@ pub unsafe extern "C" fn dm_world_snapshot(
 ) -> i32 {
     if out.is_null() || capacity <= 0 { return 0; }
     let Some(view) = (unsafe { view.as_ref() }) else { return 0; };
-    let bytes = view.snapshot_edits();
+    let Some(bytes) = view.snapshot_edits() else { return 0; };
     if bytes.len() > capacity as usize { return 0; }
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
     bytes.len() as i32
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn dm_world_snapshot(
 pub unsafe extern "C" fn dm_world_restore(
     view: *mut WorldView, bytes: *const u8, len: i32,
 ) -> i32 {
-    const MAX: usize = demiurge_core::terrain_edits::MAX_TERRAIN_EDIT_SNAPSHOT_BYTES;
+    const MAX: usize = demiurge_core::lab_snapshot::MAX_LAB_SNAPSHOT_BYTES;
     if bytes.is_null() || len <= 0 || len as usize > MAX { return 0; }
     let Some(view) = (unsafe { view.as_mut() }) else { return 0; };
     i32::from(view.restore_edits(unsafe { core::slice::from_raw_parts(bytes, len as usize) }))
@@ -283,21 +283,21 @@ mod tests {
     }
 
     #[test]
-    fn wildlife_button_and_world_tap_produce_a_real_atlas_overlay_without_saving() {
+    fn wildlife_button_and_world_tap_produce_a_real_atlas_overlay_and_checkpoint() {
         const W: i32 = 588;
         const H: i32 = 1174;
         unsafe {
             let view = dm_world_create();
-            let mut snapshot = [0u8; 81952];
+            let mut snapshot = [0u8; demiurge_core::lab_snapshot::MAX_LAB_SNAPSHOT_BYTES];
             let len = dm_world_snapshot(view, snapshot.as_mut_ptr(), snapshot.len() as i32);
             let before = snapshot[..len as usize].to_vec();
-            let button = (0..H).rev().step_by(4).find_map(|y|
+            let find_button = |tool| (0..H).rev().step_by(4).find_map(|y|
                 (0..W).step_by(4).find_map(|x| {
                     let (x, y) = (x as f32, y as f32);
-                    (terrain_toolbar::hit(W, H, x, y) == Some(Some(terrain_toolbar::TOOL_GRAZER)))
-                        .then_some((x, y))
+                    (terrain_toolbar::hit(W, H, x, y) == Some(Some(tool))).then_some((x, y))
                 })
-            ).expect("grazer touch target");
+            ).expect("tool touch target");
+            let button = find_button(terrain_toolbar::TOOL_GRAZER);
             assert_eq!(dm_world_tap(view, W, H, button.0, button.1), 2);
             let tile = (80..900).step_by(12).find_map(|y|
                 (40..540).step_by(12).find_map(|x| {
@@ -311,14 +311,60 @@ mod tests {
             let used = dm_world_toolbar(view, W, H, quads.as_mut_ptr(), flags.as_mut_ptr(), 1024);
             assert!(used > 1);
             assert_eq!(flags[..used as usize].iter().filter(|&&f| f == crate::fauna_quad::FAUNA_QUAD_FLAG).count(), 1);
-            assert_eq!(dm_world_snapshot(view, snapshot.as_mut_ptr(), snapshot.len() as i32), len);
-            assert_eq!(&snapshot[..len as usize], before.as_slice());
+            let lava = find_button(3);
+            assert_eq!(dm_world_tap(view, W, H, lava.0, lava.1), 2);
+            assert_eq!(dm_world_tap(view, W, H, tile.0, tile.1), 3);
+            let time = find_button(terrain_toolbar::ACTION_TIME);
+            assert_eq!(dm_world_tap(view, W, H, time.0, time.1), 4);
+            assert_eq!(dm_world_clock_rate(view), 1);
+            let new_len = dm_world_snapshot(view, snapshot.as_mut_ptr(), snapshot.len() as i32);
+            assert!(new_len > len);
+            assert!(before.starts_with(b"DME1"));
+            assert!(snapshot.starts_with(b"DME2"));
+            let decoded = demiurge_core::lab_snapshot::restore(&snapshot[..new_len as usize]).unwrap();
+            let (surface, wildlife) = decoded.experiment.unwrap();
+            assert!(surface.tiles().iter().any(|t| t.lava >= 64));
+            assert_eq!(wildlife.animals().len(), 1); // Newly hazardous tile is valid before a step.
+            let reopened = dm_world_create();
+            assert_eq!(dm_world_restore(reopened, snapshot.as_ptr(), new_len), 1);
+            assert_eq!(dm_world_clock_rate(reopened), 0);
+            assert_eq!(dm_world_pump(reopened, 100_000_000_000), 0);
+            assert_eq!((&*view).snapshot_edits(), (&*reopened).snapshot_edits());
+            let mut short = [77u8; 32];
+            assert_eq!(dm_world_snapshot(reopened, short.as_mut_ptr(), short.len() as i32), 0);
+            assert_eq!(short, [77; 32]);
+
+            let step = find_button(terrain_toolbar::TOOL_STEP);
+            let restored_viewport = (&*reopened).viewport(W, H).unwrap();
+            let expected_center = (surface.origin().0 + 16, surface.origin().1 + 16);
+            assert_eq!(pick_world_tile(&restored_viewport, W, H, W as f32 / 2.0, H as f32 / 2.0),
+                Some(expected_center));
+            assert_eq!(restored_viewport.tile_pitch, H as f32 / 80.0);
+            assert_eq!((&*reopened).emit_wildlife(W, H, &mut [[0.; 16]; 1], &mut [0; 1]), 1);
+            for (w, tap) in [(view, tile), (reopened, (W as f32 / 2.0, H as f32 / 2.0))] {
+                assert_eq!(dm_world_tap(w, W, H, step.0, step.1), 2);
+                for _ in 0..8 {
+                    assert_eq!(dm_world_tap(w, W, H, tap.0, tap.1), 3);
+                }
+            }
+            let replay = (&*reopened).snapshot_edits();
+            assert_eq!((&*view).snapshot_edits(), replay);
+            assert_ne!(replay.as_deref(), Some(&snapshot[..new_len as usize]));
+            snapshot[15] ^= 1;
+            assert_eq!(dm_world_restore(reopened, snapshot.as_ptr(), new_len), 0);
+            assert_eq!((&*reopened).snapshot_edits(), replay);
+            assert_eq!((&*reopened).viewport(W, H), Some(restored_viewport));
+            assert_eq!(dm_world_restore(reopened, before.as_ptr(), len), 1);
+            assert_eq!((&*reopened).snapshot_edits(), Some(before));
+            assert!((&*reopened).region_origin().is_none());
+            assert_eq!((&*reopened).viewport(W, H), Some(restored_viewport));
+            dm_world_destroy(reopened);
             dm_world_destroy(view);
         }
     }
 
     #[test]
-    fn time_button_requires_lab_and_advances_without_saving_or_consuming_manual_step() {
+    fn time_button_requires_lab_and_advances_and_preserves_manual_step() {
         use demiurge_core::sim_clock::BASE_TICK_NS as T;
         const W: i32 = 588;
         const H: i32 = 1174;
@@ -365,7 +411,7 @@ mod tests {
             }
             assert_eq!((&*view).selected_tool(), terrain_toolbar::TOOL_STEP);
             assert_eq!(dm_world_tap(view, W, H, 294., 500.), 3);
-            assert_eq!((&*view).snapshot_edits(), snapshot);
+            assert_ne!((&*view).snapshot_edits(), snapshot);
             dm_world_destroy(view);
         }
     }

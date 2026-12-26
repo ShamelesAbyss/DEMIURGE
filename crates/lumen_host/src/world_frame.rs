@@ -9,12 +9,13 @@ use crate::{
 
 use demiurge_core::{
     biome_field::Biome,
+    lab_snapshot,
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
     sim_clock::{SimClock, SimRate},
     wildlife_grid::{AnimalId, SpawnError, Species},
     surface_dynamics::Weather,
-    surface_region::{SurfaceInput, SurfaceRegion},
+    surface_region::{REGION_SIDE, SurfaceInput, SurfaceRegion},
 };
 
 pub const DEFAULT_WORLD_SEED: u64 = 4507;
@@ -124,13 +125,33 @@ impl WorldView {
             .zoom_at(factor, anchor_x, anchor_y, width, height)
     }
 
-    pub(crate) fn snapshot_edits(&self) -> Vec<u8> { self.terrain_state.snapshot() }
+    pub(crate) fn snapshot_edits(&self) -> Option<Vec<u8>> {
+        match (&self.surface, &self.wildlife) {
+            (None, None) => Some(self.terrain_state.snapshot()),
+            (Some(surface), Some(wildlife)) => {
+                lab_snapshot::snapshot(&self.terrain_state, surface, wildlife.grid()).ok()
+            }
+            _ => None,
+        }
+    }
 
     pub(crate) fn restore_edits(&mut self, snapshot: &[u8]) -> bool {
-        let Ok(validated) = TerrainEdits::from_snapshot(snapshot) else { return false; };
-        self.terrain_state = validated;
-        self.surface = None;
-        self.wildlife = None;
+        let Ok(validated) = lab_snapshot::restore(snapshot) else { return false; };
+        let (surface, wildlife, camera) = match validated.experiment {
+            Some((region, grid)) => {
+                let Some(wildlife) = crate::region_wildlife::RegionWildlife::restore(grid, &region)
+                    else { return false; };
+                let (x, y) = region.origin();
+                let Some(camera) = WorldCamera::centered_on(x + REGION_SIDE / 2, y + REGION_SIDE / 2)
+                    else { return false; };
+                (Some(region), Some(wildlife), camera)
+            }
+            None => (None, None, self.camera),
+        };
+        self.terrain_state = validated.terrain;
+        self.surface = surface;
+        self.wildlife = wildlife;
+        self.camera = camera;
         self.surface_revision = 0;
         self.clock = SimClock::default();
         self.window = None; // even equivalent revision numbers can describe different cells
@@ -168,7 +189,8 @@ impl WorldView {
         self.surface_revision.checked_add(1)?;
         if self.surface.is_none() {
             let region = SurfaceRegion::new(&self.terrain_state, x, y)?;
-            self.wildlife = crate::region_wildlife::RegionWildlife::new(self.terrain_state.seed(), &region);
+            let wildlife = crate::region_wildlife::RegionWildlife::new(self.terrain_state.seed(), &region)?;
+            self.wildlife = Some(wildlife);
             self.surface = Some(region);
         }
         if !self.surface.as_ref()?.contains(x, y) { return None; }
@@ -327,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn local_step_and_mass_injection_refresh_pixels_without_touching_autosave() {
+    fn local_step_and_mass_injection_refresh_pixels_and_checkpoint() {
         let mut world = WorldView::default();
         let anchor = (250, 250);
         let v = viewport(220, 220, 64, 64, 0.0, 0.0);
@@ -340,11 +362,26 @@ mod tests {
         let after = world.frame_for_viewport(v).unwrap();
         assert!(after.data_revision > before);
         assert_eq!(after.terrain_ids[30 * 64 + 30], climate_view::atlas_id(Biome::Lava));
-        assert_eq!(world.snapshot_edits(), saved);
+        assert_ne!(world.snapshot_edits(), saved);
     }
 
     #[test]
-    fn intentional_spawn_anchors_only_on_success_and_does_not_advance_or_save() {
+    fn reopening_a_remote_lab_recenters_default_zoom_on_the_patch() {
+        let mut world = WorldView::default();
+        assert_eq!(world.step_surface(500, 12), Some(()));
+        let saved = world.snapshot_edits().unwrap();
+        let mut reopened = WorldView::default();
+        assert!(reopened.restore_edits(&saved));
+        assert_eq!(reopened.region_origin(), Some((480, 0)));
+        let v = reopened.viewport(800, 800).unwrap();
+        assert_eq!(v.tile_pitch, 10.0);
+        assert!(v.offset_x <= 480 && u32::from(v.offset_x + v.cols) >= 512);
+        assert!(v.offset_y == 0 && v.rows >= REGION_SIDE);
+        assert_eq!(crate::world_pick::pick_world_tile(&v, 800, 800, 400., 400.), Some((496, 16)));
+    }
+
+    #[test]
+    fn intentional_spawn_anchors_only_on_success_and_does_not_advance() {
         let mut world = WorldView::default();
         let (x,y) = (256,256);
         world.terrain_state.paint([(x,y)], Biome::DeepOcean).unwrap();
@@ -363,7 +400,7 @@ mod tests {
         assert_eq!(world.spawn_wildlife(x+2,y,Species::Predator),Err(SpawnError::Impassable));
         assert_eq!(world.spawn_wildlife(x+1,y,Species::Predator),Ok(AnimalId(2)));
         assert_eq!(world.surface.as_ref().unwrap().tick_count(),0);
-        assert_eq!(world.snapshot_edits(),saved);
+        assert_ne!(world.snapshot_edits(),saved);
         let mut quads = [[0.;16];3];
         let mut flags = [0;3];
         assert_eq!(world.emit_wildlife(800, 600, &mut quads, &mut flags),2);

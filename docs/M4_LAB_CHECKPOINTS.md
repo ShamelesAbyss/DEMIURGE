@@ -21,7 +21,32 @@ activation biome edit must not redefine an already active lab's baseline.
 A creature on a newly flooded or burning tile is legitimate until its next
 turn and is not rejected just for that reason.
 
-**Not wired into Android autosave yet.** The app still uses the original
-DME1 terrain-only path. A follow-up must connect the host and platform save
-bounds, schedule writes without one disk operation per tick, and verify actual
-cold reopen with the same experiment before claiming in-game lab persistence.
+## Android save path
+
+The host now saves the active lab and terrain together. Manual edits checkpoint
+immediately; automatic running can queue at most one periodic checkpoint every
+two seconds. Pausing time, leaving the Activity, or hitting a terminal render
+failure queues any remaining dirty state. Android writes app-private bytes
+in order with AtomicFile and reads them back after writing. If a write fails,
+a new Activity in the same process is warned and autosave stays off. A queued
+save is not yet durable, especially if the process is force-stopped right away.
+
+There is one existing app-private filename. A terrain-only DME1 still loads
+exactly as before; starting an experiment permits the next successful save to
+write DME2. A DME2 restores the actual experiment paused, with no wall-clock
+catch-up, and centers a fresh view on it so a distant lab can be found. Old builds do not understand the new format; do not downgrade to
+read lab saves.
+
+A native ABI test places a grazer, pours lava onto the live lab, restores
+the exact checkpoint, and steps both copies eight times to compare canonical
+bytes. A desktop [fault test](../verification/m4-save/README.md) runs the real
+Android store code against I/O stubs to test write failure across recreation.
+
+This path has been tested locally. A device must still demonstrate a true cold
+reopen with the same experiment and unchanged control terrain. It does not
+fix the separate Vulkan Home-return failure.
+
+102 Rust tests passed (51 core, 51 host) and the JVM store fault test passed.
+Unsigned code 9 `0.1.8-lab-save` passed ARM64 Vulkan and 16 KiB package
+inspection. Size: 2,470,612 bytes. SHA-256:
+`dd1b592fdb194882bdd6a0c2c0d7ab888054373e55ac4d8275d2b5bb988cda5b`.

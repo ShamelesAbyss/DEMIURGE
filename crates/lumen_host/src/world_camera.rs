@@ -42,6 +42,15 @@ impl Default for WorldCamera {
 }
 
 impl WorldCamera {
+    /// Start at the default zoom on a bounded point in continuous world space.
+    /// Camera coordinates are derived at load rather than saved in the file.
+    pub(crate) fn centered_on(x: u16, y: u16) -> Option<Self> {
+        if x >= WORLD_SIDE || y >= WORLD_SIDE {
+            return None;
+        }
+        Some(Self { center_x: f64::from(x), center_y: f64::from(y), ..Self::default() })
+    }
+
     fn valid(self) -> bool {
         (0.0..=WORLD_MAX).contains(&self.center_x)
             && (0.0..=WORLD_MAX).contains(&self.center_y)

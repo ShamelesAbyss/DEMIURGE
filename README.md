@@ -17,9 +17,9 @@ Returning from Home still went black on the tested driver. The newer source
 adds [lifecycle diagnostics and a visible recovery notice](docs/M1_WSI_CAPABILITIES.md),
 not an automatic fix. Newer builds have not been device-tested.
 
-The [complete lab checkpoint](docs/M4_LAB_CHECKPOINTS.md) works in core tests
-but is not yet connected to Android autosave. Only terrain paint survives
-reopening the current app.
+The Android host now queues [a full lab checkpoint](docs/M4_LAB_CHECKPOINTS.md):
+terrain, fluids, and wildlife. A loaded lab starts paused, and old terrain-only
+saves still load. Cold-reopen of a lab is not yet device-verified.
 
 ## Verify Rust
 

@@ -39,7 +39,8 @@ constexpr std::int32_t kAtlasWidth = 448;
 constexpr std::int32_t kAtlasHeight = 420;
 constexpr std::int32_t kAtlasBytes = 4 * kAtlasWidth * kAtlasHeight;
 constexpr std::int32_t kHudBudget = 1024;
-constexpr std::int32_t kMaxSnapshot = 81952;
+// Equal to Rust MAX_LAB_SNAPSHOT_BYTES and TerrainStore.MAX_PAYLOAD_BYTES.
+constexpr std::int32_t kMaxSnapshot = 97100;
 constexpr jint kSkyTop = -15592166; // opaque #12151a
 constexpr jint kSkyHorizon = -14934225; // opaque #1c1f2f
 
