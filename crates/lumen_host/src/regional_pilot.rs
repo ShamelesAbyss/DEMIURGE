@@ -4,7 +4,7 @@ use demiurge_core::{
     biome_field::MAX_COORD,
     surface_dynamics::Weather as PairWeather,
     surface_region::REGION_SIDE,
-    surface_registry::{RegionalTileSample, RegistryError, RegistryTick, SurfaceRegistry},
+    surface_registry::{RegionalTileSample, RegistryError, RegistryRain, RegistryTick, SurfaceRegistry},
     terrain_edits::TerrainEdits,
 };
 use crate::{
@@ -100,10 +100,7 @@ impl PilotPair {
         at: (u16, u16),
         action: ResidenceAction,
     ) -> Result<bool, PairError> {
-        let (x, y) = region_origin(at)?;
-        if !self.origins.contains(&(x, y)) {
-            return Err(PairError::OutsidePair);
-        }
+        let (x, y) = self.member_origin(at)?;
         if terrain.seed() != self.registry.seed() {
             return Err(PairError::Registry(RegistryError::SeedMismatch));
         }
@@ -113,6 +110,18 @@ impl PilotPair {
             ResidenceAction::Reload => self.registry.reload(x, y),
         }
         .map_err(PairError::Registry)
+    }
+
+    /// Apply the real fixed-radius Rain brush to the explicit pair. A frozen
+    /// or unopened neighbour never receives water or becomes resident here.
+    pub fn rain(&mut self, at: (u16, u16), amount: u16) -> Result<RegistryRain, PairError> {
+        self.member_origin(at)?;
+        self.registry.rain(at.0, at.1, amount).map_err(PairError::Registry)
+    }
+
+    fn member_origin(&self, at: (u16, u16)) -> Result<(u16, u16), PairError> {
+        let origin = region_origin(at)?;
+        if self.origins.contains(&origin) { Ok(origin) } else { Err(PairError::OutsidePair) }
     }
 
     pub fn step(&mut self, weather: PairWeather) -> Result<RegistryTick, RegistryError> {
@@ -291,6 +300,68 @@ mod tests {
         assert_eq!((rejoined.regions[0].ticks, rejoined.regions[1].ticks), (3, 0));
         assert_eq!(pair.residency(), Residency { active: 2, frozen: 0 });
         assert_eq!(pair.step(Weather::default()).unwrap().regions_stepped, 2);
+    }
+
+
+    #[test]
+    fn pair_rain_changes_a_visible_seam_and_accounts_for_unavailable_ground() {
+        use ResidenceAction::{Activate, Freeze, Reload};
+
+        let seed = 911;
+        let mut terrain = TerrainEdits::new(seed);
+        for y in 23..41 {
+            terrain.paint((23..45).map(|x| (x, y)), Biome::Sand).unwrap();
+        }
+        let mut pair = PilotPair::new(seed, (31, 31), (32, 31)).unwrap();
+        pair.change_residence(&terrain, (31, 31), Activate).unwrap();
+        pair.change_residence(&terrain, (32, 31), Activate).unwrap();
+
+        let mut camera = WorldCamera::centered_on(33, 31).unwrap();
+        camera.zoom_at(8.0, 160.0, 160.0, 320, 320).unwrap();
+        let (view, dry) = pair.project(&camera, 320, 320, &terrain).unwrap();
+        let index = |(x,y)| {
+            assert!((view.offset_x..view.offset_x + view.cols).contains(&x));
+            assert!((view.offset_y..view.offset_y + view.rows).contains(&y));
+            usize::from(y-view.offset_y) * usize::from(view.cols) + usize::from(x-view.offset_x)
+        };
+        let near = index((32,31));
+        let excluded = index((31,32));
+        let control = index((36,34));
+        let sand = atlas_id(Biome::Sand);
+        assert_eq!((dry[near], dry[excluded], dry[control]), (sand,sand,sand));
+        let saved = pair.registry.checkpoint();
+        assert_eq!(pair.rain((31,32),40), Err(PairError::OutsidePair));
+        assert_eq!(pair.registry.checkpoint(), saved);
+
+        let live = pair.rain((31,31),40).unwrap();
+        assert_eq!(live, RegistryRain {
+            requested:200, accepted:160, inactive:40, cross_region_accepted:40,
+            changed_cells:4, ..RegistryRain::default()
+        });
+        assert_eq!(pair.registry.tile(32,31).unwrap().water,40);
+        assert!(matches!(pair.registry.sample(31,32), RegionalTileSample::Inactive));
+        assert_eq!(pair.registry.checkpoint().epoch, 0);
+        let wet = pair.project(&camera,320,320,&terrain).unwrap().1;
+        assert_eq!(wet[near], atlas_id(Biome::Shallows));
+        // Inactive ground may display a shoreline edge from a real wet
+        // neighbour, but distant dry control ground and its authority stay dry.
+        assert_eq!(wet[control], sand);
+        assert!(crate::shoreline_atlas::is_shore(wet[excluded]));
+
+        pair.change_residence(&terrain,(32,31),Freeze).unwrap();
+        let frozen = pair.registry.checkpoint().dormant_pages;
+        assert_eq!(pair.rain((32,31),40), Err(PairError::Registry(RegistryError::InactiveCenter)));
+        let partial = pair.rain((31,31),40).unwrap();
+        assert_eq!(partial, RegistryRain {
+            requested:200, accepted:120, inactive:40, frozen:40,
+            changed_cells:3, ..RegistryRain::default()
+        });
+        assert_eq!(pair.registry.checkpoint().dormant_pages, frozen);
+        pair.change_residence(&terrain,(32,31),Reload).unwrap();
+        assert_eq!(pair.registry.tile(32,31).unwrap().water,40);
+        assert_eq!(pair.registry.tile(31,31).unwrap().water,80);
+        assert_eq!(pair.residency(), Residency { active:2, frozen:0 });
+        assert_eq!(pair.registry.checkpoint().epoch,0);
     }
 
 }
