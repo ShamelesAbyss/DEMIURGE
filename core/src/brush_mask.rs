@@ -8,6 +8,8 @@ pub const WORLD_SIDE: u16 = 512;
 pub enum BrushMode {
     Single,
     Circle,
+    /// All tiles in the clipped candidate rectangle.
+    Square,
     /// Deterministic sampling within a circular footprint.
     ///
     /// The center is always selected. Other tiles depend only on the seed and
@@ -96,12 +98,12 @@ impl Brush {
         let dx = i32::from(tile.x) - i32::from(center.x);
         let dy = i32::from(tile.y) - i32::from(center.y);
         let r = i32::from(self.radius);
-        if dx * dx + dy * dy > r * r {
+        if self.mode != BrushMode::Square && dx * dx + dy * dy > r * r {
             return false;
         }
         match self.mode {
             BrushMode::Single => false,
-            BrushMode::Circle => true,
+            BrushMode::Circle | BrushMode::Square => true,
             BrushMode::Scattered { seed, density_percent } => {
                 // Domain-pack coordinates unambiguously, then map a 32-bit
                 // sample into 100 equal-width buckets using multiply-high.
@@ -260,5 +262,19 @@ mod tests {
         let selected: usize = (0..64).map(|seed| scattered(seed, 33).len() - 1).sum();
         let opportunities = 64 * (scattered(0, 100).len() - 1);
         assert!((29..=37).contains(&(100 * selected / opportunities)));
+    }
+}
+
+#[cfg(test)]
+mod square_shape_tests {
+    use super::*;
+
+    #[test]
+    fn square_edges_are_clipped_and_row_major() {
+        let brush = Brush::new(BrushMode::Square, 2).unwrap();
+        let actual: Vec<_> = brush.tiles(Tile { x: 0, y: WORLD_SIDE - 1 }).unwrap().collect();
+        let expected: Vec<_> = (WORLD_SIDE-3..WORLD_SIDE)
+            .flat_map(|y| (0..3).map(move |x| Tile { x, y })).collect();
+        assert_eq!(actual, expected);
     }
 }

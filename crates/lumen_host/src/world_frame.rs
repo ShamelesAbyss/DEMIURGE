@@ -106,6 +106,7 @@ pub struct WorldView {
     camera: WorldCamera,
     selected_tool: u8,
     biome_brush: Option<Biome>,
+    biome_brush_square: bool,
     paint_radius: u8,
     clock: SimClock,
     window: Option<Window>,
@@ -136,6 +137,7 @@ impl WorldView {
             camera: WorldCamera::default(),
             selected_tool: 0,
             biome_brush: None,
+            biome_brush_square: false,
             paint_radius: 1,
             clock: SimClock::default(),
             window: None,
@@ -193,6 +195,7 @@ impl WorldView {
         self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
         self.paint_radius = 1;
         self.biome_brush = None;
+        self.biome_brush_square = false;
         self.window = None; // even equivalent revision numbers can describe different cells
     }
 
@@ -419,6 +422,12 @@ impl WorldView {
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
     pub(crate) fn biome_brush(&self) -> Option<Biome> { self.biome_brush }
+
+    pub(crate) fn biome_brush_square(&self) -> bool { self.biome_brush_square }
+
+    pub(crate) fn set_biome_brush_square(&mut self, square: bool) {
+        self.biome_brush_square = square;
+    }
 
     pub(crate) fn set_biome_brush(&mut self, biome: Biome) {
         self.biome_brush = Some(biome);
