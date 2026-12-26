@@ -24,6 +24,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -32,6 +33,7 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.json.JSONException;
@@ -105,6 +107,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean simulationDirty;
     private boolean simulationDrawPending;
     private boolean worldTouchActive;
+    private AlertDialog catalogDialog;
+    private boolean catalogBusy;
+    private static final WorldCatalog.Validate CATALOG_VALIDATE = new WorldCatalog.Validate() {
+        @Override public boolean valid(byte[] payload) { return inspectBackup(payload) != null; }
+    };
+
     private int simulationSpeed;
     private final Runnable simulationPump = new Runnable() {
         @Override
@@ -400,11 +408,18 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         inspect.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View ignored) { chooseBackupToInspect(); }
         });
-        FrameLayout.LayoutParams inspectLayout = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.TOP | Gravity.END);
-        inspectLayout.setMarginEnd((int) (8 * getResources().getDisplayMetrics().density + .5f));
-        fileControls.addView(inspect, inspectLayout);
+        LinearLayout fileButtons = new LinearLayout(this);
+        fileButtons.setGravity(Gravity.END);
+        fileControls.addView(fileButtons, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        Button worlds = new Button(this);
+        worlds.setText("World copies");
+        worlds.setContentDescription("Save and inspect named world copies");
+        worlds.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View ignored) { openWorldCatalog(); }
+        });
+        fileButtons.addView(worlds, new LinearLayout.LayoutParams(0, -1, 1f));
+        fileButtons.addView(inspect, new LinearLayout.LayoutParams(0, -1, 1f));
         column.addView(view, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         // Platform recovery notice only; no gameplay is rendered here.
@@ -476,6 +491,153 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     // Native capture runs on the host looper; TerrainStore owns disk serialization.
     // A queued write is not a durability acknowledgement.
+    private boolean canShowWorldCatalog() {
+        return terrainStore != null && host != 0 && terrainReady && preparedRestore == 0
+                && terrainStore.isCurrent(saveSession) && !isFinishing() && !isDestroyed();
+    }
+
+    private boolean catalogOccupied() {
+        return catalogBusy || (catalogDialog != null && catalogDialog.isShowing());
+    }
+
+    private void openWorldCatalog() {
+        if (catalogOccupied()) return;
+        if (!canShowWorldCatalog()) {
+            Toast.makeText(this, "World copies are unavailable while the world is loading or restoring.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        AlertDialog loading = new AlertDialog.Builder(this).setTitle("World copies")
+                .setMessage("Checking your saved copies…")
+                .setNegativeButton(android.R.string.cancel, null).show();
+        catalogDialog = loading;
+        catalogBusy = true;
+        if (!terrainStore.listNamedWorlds(saveSession, CATALOG_VALIDATE,
+                new TerrainStore.CatalogListener<List<WorldCatalog.Entry>>() {
+            @Override public void onResult(long session, WorldCatalog.Result<List<WorldCatalog.Entry>> result) {
+                catalogBusy = false;
+                if (!consumeCatalogDialog(loading)) return;
+                if (result.status == WorldCatalog.Status.OK) showWorldCopies(result.value);
+                else showCatalogNotice(catalogStatus(result.status));
+            }
+        })) finishRejectedCatalogRequest(loading);
+    }
+
+    private void showWorldCopies(final List<WorldCatalog.Entry> copies) {
+        if (!canShowWorldCatalog()) return;
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("World copies (" + copies.size()
+                + "/" + WorldCatalog.MAX_WORLDS + ")").setNegativeButton("Close", null);
+        if (copies.isEmpty()) builder.setMessage("No copies yet. Saving a copy never changes your active world.");
+        else {
+            String[] labels = new String[copies.size()];
+            for (int i = 0; i < labels.length; i++) labels[i] = copies.get(i).label;
+            builder.setItems(labels, new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dialog, int which) {
+                    inspectWorldCopy(copies.get(which));
+                }
+            });
+        }
+        if (copies.size() < WorldCatalog.MAX_WORLDS) {
+            builder.setPositiveButton("Save a copy…", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dialog, int which) { nameWorldCopy(); }
+            });
+        }
+        catalogDialog = builder.show();
+    }
+
+    private void nameWorldCopy() {
+        if (!canShowWorldCatalog()) return;
+        EditText name = new EditText(this);
+        name.setSingleLine();
+        name.setHint("World name");
+        name.setFilters(new android.text.InputFilter[] {
+                new android.text.InputFilter.LengthFilter(WorldCatalog.MAX_LABEL_BYTES)
+        });
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Save a named copy")
+                .setMessage("Start with a letter or number. A copy won't replace your active world.")
+                .setView(name).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Save copy", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        saveWorldCopy(name.getText().toString());
+                    }
+                }).show();
+    }
+
+    private void saveWorldCopy(String label) {
+        if (!canShowWorldCatalog() || catalogBusy) return;
+        byte[] snapshot = isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host);
+        if (!WorldBackup.isSnapshot(snapshot)) {
+            showCatalogNotice("The current world could not be captured. No copy was saved.");
+            return;
+        }
+        AlertDialog saving = new AlertDialog.Builder(this).setTitle("World copies")
+                .setMessage("Saving the copy you requested…")
+                .setPositiveButton("Hide", null).show();
+        catalogDialog = saving;
+        catalogBusy = true;
+        if (!terrainStore.appendNamedWorld(saveSession, label, snapshot, CATALOG_VALIDATE,
+                new TerrainStore.CatalogListener<WorldCatalog.Entry>() {
+            @Override public void onResult(long session, WorldCatalog.Result<WorldCatalog.Entry> result) {
+                catalogBusy = false;
+                if (!consumeCatalogDialog(saving)) return;
+                showCatalogNotice(result.status == WorldCatalog.Status.OK
+                        ? "Saved a copy named " + result.value.label + "." : catalogStatus(result.status));
+            }
+        })) finishRejectedCatalogRequest(saving);
+    }
+
+    private void inspectWorldCopy(WorldCatalog.Entry entry) {
+        if (!canShowWorldCatalog() || catalogBusy) return;
+        AlertDialog checking = new AlertDialog.Builder(this).setTitle("World copies")
+                .setMessage("Inspecting " + entry.label + "…")
+                .setNegativeButton(android.R.string.cancel, null).show();
+        catalogDialog = checking;
+        catalogBusy = true;
+        if (!terrainStore.describeNamedWorld(saveSession, entry.id, CATALOG_VALIDATE,
+                new WorldBackupInspector.Describe() {
+                    @Override public String describe(byte[] payload) { return inspectBackup(payload); }
+                }, new TerrainStore.CatalogListener<String>() {
+            @Override public void onResult(long session, WorldCatalog.Result<String> result) {
+                catalogBusy = false;
+                if (!consumeCatalogDialog(checking)) return;
+                showCatalogNotice(result.status == WorldCatalog.Status.OK
+                        ? entry.label + "\n\n" + result.value : catalogStatus(result.status));
+            }
+        })) finishRejectedCatalogRequest(checking);
+    }
+
+    private boolean consumeCatalogDialog(AlertDialog pending) {
+        if (catalogDialog != pending || !pending.isShowing()) return false;
+        catalogDialog = null;
+        pending.dismiss();
+        return canShowWorldCatalog();
+    }
+
+    private void finishRejectedCatalogRequest(AlertDialog pending) {
+        catalogBusy = false;
+        if (consumeCatalogDialog(pending)) showCatalogNotice("World copy storage is busy or unavailable.");
+    }
+
+    private void showCatalogNotice(String message) {
+        if (!canShowWorldCatalog()) return;
+        catalogDialog = new AlertDialog.Builder(this).setTitle("World copies")
+                .setMessage(message + "\n\nYour current world was not changed.")
+                .setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    private static String catalogStatus(WorldCatalog.Status status) {
+        switch (status) {
+            case INVALID_LABEL: return "Use 1–32 basic Latin letters, numbers, single spaces, periods, hyphens or underscores. Start with a letter or number and do not end with a space.";
+            case COLLISION: return "A copy already has that name. The existing copy was not overwritten.";
+            case FULL: return "All eight copy slots are full.";
+            case NOT_FOUND: return "That copy is no longer available.";
+            case INVALID_WORLD: return "The captured world did not pass native validation.";
+            case CORRUPT: return "Saved copies could not be validated. They were left untouched.";
+            case WRITE_BLOCKED: return "Copy storage could not be verified. Restart before trying to save another copy.";
+            default: return "Copy storage could not be verified. Reopen World copies to check the result.";
+        }
+    }
+
     private void chooseBackupDestination() {
         if (preparedRestore != 0 || pendingBackup != null || BACKUP_WRITING.get()) {
             Toast.makeText(this, "A world backup is already open.", Toast.LENGTH_SHORT).show();
@@ -937,6 +1099,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     protected void onPause() {
+        if (catalogDialog != null) catalogDialog.dismiss();
+        catalogDialog = null;
         flushWorldSave();
         resumed = false;
         traceSurface("pause");
