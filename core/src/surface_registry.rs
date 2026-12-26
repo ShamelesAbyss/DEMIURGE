@@ -19,6 +19,18 @@ mod dormant;
 pub use dormant::DORMANT_SURFACE_PAGE_BYTES;
 type Point = (u16, u16);
 
+/// Read-only state at a world cell. Sampling never loads or activates regions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionalTileSample<'a> {
+    Active {
+        baseline: &'a SurfaceTile,
+        current: &'a SurfaceTile,
+    },
+    Dormant,
+    Inactive,
+    OutOfWorld,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
     OutOfWorld,
@@ -83,6 +95,27 @@ fn owner(x: u16, y: u16) -> Point {
 impl SurfaceRegistry {
     pub fn new(seed: u64) -> Self {
         Self { seed, epoch: 0, active: BTreeMap::new(), dormant: BTreeMap::new() }
+    }
+
+    /// Borrow the painted baseline and authoritative current cell without
+    /// creating another grid or changing checkpoint state.
+    pub fn sample(&self, x: u16, y: u16) -> RegionalTileSample<'_> {
+        if x > MAX_COORD || y > MAX_COORD {
+            return RegionalTileSample::OutOfWorld;
+        }
+        let key = owner(x, y);
+        if let Some(region) = self.active.get(&key) {
+            if let (Some(baseline), Some(current)) =
+                (region.baseline_tile(x, y), region.tile(x, y))
+            {
+                return RegionalTileSample::Active { baseline, current };
+            }
+        }
+        if self.dormant.contains_key(&key) {
+            RegionalTileSample::Dormant
+        } else {
+            RegionalTileSample::Inactive
+        }
     }
 
     /// Explicit activation only. Duplicate activation is idempotent and
@@ -335,6 +368,36 @@ mod tests {
             }
             assert_eq!(saved,r);
         }
+    }
+
+    #[test]
+    fn read_only_sampler_preserves_baseline_and_frozen_page_across_real_seam() {
+        let (mut registry, (sx, sy), (dx, dy)) = (0..32)
+            .find_map(|seed| {
+                let candidate = pair(seed, false, false, true);
+                slope(&candidate, false).map(|(source, dest)| (candidate, source, dest))
+            })
+            .expect("seeded downhill terrain seam");
+        registry.inject(sx, sy, SurfaceInput::Water, 64).unwrap();
+        assert!(matches!(registry.sample(dx, dy), RegionalTileSample::Active { baseline, current }
+            if baseline.water == 0 && current.water == 0));
+        let step = registry.step(Weather::default()).unwrap();
+        assert_eq!((step.cross_region_water, step.total.water_after), (32, 64));
+        let live_checkpoint = registry.checkpoint();
+        assert!(matches!(registry.sample(dx, dy), RegionalTileSample::Active { baseline, current }
+            if baseline.water == 0 && current.water == 32));
+        assert_eq!(registry.sample(128, 128), RegionalTileSample::Inactive);
+        assert_eq!(registry.sample(MAX_COORD + 1, 0), RegionalTileSample::OutOfWorld);
+        assert_eq!(registry.checkpoint(), live_checkpoint);
+        assert_eq!(registry.unload(dx, dy), Ok(true));
+        let frozen_checkpoint = registry.checkpoint();
+        assert_eq!(registry.sample(dx, dy), RegionalTileSample::Dormant);
+        assert_eq!(registry.checkpoint(), frozen_checkpoint);
+        let mut reopened = SurfaceRegistry::from_checkpoint(&frozen_checkpoint).unwrap();
+        assert_eq!(reopened.reload(dx, dy), Ok(true));
+        assert_eq!(reopened.checkpoint(), live_checkpoint);
+        assert!(matches!(reopened.sample(dx, dy), RegionalTileSample::Active { baseline, current }
+            if baseline.water == 0 && current.water == 32));
     }
 
     #[test]
