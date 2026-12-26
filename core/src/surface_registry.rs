@@ -1,0 +1,317 @@
+//! Opt-in active surface registry. No renderer, old-save replacement, or
+//! second persistent cell authority. Existing closed labs do not use it.
+use std::collections::BTreeMap;
+
+use crate::{
+    biome_field::MAX_COORD,
+    surface_dynamics::{SurfaceTick, SurfaceTile, Weather, step_topology},
+    surface_region::{InjectionReceipt, REGION_SIDE, REGION_TILES, SurfaceInput, SurfaceRegion, SurfaceRegionState},
+    terrain_edits::TerrainEdits,
+};
+
+/// Hard limit: 16 × 32 × 32 physical cells; no camera dependency, eviction,
+/// retries that allocate, or full-world dense backing.
+pub const MAX_ACTIVE_SURFACE_REGIONS: usize = 16;
+type Point = (u16, u16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryError {
+    OutOfWorld,
+    SeedMismatch,
+    Capacity,
+    TickExhausted,
+    InvalidCheckpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistryTick {
+    pub epoch: u64,
+    pub regions_stepped: usize,
+    pub total: SurfaceTick,
+    /// Accepted, not proposed; subset of total movement across active seams.
+    pub cross_region_water: u64,
+    pub cross_region_lava: u64,
+}
+
+/// Typed checkpoint, deliberately not a public wire or Android save format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceRegistryState {
+    pub seed: u64,
+    pub epoch: u64,
+    /// Strict row-major origin order (top then left).
+    pub regions: Vec<SurfaceRegionState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceRegistry {
+    seed: u64,
+    epoch: u64,
+    // Keys are (top, left), so lexicographic order is row-major.
+    active: BTreeMap<Point, SurfaceRegion>,
+}
+
+fn owner(x: u16, y: u16) -> Point {
+    (y / REGION_SIDE * REGION_SIDE, x / REGION_SIDE * REGION_SIDE)
+}
+
+impl SurfaceRegistry {
+    pub fn new(seed: u64) -> Self {
+        Self { seed, epoch: 0, active: BTreeMap::new() }
+    }
+
+    /// Explicit activation only. Duplicate activation is idempotent and
+    /// cannot reset wet cells or local age even after a terrain repaint.
+    pub fn activate(&mut self, terrain: &TerrainEdits, x: u16, y: u16) -> Result<bool, RegistryError> {
+        if terrain.seed() != self.seed {
+            return Err(RegistryError::SeedMismatch);
+        }
+        if x > MAX_COORD || y > MAX_COORD {
+            return Err(RegistryError::OutOfWorld);
+        }
+        let k = owner(x, y);
+        if self.active.contains_key(&k) {
+            return Ok(false);
+        }
+        if self.active.len() == MAX_ACTIVE_SURFACE_REGIONS {
+            return Err(RegistryError::Capacity);
+        }
+        let region = SurfaceRegion::new(terrain, x, y).ok_or(RegistryError::OutOfWorld)?;
+        self.active.insert(k, region);
+        Ok(true)
+    }
+
+    pub fn tile(&self, x: u16, y: u16) -> Option<&SurfaceTile> {
+        self.active.get(&owner(x, y))?.tile(x, y)
+    }
+
+    pub fn inject(&mut self, x: u16, y: u16, kind: SurfaceInput, amount: u16) -> Option<InjectionReceipt> {
+        self.active.get_mut(&owner(x, y))?.inject(x, y, kind, amount)
+    }
+
+    pub fn checkpoint(&self) -> SurfaceRegistryState {
+        SurfaceRegistryState {
+            seed: self.seed,
+            epoch: self.epoch,
+            regions: self.active.values().map(SurfaceRegion::checkpoint).collect(),
+        }
+    }
+
+    /// Validate privately, then return an owned registry; no partially
+    /// restored region can become visible. Existing single-region saves must
+    /// be decoded by their original reader before explicit migration.
+    pub fn from_checkpoint(saved: &SurfaceRegistryState) -> Result<Self, RegistryError> {
+        if saved.regions.len() > MAX_ACTIVE_SURFACE_REGIONS {
+            return Err(RegistryError::Capacity);
+        }
+        let mut attempt = Self::new(saved.seed);
+        attempt.epoch = saved.epoch;
+        let mut prior = None;
+        for state in &saved.regions {
+            let key = (state.origin.1, state.origin.0);
+            if prior.is_some_and(|p| p >= key) || state.ticks > saved.epoch {
+                return Err(RegistryError::InvalidCheckpoint);
+            }
+            prior = Some(key);
+            let region = SurfaceRegion::from_checkpoint(saved.seed, state)
+                .ok_or(RegistryError::InvalidCheckpoint)?;
+            attempt.active.insert(key, region);
+        }
+        Ok(attempt)
+    }
+
+    /// A shared snapshot governs internal and seam transfers together.
+    /// Missing neighbors are closed; camera and renderer state are not inputs.
+    pub fn step(&mut self, weather: Weather) -> Result<RegistryTick, RegistryError> {
+        let epoch = self.epoch.checked_add(1).ok_or(RegistryError::TickExhausted)?;
+        if self.active.values().any(|r| r.tick_count() == u64::MAX) {
+            return Err(RegistryError::TickExhausted);
+        }
+        // Sort active cells globally, including around sparse gaps. Scratch
+        // copies only; committed authority remains in the registry regions.
+        let mut keys = Vec::with_capacity(self.active.len() * REGION_TILES);
+        for (&(top, left), region) in &self.active {
+            for (i, &tile) in region.tiles().iter().enumerate() {
+                let side = usize::from(REGION_SIDE);
+                keys.push(((top + (i / side) as u16, left + (i % side) as u16), tile));
+            }
+        }
+        keys.sort_unstable_by_key(|&(point, _)| point);
+        let idx = |p| keys.binary_search_by_key(&p, |&(point, _)| point).ok();
+        let neighbors: Vec<_> = keys.iter().map(|&((y, x), _)| [
+            y.checked_sub(1).and_then(|v| idx((v, x))),
+            x.checked_sub(1).and_then(|v| idx((y, v))),
+            x.checked_add(1).and_then(|v| idx((y, v))),
+            y.checked_add(1).and_then(|v| idx((v, x))),
+        ]).collect();
+        let owners: Vec<_> = keys.iter().map(|&((y, x), _)| owner(x, y)).collect();
+        let mut scratch: Vec<_> = keys.iter().map(|&(_, tile)| tile).collect();
+        let (total, cross_region_water, cross_region_lava) =
+            step_topology(&mut scratch, weather, |i| neighbors[i], |a, b| owners[a] != owners[b]);
+
+        for (((y, x), _), tile) in keys.into_iter().zip(scratch) {
+            let k = owner(x, y);
+            let side = usize::from(REGION_SIDE);
+            let index = usize::from(y - k.0) * side + usize::from(x - k.1);
+            self.active.get_mut(&k).expect("previously owned tile").replace_tick_tile(index, tile);
+        }
+        for region in self.active.values_mut() {
+            region.advance_external_tick();
+        }
+        self.epoch = epoch;
+        Ok(RegistryTick { epoch, regions_stepped: self.active.len(), total, cross_region_water, cross_region_lava })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{biome_field::Biome, surface_dynamics::{FLUID_CAPACITY, SurfaceGrid}};
+
+    fn pair(seed: u64, reverse: bool, vertical: bool, sand: bool) -> SurfaceRegistry {
+        let (width, height) = if vertical { (32, 64) } else { (64, 32) };
+        let mut terrain = TerrainEdits::new(seed);
+        if sand {
+            // Real terrain painting before activation preserves pinned climate
+            // elevation and starts with no pre-existing fluids.
+            for y in 0..height {
+                terrain.paint((0..width).map(|x| (x, y)), Biome::Sand).unwrap();
+            }
+        }
+        let mut registry = SurfaceRegistry::new(seed);
+        let mut order = [(0, 0), (width - 1, height - 1)];
+        if reverse { order.reverse(); }
+        for (x, y) in order {
+            assert_eq!(registry.activate(&terrain, x, y), Ok(true));
+        }
+        registry
+    }
+
+    fn slope(registry: &SurfaceRegistry, vertical: bool) -> Option<(Point, Point)> {
+        for lane in 1..31u16 {
+            let (a, b) = if vertical { ((lane, 31), (lane, 32)) } else { ((31, lane), (32, lane)) };
+            for ((sx, sy), (dx, dy)) in [(a, b), (b, a)] {
+                let source = registry.tile(sx, sy).unwrap().elevation;
+                let dest = registry.tile(dx, dy).unwrap().elevation;
+                let every_other_higher = [(sx,sy-1), (sx-1,sy), (sx+1,sy), (sx,sy+1)]
+                    .into_iter()
+                    .filter(|&(x, y)| (x, y) != (dx, dy))
+                    .all(|(x,y)| registry.tile(x,y).is_none_or(|t| t.elevation > dest));
+                if source > dest && every_other_higher { return Some(((sx, sy), (dx, dy))); }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn actual_seeded_water_crosses_horizontal_and_vertical_seam_conservatively() {
+        for vertical in [false, true] {
+            let (mut r, source, dest) = (0..32).find_map(|seed| {
+                let registry = pair(seed, false, vertical, true);
+                slope(&registry, vertical).map(|(s, d)| (registry, s, d))
+            }).expect("at least one seeded downhill seam in bounded search");
+            let (sx,sy)=source; let (dx,dy)=dest;
+            assert_eq!(r.inject(sx,sy,SurfaceInput::Water,64).unwrap().accepted,64);
+            let before=r.checkpoint();
+            let result=r.step(Weather::default()).unwrap();
+            assert_eq!((result.epoch,result.regions_stepped,result.cross_region_water),(1,2,32));
+            assert_eq!((result.total.water_before,result.total.water_after),(64,64));
+            assert_eq!((r.tile(sx,sy).unwrap().water,r.tile(dx,dy).unwrap().water),(32,32));
+            let mut reopened=SurfaceRegistry::from_checkpoint(&before).unwrap();
+            assert_eq!(reopened.step(Weather::default()).unwrap(),result);
+            assert_eq!(reopened.checkpoint(),r.checkpoint());
+            let mut saved=SurfaceRegistry::from_checkpoint(&r.checkpoint()).unwrap();
+            for _ in 0..12 {
+                assert_eq!(saved.step(Weather::default()),r.step(Weather::default()));
+            }
+            assert_eq!(saved,r);
+        }
+    }
+
+    #[test]
+    fn shuffled_activation_matches_one_rectangular_existing_grid() {
+        for vertical in [false,true] {
+            let (w,h)=if vertical {(32,64)} else {(64,32)};
+            let mut a=pair(92,false,vertical,false);
+            let mut b=pair(92,true,vertical,false);
+            for r in [&mut a,&mut b] {
+                for y in 1..h {
+                    r.inject(w/2,y,SurfaceInput::Lava,75).unwrap();
+                    r.inject(w/2-1,y,SurfaceInput::Water,224).unwrap();
+                }
+            }
+            let mut tiles=Vec::new();
+            for y in 0..h { for x in 0..w { tiles.push(*a.tile(x,y).unwrap()); } }
+            let mut control=SurfaceGrid::new(w,h,tiles).unwrap();
+            for k in 0..24 {
+                let weather=Weather {rain_per_tile:k%3, evaporation_per_tile:k%4};
+                let tick=a.step(weather).unwrap();
+                assert_eq!(tick,b.step(weather).unwrap());
+                assert_eq!(tick.total,control.step(weather));
+                for y in 0..h {for x in 0..w { assert_eq!(a.tile(x,y),control.tile(x,y)); }}
+            }
+            assert_eq!(a,b);
+        }
+    }
+
+    #[test]
+    fn seam_and_internal_offers_share_one_capacity_and_row_major_tie() {
+        for reverse in [false,true] {
+            let mut r=pair(92,reverse,false,true);
+            // A bounded configured physics fixture: uniform elevation
+            // except a wet low basin and two equally wet cardinal sources.
+            for region in r.active.values_mut() {
+                for i in 0..REGION_TILES {
+                    region.replace_tick_tile(i,SurfaceTile{elevation:10,..SurfaceTile::default()});
+                }
+            }
+            let dst=(32,12);
+            r.active.get_mut(&owner(dst.0,dst.1)).unwrap().replace_tick_tile(12*32,
+                SurfaceTile{elevation:0,water:FLUID_CAPACITY-1,..SurfaceTile::default()});
+            // North has the earlier row-major offer; west crosses the seam.
+            r.inject(32,11,SurfaceInput::Water,32).unwrap();
+            r.inject(31,12,SurfaceInput::Water,32).unwrap();
+            let t=r.step(Weather::default()).unwrap();
+            assert_eq!((t.total.water_moved,t.cross_region_water),(1,0));
+            assert_eq!((r.tile(32,11).unwrap().water,r.tile(31,12).unwrap().water),(31,32));
+            assert_eq!(r.tile(32,12).unwrap().water,FLUID_CAPACITY);
+            assert_eq!(t.total.water_before,t.total.water_after);
+        }
+    }
+
+    #[test]
+    fn bounds_idempotence_and_missing_neighbor_never_activate_implicitly() {
+        let t=TerrainEdits::new(123);
+        let mut r=SurfaceRegistry::new(123);
+        assert_eq!(r.activate(&TerrainEdits::new(1),0,0),Err(RegistryError::SeedMismatch));
+        assert_eq!(r.activate(&t,MAX_COORD+1,0),Err(RegistryError::OutOfWorld));
+        for i in 0..MAX_ACTIVE_SURFACE_REGIONS {
+            assert_eq!(r.activate(&t,(i as u16)*REGION_SIDE,0),Ok(true));
+        }
+        r.inject(31,31,SurfaceInput::Water,12).unwrap();
+        assert_eq!(r.activate(&t,31,31),Ok(false));
+        assert_eq!(r.inject(31,32,SurfaceInput::Water,12),None);
+        let before=r.clone();
+        assert_eq!(r.activate(&t,0,32),Err(RegistryError::Capacity));
+        assert_eq!(r,before);
+        assert_eq!(r.step(Weather::default()).unwrap().regions_stepped,MAX_ACTIVE_SURFACE_REGIONS);
+        assert_eq!(r.tile(31,32),None);
+    }
+
+    #[test]
+    fn restore_rejects_duplicates_reversed_and_future_age_and_terminal_tick_is_nonmutating() {
+        let r=pair(123,false,false,false);
+        let good=r.checkpoint();
+        let mut bad=good.clone();
+        bad.regions.swap(0,1);
+        assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        bad=good.clone(); bad.regions[1]=bad.regions[0].clone();
+        assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        bad=good.clone(); bad.regions[0].ticks=1;
+        assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        bad=good; bad.epoch=u64::MAX;
+        let mut restored=SurfaceRegistry::from_checkpoint(&bad).unwrap();
+        let before=restored.clone();
+        assert_eq!(restored.step(Weather::default()),Err(RegistryError::TickExhausted));
+        assert_eq!(restored,before);
+    }
+}
