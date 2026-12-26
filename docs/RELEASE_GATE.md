@@ -1,33 +1,83 @@
-# First owner-installable release gate
+# Android release gate
 
-A GitHub source preview is not an APK release. Label previews explicitly and
-leave the assets empty rather than attaching an unqualified build.
+A source preview, an internal Android candidate, and a public APK release are
+different deliverables. A PR can contain validated source and build notes
+without publishing an installer. Never publish an APK that is unsigned, a debug
+build, signed with a disposable identity, or otherwise unqualified.
 
-Do not hand off the internal renderer or terrain-view smoke APK. Their
-disposable certificates are for separate cloud installations only.
+## Upgrade baseline
 
-- Run the exact release candidate on Android: verify real EIDOLITH pixels,
-  touch tools changing the intended tile, foreground return, and save/reopen
-  if persistence is part of the handoff. Report untested Fold, pinch and
-  performance cases separately. Static APK alignment and signature verification
-  are not device evidence.
-- Before handing a build to the owner, use a durable, owner-controlled signing
-  identity for the chosen application ID. Keep the signing key and credential
-  in approved protected storage independent of the build computer, with
-  recovery verified. Never commit or attach secret material. If only an
-  internal test identity is available, hold the owner install instead of
-  quietly shipping an incompatible same-ID update.
-- For each installable release retain source commit, pinned engine, package,
-  version name and code, APK size, SHA-256, public signer certificate SHA-256,
-  known issues and test results. Re-download and compare the exact artifact
-  before announcing it. A subsequent update needs a compatible signer and
-  increasing version code; validate a real install-over-update before claiming
-  that existing saves carry over. Saves currently live in app-private
-  storage, with Android backup disabled and no user export. GitHub and Drive
-  artifact copies do not back up a played world. Do not suggest uninstall,
-  clearing app data, or downgrading to recover a DME2 lab.
-- Test lab cold reopen with data intact: start a lab, make a recognizable
-  fluid footprint, place an animal, pause, and allow the checkpoint to finish.
-  Cold-launch, verify the paused lab and unchanged control terrain. Test
-  Home-return separately without force-stop; a cold launch never passes that
-  gate.
+[First Life v0.0.1](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1)
+is the current production upgrade baseline. Its tag points to
+`136ba41f99d16ba7664c9253dd153839cdda248a`, its package is
+`com.shamelessabyss.demiurge`, and its Android version code is `22`.
+The 2,589,267-byte published APK matches the released checksum
+`16733cf12f3680d7c939ff738d08691def8d875169d2b111ee0f116f2a25f9c4`.
+Android Build-Tools verified its v2 and v3 signatures and this public
+signer certificate SHA-256:
+`c34da0bc6293cba1f8a46fb43c5ab5a926af270405f0b7b832f06a9fc9cf1877`.
+Recheck the production release and update baseline before every subsequent
+release. Do not generate a new identity for a normal update.
+
+## 1. Qualify the exact source and package
+
+- Record the tested commit and tree. Run the [host checks](../.github/workflows/host-checks.yml):
+  locked, offline Rust workspace and export tests, JVM save and renderer tests,
+  APK engine-provenance regression tests, and native render packet round-trip.
+  The standard public Ubuntu PR runner does not build or sign the APK. A green
+  run from an earlier or different tree does not qualify this source.
+- Build from that exact source via [the ARM64 build instructions](../android/tools/README.md).
+  Verify package, version name and a version code greater than the current
+  production release, non-debug manifest, ARM64 ELF and 16 KiB alignment,
+  pinned EIDOLITH provenance and embedded shaders. Record the build checksum.
+  These checks do not launch Android or verify presented pixels.
+- Sign the approved APK locally with the [durable owner-controlled identity](../android/tools/SIGNING.md).
+  Keep key material and credentials in protected storage independent of the
+  build computer, with verified recovery. Verify the signed bytes and
+  alignment using Android Build-Tools (`apksigner verify --verbose --print-certs`
+  and `zipalign -c -P 16 4`). Require v2/v3 and the compatible release
+  certificate. If only a disposable identity is available, hold the release.
+
+## 2. Test the signed candidate in place
+
+Use a disposable **world**, not a disposable signer. Start with the verified
+public APK installed under its normal package:
+
+1. Start a Lab and create a recognizable fluid footprint, leave adjacent
+   control terrain unchanged, place wildlife, and pause. Let the checkpoint
+   finish. Export it with **Backup** through Android's file picker and open
+   **Inspect Backup** to verify readable metadata without replacing the world.
+2. Install the signed candidate **over** the public app. Do not uninstall,
+   clear app data, downgrade, or restore a different save to make an upgrade
+   test pass. Cold-launch and confirm the same world, paused Lab, terrain
+   footprint and control tile, wildlife, and camp if present. Resume and step
+   to verify that the loaded state still responds.
+3. If the candidate exposes world replacement, use separate test snapshots.
+   Confirm that **Inspect Backup** and cancelling an activation leave the
+   active world unchanged. Confirm a replacement, reopen the selected world
+   paused, and verify **Previous World** recovers the original. Run the
+   rollback/failure cases in the save harness; don't induce storage failures
+   with an owner's only copy. On First Life, export and inspection are
+   available but import is not.
+4. Test **Home → return** separately from cold launch. Verify real EIDOLITH
+   Vulkan output, touch edits affecting the intended cell and not its control,
+   and pinch/rotation on the target layouts. For new tile effects, collect
+   before/after captured pixels of the target and an unchanged neighbor;
+   renderer acceptance or CPU packet replay alone is insufficient.
+
+A hosted SwiftShader device qualifies only the observed Android smoke cases for
+that exact signed build. Log physical Fold inner/outer transitions, rotation,
+touch and sustained performance separately when actually measured; mark the
+unmeasured items explicitly. A device session requires its own approved scope.
+App-private saves do not use Android automatic backup. A world exported via
+**Backup** is a copy of game data; GitHub or Drive copies of the APK are not.
+
+## 3. Publish and verify
+
+Record the exact source commit, pinned engine, package, version name/code,
+signed APK size and SHA-256, public certificate SHA-256, tested scenarios and
+device/render backend, and known limits. Write release notes that say what
+players can do, not what an unmerged preview or host test demonstrates. Publish
+only the exact qualified signed APK and its checksum in GitHub Releases.
+Re-download and compare those published bytes with the tested artifact before
+announcing it.

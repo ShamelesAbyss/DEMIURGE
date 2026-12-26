@@ -221,7 +221,7 @@ fn shelter_site(condition: CampCondition, houses: u8) -> (&'static [u8], [f32; 4
 }
 
 fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
-    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition) {
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition, growth_meals: Option<u16>) {
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, CAMP_H);
     w.quad([l.x, l.y, right, bottom], BORDER);
@@ -262,6 +262,15 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
     if let Some(missing) = deficit { w.number(84, 35, missing); }
     let (site, site_color) = shelter_site(placement, houses);
     w.word(4, 42, site, site_color);
+    if let Some(required) = growth_meals {
+        let gap = required.saturating_sub(food);
+        if gap == 0 {
+            w.word(44, 42, b"FOOD SET", SAFE);
+        } else {
+            w.word(44, 42, b"FOOD GAP", HAZARD);
+            w.number(84, 42, gap);
+        }
+    }
 }
 
 pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
@@ -334,24 +343,25 @@ pub(crate) fn compose_supply(
     status: &[u8],
     traces: Option<demiurge_core::settlement::CampSupplyTraces>,
     placement: CampCondition,
+    growth_meals: Option<u16>,
     out: &mut [[f32; 16]],
 ) -> usize {
     let Some(layout) = Layout::new(width, height, CAMP_H) else {
         return 0;
     };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw(&mut count, population, houses, food, wood, status, traces, placement);
+    draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals);
     if count.count > MAX_QUADS || count.count > out.len() {
         return 0;
     }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw(&mut writer, population, houses, food, wood, status, traces, placement);
+    draw(&mut writer, population, houses, food, wood, status, traces, placement, growth_meals);
     writer.count
 }
 
 #[cfg(test)]
 fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood: u16, status: &[u8], out: &mut [[f32; 16]]) -> usize {
-    compose_supply(width, height, population, houses, food, wood, status, None, CampCondition::Safe, out)
+    compose_supply(width, height, population, houses, food, wood, status, None, CampCondition::Safe, None, out)
 }
 
 #[cfg(test)]
@@ -401,7 +411,7 @@ mod tests {
                 for a in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
                     for b in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
                         let n=compose_supply(288,220,population,houses,196,10,status,
-                            Some(CampSupplyTraces {food:a,wood:b}),placement,&mut out);
+                            Some(CampSupplyTraces {food:a,wood:b}),placement,Some(24),&mut out);
                         assert!(n > 0 && n <= MAX_QUADS);
                     }
                 }
@@ -462,7 +472,7 @@ mod tests {
         let mut quads = [[0.;16];MAX_QUADS];
         for a in options {
             for b in options {
-                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),CampCondition::Safe,&mut quads);
+                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),CampCondition::Safe,Some(24),&mut quads);
                 assert!(count>100 && count <= MAX_QUADS);
                 let panel=quads[0];
                 assert!(quads[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
@@ -483,7 +493,7 @@ mod tests {
         }
         for (width,height) in [(288,220),(320,640),(1076,1635),(2076,2152),(2400,320)] {
             let mut out = [[0.;16]; MAX_QUADS];
-            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,CampCondition::Safe,&mut out);
+            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,CampCondition::Safe,Some(24),&mut out);
             assert!(size > 0 && size <= MAX_QUADS);
             let panel = out[0];
             let layout = Layout::new(width,height,CAMP_H).unwrap();

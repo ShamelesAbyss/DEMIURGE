@@ -31,8 +31,9 @@ bash android/tools/build-arm64.sh
 The optional environment variables `EIDOLITH_ROOT`, `ANDROID_NDK_ROOT`,
 `ANDROID_BUILD_TOOLS`, and `DEMIURGE_ANDROID_JAR` can select unpacked tools
 outside the default SDK. `DEMIURGE_ANDROID_OUT` chooses the output
-directory. The output is `Demiurge-wildlife-arm64-unsigned.apk`
-(version `0.1.17-leviathan`, code 18). An Eclipse compiler jar (`DEMIURGE_ECJ_JAR`) is an optional
+directory. The output is `Demiurge-wildlife-arm64-unsigned.apk`. The Android
+version name and code come from `build-arm64.sh` at the checked-out commit.
+An Eclipse compiler jar (`DEMIURGE_ECJ_JAR`) is an optional
 Java compiler substitute for a standalone JRE; standard builds use javac.
 
 The script checks the engine commit and clean state, compiles the Rust

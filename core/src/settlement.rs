@@ -227,6 +227,14 @@ impl Settlement {
     pub fn site(&self) -> (u16, u16) { self.site }
     pub fn tick_count(&self) -> u64 { self.tick }
     pub fn population(&self) -> u8 { self.population }
+
+    /// Stored meals needed to support one more resident at current housing.
+    /// This is a threshold, not a prediction of safety, timing, or birth.
+    pub fn next_resident_food_requirement(&self) -> Option<u16> {
+        let beds = FOUNDER_POP + self.houses * POP_PER_HOUSE;
+        (self.population > 0 && self.population < beds)
+            .then(|| (u16::from(self.population) + 1) * 3)
+    }
     pub fn houses(&self) -> u8 { self.houses }
 
     /// Inspect live tiles at the camp's current tick, including paused brush
@@ -365,12 +373,8 @@ impl Settlement {
                 self.houses += 1;
                 report.built_house = true;
             }
-            let beds = FOUNDER_POP + self.houses * POP_PER_HOUSE;
-            // Keep three meals in reserve for every resident after the birth.
-            // A shelter alone does not feed the new resident if a route closes.
-            let food_reserve_after_birth = (u16::from(self.population) + 1) * 3;
-            if self.tick.is_multiple_of(4) && self.population < beds
-                && ledger.food.stored >= food_reserve_after_birth
+            if self.tick.is_multiple_of(4) && self.next_resident_food_requirement()
+                .is_some_and(|required| ledger.food.stored >= required)
             {
                 self.population += 1;
                 report.births = 1;

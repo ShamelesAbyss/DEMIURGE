@@ -5,6 +5,8 @@ use crate::{ATLAS_BYTES, ATLAS_HEIGHT, ATLAS_WIDTH, PADDING, STRIDE, TILE};
 
 pub const SETTLEMENT_ATLAS_FIRST_ID: i16 = 60;
 pub const SETTLEMENT_ATLAS_LAST_ID: i16 = 61;
+// Noncontiguous: 62–73 belong to shoreline and forest art.
+pub const RIDGE_COTTAGE_ATLAS_ID: i16 = 74;
 const COLS: usize = ATLAS_WIDTH / STRIDE;
 type Rgba = [u8; 4];
 type Sprite = [[Rgba; TILE]; TILE];
@@ -14,12 +16,14 @@ const EMPTY: Rgba = [0; 4];
 pub enum SettlementSprite {
     Camp,
     TimberShelter,
+    RidgeCottage,
 }
 
 pub const fn settlement_atlas_id(kind: SettlementSprite) -> i16 {
     match kind {
         SettlementSprite::Camp => SETTLEMENT_ATLAS_FIRST_ID,
         SettlementSprite::TimberShelter => SETTLEMENT_ATLAS_LAST_ID,
+        SettlementSprite::RidgeCottage => RIDGE_COTTAGE_ATLAS_ID,
     }
 }
 
@@ -178,7 +182,47 @@ fn timber_shelter() -> Sprite {
     sprite
 }
 
-/// Modify only slots 60–61, extending the nearest edge into each 2 px gutter.
+fn ridge_cottage() -> Sprite {
+    let mut sprite = [[EMPTY; TILE]; TILE];
+    // A pale plaster and timber house beneath a long slate shed roof. Its
+    // asymmetric profile reads differently from the first shelter's high gable.
+    for (y, row) in sprite.iter_mut().enumerate().take(21).skip(7) {
+        for (x, pixel) in row.iter_mut().enumerate().take(20).skip(4) {
+            if y < 9 + (x - 4) / 4 { continue; }
+            let grain = ((x * 17 + y * 23 + x * y) % 9) as i16 - 4;
+            *pixel = match (x, y) {
+                (_, 20) => shifted(rgb(69, 66, 57), grain),
+                (4 | 19, _) => rgb(61, 46, 38),
+                (6 | 13 | 16, _) => shifted(rgb(113, 78, 55), grain),
+                (9..=11, 15..=19) => rgb(51, 39, 34),
+                (9..=11, 14) => rgb(97, 66, 47),
+                (14..=15, 13..=15) => {
+                    if y == 13 { rgb(242, 180, 97) } else { rgb(147, 89, 49) }
+                }
+                (_, 17) => shifted(rgb(152, 108, 73), grain),
+                (17..=18, _) => shifted(rgb(119, 95, 73), grain),
+                _ => shifted(rgb(202, 163, 113), grain),
+            };
+        }
+    }
+    // Cool broad facets and short staggered seams, without simulated lights.
+    for x in 2..=21 {
+        let high = 4 + (x - 2) * 6 / 19;
+        for (y, row) in sprite.iter_mut().enumerate().skip(high).take(5) {
+            let shade = if (x + (y - high) * 3) % 5 == 0 { -11 } else { 0 };
+            row[x] = match y - high {
+                0 => shifted(rgb(153, 172, 174), shade),
+                4 => rgb(38, 49, 56),
+                1 => shifted(rgb(97, 127, 139), shade),
+                _ => shifted(rgb(65, 93, 106), shade),
+            };
+        }
+    }
+    sprite[19][8] = rgb(165, 127, 89);
+    sprite
+}
+
+/// Modify only slots 60–61 and 74, extending the nearest edge into each 2 px gutter.
 /// Reject a wrong-size buffer without touching its contents.
 pub fn compose_settlement_atlas(rgba: &mut [u8]) -> bool {
     if rgba.len() != ATLAS_BYTES {
@@ -187,6 +231,7 @@ pub fn compose_settlement_atlas(rgba: &mut [u8]) -> bool {
     for (kind, sprite) in [
         (SettlementSprite::Camp, camp()),
         (SettlementSprite::TimberShelter, timber_shelter()),
+        (SettlementSprite::RidgeCottage, ridge_cottage()),
     ] {
         let (left, top) = origin(settlement_atlas_id(kind));
         for ay in 0..STRIDE {
@@ -219,7 +264,8 @@ mod tests {
                 let id = (y / STRIDE * COLS + x / STRIDE) as i16;
                 let at = (y * ATLAS_WIDTH + x) * 4;
                 let pixel = &atlas[at..at + 4];
-                if (SETTLEMENT_ATLAS_FIRST_ID..=SETTLEMENT_ATLAS_LAST_ID).contains(&id) {
+                if (SETTLEMENT_ATLAS_FIRST_ID..=SETTLEMENT_ATLAS_LAST_ID).contains(&id)
+                    || id == RIDGE_COTTAGE_ATLAS_ID {
                     let px = x / STRIDE * STRIDE + (x % STRIDE).clamp(2, 25);
                     let py = y / STRIDE * STRIDE + (y % STRIDE).clamp(2, 25);
                     let edge = (py * ATLAS_WIDTH + px) * 4;
@@ -242,7 +288,9 @@ mod tests {
         let camp = camp();
         let shelter = timber_shelter();
         assert_ne!(camp.map(|row| row.map(|p| p[3])), shelter.map(|row| row.map(|p| p[3])));
-        for sprite in [camp, shelter] {
+        let cottage = ridge_cottage();
+        assert_ne!(shelter.map(|row| row.map(|p| p[3])), cottage.map(|row| row.map(|p| p[3])));
+        for sprite in [camp, shelter, cottage] {
             let opaque = sprite.iter().flatten().filter(|p| p[3] == 255).count();
             assert!((100..350).contains(&opaque));
             assert_ne!(sprite[20][10], EMPTY);
@@ -270,7 +318,7 @@ mod tests {
 
     #[test]
     fn normalized_uvs_select_only_content_pixels() {
-        for kind in [SettlementSprite::Camp, SettlementSprite::TimberShelter] {
+        for kind in [SettlementSprite::Camp, SettlementSprite::TimberShelter, SettlementSprite::RidgeCottage] {
             let (left, top) = origin(settlement_atlas_id(kind));
             let [u, v, end_u, end_v] = texturing_uv(kind);
             for (part, size, expected) in [
