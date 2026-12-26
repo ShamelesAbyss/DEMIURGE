@@ -6,7 +6,7 @@
 
 **Shape a world. See what lives.**
 
-DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. It runs on our **EIDOLITH v0.4.0 LEVIATHAN** engine with a native Vulkan renderer and a Rust simulation.
+DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. Rust owns the simulation and EIDOLITH draws the world through native Vulkan. The signed First Life download uses **v0.4.0 LEVIATHAN**; current development source has moved its renderer to **v0.5.0 NOOSPHERE**.
 
 **First Life is the first playable release, not the finished civilization simulator.** Genesis Ascendant is the work to take it from one active patch of terrain to an evolving world.
 
@@ -28,7 +28,7 @@ DEMIURGE is an original god sandbox for Android. Shape the terrain, put life int
 
 **Release verification.** The production-signed APK installed and rendered on hosted Android 15 using SwiftShader Vulkan. Lava edits survived Home and a cold reopen; Rain changed the terrain; a camp could be founded; and a backup exported through Android’s picker opened read-only. Physical Fold transition behavior, GPU performance, battery, and sustained frame rate have not been qualified.
 
-**Current limits.** The 32 × 32 Surface Lab is the active simulation, not the whole editable map. First Life does not have world import, multiple persistent settlements, kingdoms, neural inhabitants, or a finished world-management menu. The **Wet Glints** renderer path is for static markers, not animated rain.
+**First Life limits.** The 32 × 32 Surface Lab is the active simulation, not the whole editable map. First Life does not have world import, multiple persistent settlements, kingdoms, neural inhabitants, or a finished world-management menu. The **Wet Glints** renderer path is for static markers, not animated rain.
 
 ## Genesis Ascendant
 
@@ -39,26 +39,42 @@ The goal is a world that keeps changing when you look away, with a visual identi
 | **Omnisphere · World-scale simulation** | Persistent regions, cross-chunk water and migration, and deterministic updates off-camera. Larger maps and populations earn their place through benchmarks. |
 | **Anthropos · The Awakening of Minds** | Distinct inhabitants with local senses, needs, memory, and compact, adaptive neural controllers written in Rust. The planned **Neural Observatory** will show their actual activations and decisions. Deterministic game rules still own movement, resources, and saves. |
 | **Aesthera · Procedural art** | Less repetitive forests, distinct ash and basalt, more organic edges, readable settlements, and animation driven by what the simulation actually does. |
-| **Titanheart · Deeper LEVIATHAN integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
+| **Titanheart · NOOSPHERE integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
 | **Divinity · Interface and worlds** | A coherent game UI, more legible controls, safe confirmed restore, and eventually multiple worlds without silently overwriting a save. |
 
-### Development previews, not in First Life
+### Clockwork · on main, not in the First Life download
 
-The signed download above is still **v0.0.1 First Life**. These checkpoints
-show what has been tested in development, not what is in the public APK.
-
-| Checkpoint | What changed |
+| In current development source | What happens |
 | :--- | :--- |
-| [Hearth Routes](https://github.com/ShamelesAbyss/DEMIURGE/pull/55) | Camps feed residents before committing work to timber or shelters. In a seeded replay, Drain reopened a food route and work resumed. Standing grazers lower their heads after actually eating. |
-| [World Signs](https://github.com/ShamelesAbyss/DEMIURGE/pull/60) | **FOOD FIRST** explains why a timber route is idle. **Active world info** shows the current seed, Lab and camp without writing a save. Quenched lava leaves fractured stone, with no change to the simulation. 181 Rust tests passed, and a separate First Life save replay matched byte-for-byte. |
-| [World Signs Android build 36](https://github.com/ShamelesAbyss/DEMIURGE/pull/61) | Includes the [Recovery shortcut](https://github.com/ShamelesAbyss/DEMIURGE/pull/57) to inspect the previous-world copy without restoring it. The internal ARM64 package passed static Vulkan checks. It is unsigned and was not installed on Android. The [upgrade preflight](https://github.com/ShamelesAbyss/DEMIURGE/pull/59) checks identity, version and signer; it does not install the game. |
-| [Omnisphere pilot](https://github.com/ShamelesAbyss/DEMIURGE/pull/58) | An opt-in host experiment admits two explicitly selected neighboring regions. Panning does not activate or freeze anything, and frozen terrain does not tick. This is not an Android mode or disk-save feature. |
+| **Meteor** | Lava enters the impact tile and eligible dry fuel on its four neighbors catches fire. **Step** advances lava flow, cooling and burning. The strike does not change elevation. |
+| **Biome palette and Paint size** | Pick from nine terrain materials and adjust the brush footprint. Coastal transitions, varied meadows, forests and cooled stone use original procedural art. Paint respects the active Lab instead of overwriting its live terrain. |
+| **Direct Lab speed** | Select pause, 1×, 2×, 5× or 10× without cycling through the other rates. The controls act on the native simulation clock. |
+| **Named seeded worlds** | Generate a separate copy from a seed and inspect it before choosing to activate it. Opening **Previous World** is read-only; changing the active world requires confirmation. |
+| **Live settlements and wildlife** | Camps explain when food is more urgent than timber and can salvage reachable crops threatened by fire. A selected animal has a ground marker. |
+
+[Main source](https://github.com/ShamelesAbyss/DEMIURGE/commit/ccc5a0b4780ed96ad50b6a035e6c85d51b3629b4)
+passed **197 Rust tests** and hosted JVM, native packet and provenance checks.
+A separate native fixture generated a genuine First Life save, reopened it
+paused byte-for-byte, and matched the next simulation Step. These are host
+results, not an Android in-place upgrade.
+
+**Clockwork code 41** is an unsigned internal ARM64 build of this source tree.
+Static packaging verified the exact NOOSPHERE renderer/shader provenance and
+16 KiB alignment. It was not installed, signed, or released. First Life remains
+the only signed download. No current-build Android pixels, physical Fold
+behavior or performance have been measured.
+
+The new pin builds EIDOLITH's LUMEN renderer from the official release.
+DEMIURGE still owns gameplay state; neural inhabitants, the resident ledger,
+and multi-region authority are not active in this build. The
+[Omnisphere pilot](https://github.com/ShamelesAbyss/DEMIURGE/pull/58)
+is a separate host experiment, not a game mode.
 
 ## Build and verify
 
-- **Engine:** [EIDOLITH v0.4.0 · LEVIATHAN](https://github.com/ShamelesAbyss/EIDOLITH/tree/df648a1e032a4903f7773ceb5f142f5d1baca695)
-- **Runtime:** Rust owns world state and simulation; C++17 and JNI connect the Android host to the native Vulkan renderer. First Life packages the pinned LUMEN II shaders and a narrow, documented foreground-particle patch.
-- **Art:** The game generates its terrain and sprites in code. This README’s banner and release capture are documentation, not game assets.
+- **Engine:** [EIDOLITH v0.5.0 · NOOSPHERE](https://github.com/ShamelesAbyss/EIDOLITH/tree/8be5e885e94770352b965be508c9e097e6425de0) on main; First Life remains on the separately verified LEVIATHAN release
+- **Runtime:** Rust owns world state and simulation; C++17 and JNI connect the Android host to the native Vulkan renderer. The package verifies the pinned LUMEN II shaders and a narrow, documented foreground-particle patch.
+- **Art:** The game generates its terrain and sprites in code. See the [nine-biome art plan](docs/OBJECTIVE.md#nine-biome-art-plan). This README’s banner and release capture are documentation, not game assets.
 
 With the pinned Rust 1.100.1 toolchain:
 
