@@ -16,6 +16,11 @@ final class IsolatedScene implements LumenClient.Listener {
         void failed(String reason);
     }
 
+    interface RestoreHold {
+        void ready();
+        void timedOut();
+    }
+
     private static final long RETIRE_TIMEOUT_MS = 3000;
     // Main-looper process-wide lease; a recreated Activity must not implicitly
     // attach to a still-live child from the previous Activity instance.
@@ -33,6 +38,8 @@ final class IsolatedScene implements LumenClient.Listener {
     private boolean active, resumed, retiring, closed, stopped, replacementSpent, replacementDue;
     private boolean armed, requestOutstanding;
     private Runnable retirementDeadline;
+    private RestoreHold restoreHold;
+    private boolean restoreHoldReady;
 
     IsolatedScene(Context context, SurfaceView owner, Observer observer) {
         this.context = context;
@@ -48,6 +55,7 @@ final class IsolatedScene implements LumenClient.Listener {
         boolean canRetain = armed && !requestOutstanding;
         active = nextActive;
         invalidateProof();
+        if (restoreHold != null) return;
         if (!active) {
             if (client != null && !retiring) {
                 // A just-fed native frame can still present after RESUME's
@@ -84,7 +92,7 @@ final class IsolatedScene implements LumenClient.Listener {
     boolean offer(byte[] frame) {
         if (frame == null || !active || !armed || requestOutstanding || client == null
                 || clientWidth != wantedWidth || clientHeight != wantedHeight
-                || retiring || closed || stopped) return false;
+                || retiring || closed || stopped || restoreHold != null) return false;
         requestOutstanding = true;
         if (client.offer(frame)) return true;
         requestOutstanding = false;
@@ -100,10 +108,37 @@ final class IsolatedScene implements LumenClient.Listener {
         if (active && !retiring && !closed && !stopped) recover("frame_not_queued");
     }
 
+    /** Exclusive main-looper barrier for the existing World Copies restore. */
+    boolean beginRestoreHold(RestoreHold callbacks) {
+        if (callbacks == null || restoreHold != null || closed || stopped
+                || (retiring && retirementDeadline == null)) return false;
+        restoreHold = callbacks;
+        restoreHoldReady = false;
+        invalidateProof();
+        if (client == null) signalRestoreReady();
+        else retire(); // Even a healthy, fully proved child must retire.
+        return true;
+    }
+
+    private void signalRestoreReady() {
+        if (restoreHold == null || restoreHoldReady || client != null || retiring) return;
+        restoreHoldReady = true;
+        restoreHold.ready();
+    }
+
+    void releaseRestoreHold() {
+        if (!restoreHoldReady) return;
+        restoreHold = null;
+        restoreHoldReady = false;
+        ensureStarted();
+    }
+
     void close() {
         if (closed) return;
         closed = true;
         active = false;
+        restoreHold = null;
+        restoreHoldReady = false;
         cancelDeadline();
         if (client != null) client.retire();
         // Retain the exact reference while its death callback can still release
@@ -111,7 +146,7 @@ final class IsolatedScene implements LumenClient.Listener {
     }
 
     private void ensureStarted() {
-        if (!active || retiring || closed || stopped || client != null || wantedWidth <= 0
+        if (!active || retiring || closed || stopped || restoreHold != null || client != null || wantedWidth <= 0
                 || wantedHeight <= 0 || !owner.getHolder().getSurface().isValid()) return;
         if (liveOwner != null && liveOwner != ownership) {
             stop("previous_renderer_death_unconfirmed");
@@ -164,7 +199,18 @@ final class IsolatedScene implements LumenClient.Listener {
         retiring = true;
         retirementDeadline = new Runnable() {
             @Override public void run() {
-                if (retiring && client == previous) stop("renderer_death_unconfirmed");
+                if (!retiring || client != previous) return;
+                if (restoreHold != null && !restoreHoldReady) {
+                    // No storage or native replacement has begun. Never resume a
+                    // possibly retired worker; let exact late death reopen the
+                    // unchanged world with the current geometry.
+                    final RestoreHold expired = restoreHold;
+                    restoreHold = null;
+                    retirementDeadline = null;
+                    expired.timedOut();
+                } else {
+                    stop("renderer_death_unconfirmed");
+                }
             }
         };
         main.postDelayed(retirementDeadline, RETIRE_TIMEOUT_MS);
@@ -247,7 +293,8 @@ final class IsolatedScene implements LumenClient.Listener {
                 childBinder = null;
                 retiring = false;
                 replacementDue |= unexpected;
-                ensureStarted();
+                if (restoreHold != null) signalRestoreReady();
+                else ensureStarted();
                 break;
             default:
                 break;

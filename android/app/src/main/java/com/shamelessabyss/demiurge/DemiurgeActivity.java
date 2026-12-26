@@ -1100,6 +1100,37 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         }
         stopSimulationPump();
         invalidateWorldGesture();
+        if (isolated) {
+            final long session = saveSession;
+            final long prepared = preparedRestore;
+            if (!isolatedScene.beginRestoreHold(new IsolatedScene.RestoreHold() {
+                @Override public void ready() {
+                    if (host == owner && saveSession == session && preparedRestore == prepared) {
+                        replacePreparedWorld(owner, current, incoming);
+                    }
+                }
+
+                @Override public void timedOut() {
+                    if (host != owner || saveSession != session || preparedRestore != prepared) return;
+                    discardPreparedRestore();
+                    updateActivityGate();
+                    scheduleSimulationPump();
+                    showRestoreNotice("The renderer is still retiring. Your current world was not changed.", false);
+                }
+            })) {
+                discardPreparedRestore();
+                updateActivityGate();
+                scheduleSimulationPump();
+                showRestoreNotice("A safe renderer restart could not begin. Your world was not changed.", false);
+            } else {
+                updateActivityGate();
+            }
+            return;
+        }
+        replacePreparedWorld(owner, current, incoming);
+    }
+
+    private void replacePreparedWorld(long owner, byte[] current, byte[] incoming) {
         if (!terrainStore.replaceConfirmed(saveSession, current, incoming, new TerrainStore.RestoreListener() {
             @Override public void onRestored(long session, TerrainStore.RestoreResult result) {
                 if (host != owner || session != saveSession || preparedRestore == 0) return;
@@ -1107,14 +1138,18 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             }
         })) {
             discardPreparedRestore();
+            releaseWorldRestoreGate();
             scheduleSimulationPump();
             showRestoreNotice("Restore is unavailable while storage is blocked or busy.", false);
         } else {
-            // Retain only the last proved scene or retire its outstanding frame.
-            // Re-arm a fresh proof cohort after the transaction; an old packet
-            // must not unlock touch in the newly restored world.
             updateActivityGate();
         }
+    }
+
+    private void releaseWorldRestoreGate() {
+        // Update scene focus while the exclusive hold still blocks rebind.
+        updateActivityGate();
+        if (isolated) isolatedScene.releaseRestoreHold();
     }
 
     private void discardPreparedRestore() {
@@ -1129,7 +1164,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             preparedRestore = 0;
             if (!finishWorldRestore(owner, isolated, prepared)) {
                 disableAutosave("Backup is on disk. Close and reopen DEMIURGE to load it safely.");
-                updateActivityGate();
+                releaseWorldRestoreGate();
                 showRestoreNotice("The verified backup was saved. Reopen the game to load it.", true);
                 return;
             }
@@ -1143,7 +1178,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             tapSceneReady = false;
             touchBeganReady = false;
             proofPending = false;
-            updateActivityGate();
+            releaseWorldRestoreGate();
             describeRenderer(WORLD_DESCRIPTION);
             showRestoreNotice("Backup restored, paused. Your previous world was kept.", true);
             return;
@@ -1153,7 +1188,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         if (result == TerrainStore.RestoreResult.UNCERTAIN || result == TerrainStore.RestoreResult.BLOCKED) {
             disableAutosave("Storage could not be verified. Autosave is off until a full app restart.");
         }
-        updateActivityGate();
+        releaseWorldRestoreGate();
         scheduleSimulationPump();
         String message;
         if (result == TerrainStore.RestoreResult.ROLLED_BACK) {
