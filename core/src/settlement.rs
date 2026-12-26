@@ -1,0 +1,412 @@
+//! First camp economy for the closed Surface Lab. This is a headless
+//! simulation, not a settlement renderer, save format, or pathfinder for units.
+//! Crop/wood stocks are finite economy resources derived from the lab's fuel
+//! field, not physical fuel units. Harvest depletes their own ledger; terrain
+//! fire loss reduces remaining economic stock. The camp never writes tiles.
+
+use crate::{
+    WADE_MAX,
+    biome_field::Biome,
+    surface_dynamics::SurfaceTile,
+    surface_region::SurfaceRegion,
+};
+
+const RADIUS: u16 = 3;
+const SIDE: usize = (2 * RADIUS + 1) as usize;
+const CELLS: usize = SIDE * SIDE;
+const CENTER: usize = CELLS / 2;
+const FOUNDER_POP: u8 = 2;
+const POP_PER_HOUSE: u8 = 2;
+pub const MAX_HOUSES: u8 = 3;
+pub const WOOD_PER_HOUSE: u16 = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettlementError {
+    OutsideLab,
+    Impassable,
+    WrongLab,
+    NonconsecutiveTick,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceLedger {
+    pub initial: u16,
+    pub remaining: u16,
+    pub lost_to_terrain: u16,
+    pub harvested: u16,
+    pub stored: u16,
+    pub used: u16,
+}
+
+impl ResourceLedger {
+    pub fn balanced(self) -> bool {
+        let n = u32::from;
+        n(self.initial) == n(self.remaining) + n(self.lost_to_terrain) + n(self.harvested)
+            && n(self.harvested) == n(self.stored) + n(self.used)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettlementLedger {
+    pub food: ResourceLedger,
+    pub wood: ResourceLedger,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettlementTick {
+    pub site_safe: bool,
+    pub gathered_food: u16,
+    pub gathered_wood: u16,
+    pub fed: u8,
+    pub deaths: u8,
+    pub births: u8,
+    pub built_house: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Stock {
+    initial: u16,
+    lost: u16,
+    gathered: u16,
+}
+
+impl Stock {
+    fn remaining(self) -> u16 {
+        self.initial - self.lost - self.gathered
+    }
+
+    fn observe(&mut self, live_capacity: u16) {
+        // Terrain and the camp share the physical substrate. If a fire
+        // destroys part of it, it can only remove material not already taken.
+        self.lost = (self.initial - live_capacity.min(self.initial))
+            .min(self.initial - self.gathered).max(self.lost);
+    }
+
+    fn take(&mut self, limit: u16) -> u16 {
+        let n = self.remaining().min(limit);
+        self.gathered += n;
+        n
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SiteCell {
+    x: u16,
+    y: u16,
+    biome: Biome,
+    activation: SurfaceTile,
+    food: Stock,
+    wood: Stock,
+}
+
+/// One settlement at a fixed site. At most 25 cells contribute stock,
+/// reached through safe four-connected tiles within the three-tile radius.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settlement {
+    site: (u16, u16),
+    origin: (u16, u16),
+    tick: u64,
+    cells: [Option<SiteCell>; CELLS],
+    population: u8,
+    houses: u8,
+    food_used: u16,
+}
+
+fn passable(tile: &SurfaceTile) -> bool {
+    tile.water <= u16::from(WADE_MAX) && tile.lava == 0 && !tile.burning
+}
+
+fn capacity(biome: Biome, tile: &SurfaceTile) -> (u16, u16) {
+    let food = match biome {
+        Biome::Grass => tile.fuel / 3,
+        Biome::Forest => tile.fuel / 8,
+        _ => 0,
+    };
+    let wood = if biome == Biome::Forest { tile.fuel / 3 } else { 0 };
+    (food, wood)
+}
+
+impl Settlement {
+    /// Initialize stocks from the actual activation baseline, then account
+    /// immediately for any fire damage between activation and founding.
+    pub fn found(region: &SurfaceRegion, x: u16, y: u16) -> Result<Self, SettlementError> {
+        if !passable(region.tile(x, y).ok_or(SettlementError::OutsideLab)?) {
+            return Err(SettlementError::Impassable);
+        }
+
+        let cells = std::array::from_fn(|i| {
+            let dx = (i % SIDE) as i16 - RADIUS as i16;
+            let dy = (i / SIDE) as i16 - RADIUS as i16;
+            if dx.unsigned_abs() + dy.unsigned_abs() > RADIUS {
+                return None;
+            }
+            let px = x.checked_add_signed(dx)?;
+            let py = y.checked_add_signed(dy)?;
+            let biome = region.baseline_biome(px, py)?;
+            let activation = *region.baseline_tile(px, py)?;
+            let (food, wood) = capacity(biome, &activation);
+            Some(SiteCell {
+                x: px, y: py, biome, activation,
+                food: Stock { initial: food, ..Stock::default() },
+                wood: Stock { initial: wood, ..Stock::default() },
+            })
+        });
+        let mut camp = Self {
+            site: (x, y), origin: region.origin(), tick: region.tick_count(),
+            cells, population: FOUNDER_POP, houses: 0, food_used: 0,
+        };
+        camp.observe_terrain(region);
+        Ok(camp)
+    }
+
+    pub fn site(&self) -> (u16, u16) { self.site }
+    pub fn tick_count(&self) -> u64 { self.tick }
+    pub fn population(&self) -> u8 { self.population }
+    pub fn houses(&self) -> u8 { self.houses }
+
+    /// Consume one already-completed Surface Lab tick. Rejected calls make
+    /// no mutation; polling and rendering cannot advance the economy.
+    pub fn step(&mut self, region: &SurfaceRegion) -> Result<SettlementTick, SettlementError> {
+        if region.origin() != self.origin || self.cells.iter().flatten().any(|cell| {
+            region.baseline_biome(cell.x, cell.y) != Some(cell.biome)
+                || region.baseline_tile(cell.x, cell.y) != Some(&cell.activation)
+        }) {
+            return Err(SettlementError::WrongLab);
+        }
+        if self.tick.checked_add(1) != Some(region.tick_count()) {
+            return Err(SettlementError::NonconsecutiveTick);
+        }
+        self.tick = region.tick_count();
+        let reachable = self.observe_terrain(region);
+        let mut report = SettlementTick { site_safe: reachable[CENTER], ..SettlementTick::default() };
+        if self.population == 0 {
+            return Ok(report);
+        }
+
+        if report.site_safe {
+            let food_goal = u16::from(self.population) * 3;
+            let wood_goal = if self.houses < MAX_HOUSES { u16::from(self.population) * 2 } else { 0 };
+            // Row-major order is a tie-break, independent of FPS/threads.
+            for (i, cell) in self.cells.iter_mut().enumerate() {
+                if !reachable[i] { continue; }
+                if let Some(cell) = cell {
+                    report.gathered_food += cell.food.take(food_goal - report.gathered_food);
+                    report.gathered_wood += cell.wood.take(wood_goal - report.gathered_wood);
+                }
+            }
+        }
+
+        let food = self.ledger().food.stored;
+        report.fed = food.min(u16::from(self.population)) as u8;
+        report.deaths = self.population - report.fed;
+        self.food_used += u16::from(report.fed);
+        self.population = report.fed;
+
+        if report.site_safe && self.population > 0 {
+            let ledger = self.ledger();
+            if self.houses < MAX_HOUSES && ledger.wood.stored >= WOOD_PER_HOUSE {
+                self.houses += 1;
+                report.built_house = true;
+            }
+            let beds = FOUNDER_POP + self.houses * POP_PER_HOUSE;
+            if self.tick.is_multiple_of(4) && self.population < beds
+                && ledger.food.stored >= u16::from(self.population) * 3
+            {
+                self.population += 1;
+                report.births = 1;
+            }
+        }
+        debug_assert!(self.validate());
+        Ok(report)
+    }
+
+    fn observe_terrain(&mut self, region: &SurfaceRegion) -> [bool; CELLS] {
+        let mut eligible = [false; CELLS];
+        for (i, cell) in self.cells.iter_mut().enumerate() {
+            if let Some(cell) = cell {
+                let live = region.tile(cell.x, cell.y).expect("checked exact region");
+                let (food, wood) = capacity(cell.biome, live);
+                cell.food.observe(food);
+                cell.wood.observe(wood);
+                eligible[i] = passable(live);
+            }
+        }
+
+        let mut seen = [false; CELLS];
+        if !eligible[CENTER] { return seen; }
+        let mut queue = [0; CELLS];
+        let (mut head, mut tail) = (0, 1);
+        queue[0] = CENTER;
+        seen[CENTER] = true;
+        while head < tail {
+            let i = queue[head];
+            head += 1;
+            let neighbors = [
+                (i % SIDE > 0).then(|| i - 1),
+                (i % SIDE < SIDE - 1).then(|| i + 1),
+                (i >= SIDE).then(|| i - SIDE),
+                (i < CELLS - SIDE).then(|| i + SIDE),
+            ];
+            for next in neighbors.into_iter().flatten() {
+                if eligible[next] && !seen[next] {
+                    seen[next] = true;
+                    queue[tail] = next;
+                    tail += 1;
+                }
+            }
+        }
+        seen
+    }
+
+    pub fn ledger(&self) -> SettlementLedger {
+        fn add(dst: &mut ResourceLedger, src: Stock) {
+            dst.initial += src.initial;
+            dst.remaining += src.remaining();
+            dst.lost_to_terrain += src.lost;
+            dst.harvested += src.gathered;
+        }
+        let mut ledger = SettlementLedger::default();
+        for cell in self.cells.iter().flatten() {
+            add(&mut ledger.food, cell.food);
+            add(&mut ledger.wood, cell.wood);
+        }
+        ledger.food.used = self.food_used;
+        ledger.wood.used = u16::from(self.houses) * WOOD_PER_HOUSE;
+        ledger.food.stored = ledger.food.harvested - ledger.food.used;
+        ledger.wood.stored = ledger.wood.harvested - ledger.wood.used;
+        ledger
+    }
+
+    pub fn validate(&self) -> bool {
+        self.houses <= MAX_HOUSES
+            && self.population <= FOUNDER_POP + self.houses * POP_PER_HOUSE
+            && self.cells.iter().flatten().all(|cell| {
+                let bounded = |stock: Stock| {
+                    u32::from(stock.lost) + u32::from(stock.gathered) <= u32::from(stock.initial)
+                };
+                bounded(cell.food) && bounded(cell.wood)
+            })
+            && {
+                let ledger = self.ledger();
+                ledger.food.balanced() && ledger.wood.balanced()
+            }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        surface_dynamics::Weather,
+        surface_region::SurfaceInput,
+        terrain_edits::TerrainEdits,
+    };
+
+    const X: u16 = 80;
+    const Y: u16 = 80;
+
+    fn painted(seed: u64, center: (u16, u16), biome: Biome) -> SurfaceRegion {
+        let mut terrain = TerrainEdits::new(seed);
+        let (x, y) = center;
+        let x0 = x.saturating_sub(5);
+        let y0 = y.saturating_sub(5);
+        let x1 = (x + 5).min(511);
+        let y1 = (y + 5).min(511);
+        terrain.paint((y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x,y))), biome).unwrap();
+        SurfaceRegion::new(&terrain, x, y).unwrap()
+    }
+
+    #[test]
+    fn shelters_cost_wood_and_stock_cannot_be_created_in_long_seeded_replays() {
+        for seed in [0, 1, 123, 991, u64::MAX] {
+            let mut a = painted(seed, (X,Y), Biome::Forest);
+            let mut b = a.clone();
+            let mut ca = Settlement::found(&a,X,Y).unwrap();
+            let mut cb = Settlement::found(&b,X,Y).unwrap();
+            let mut houses = 0;
+            let mut births = 0;
+            for i in 1..=320 {
+                let weather = if (90..120).contains(&i) {
+                    Weather { rain_per_tile: 9, evaporation_per_tile: 0 }
+                } else {
+                    Weather { rain_per_tile: 0, evaporation_per_tile: 3 }
+                };
+                a.step(weather).unwrap();
+                b.step(weather).unwrap();
+                let ra = ca.step(&a).unwrap();
+                assert_eq!(ra, cb.step(&b).unwrap());
+                assert_eq!(ca, cb);
+                assert!(ca.validate());
+                houses += u8::from(ra.built_house);
+                births += ra.births;
+                assert_eq!(ca.houses(), houses);
+                assert_eq!(ca.ledger().wood.used, u16::from(houses) * WOOD_PER_HOUSE);
+                assert_eq!(ca.tick_count(), i);
+            }
+            assert!(houses > 0);
+            assert!(births > 0);
+            // Population is not sustained indefinitely by invisible stock.
+            assert_eq!(ca.population(), 0);
+        }
+    }
+
+    #[test]
+    fn wet_or_burning_sites_are_rejected_and_stop_field_work() {
+        let mut lab = painted(14,(X,Y),Biome::Forest);
+        assert_eq!(Settlement::found(&lab,X-40,Y), Err(SettlementError::OutsideLab));
+        let mut camp = Settlement::found(&lab,X,Y).unwrap();
+        lab.inject(X,Y,SurfaceInput::Ignite,1).unwrap();
+        assert_eq!(Settlement::found(&lab,X,Y), Err(SettlementError::Impassable));
+        lab.step(Weather::default()).unwrap();
+        let report = camp.step(&lab).unwrap();
+        assert!(!report.site_safe);
+        assert_eq!(report.gathered_food + report.gathered_wood, 0);
+        assert!(camp.ledger().wood.lost_to_terrain > 0);
+        assert!(camp.validate());
+
+        let mut lab = painted(14,(X,Y),Biome::Forest);
+        let mut camp = Settlement::found(&lab,X,Y).unwrap();
+        lab.step(Weather { rain_per_tile: 300, evaporation_per_tile: 0 }).unwrap();
+        assert_eq!(Settlement::found(&lab,X,Y), Err(SettlementError::Impassable));
+        let report = camp.step(&lab).unwrap();
+        assert!(!report.site_safe && !report.built_house);
+        assert_eq!(report.gathered_food + report.gathered_wood, 0);
+        assert_eq!(camp.ledger().wood.lost_to_terrain, 0);
+    }
+
+    #[test]
+    fn flooded_cardinal_neighbors_cut_off_even_dry_diagonal_resources() {
+        let mut lab = painted(7,(X,Y),Biome::Forest);
+        let mut camp = Settlement::found(&lab,X,Y).unwrap();
+        lab.step(Weather::default()).unwrap();
+        for (x,y) in [(X-1,Y),(X+1,Y),(X,Y-1),(X,Y+1)] {
+            lab.inject(x,y,SurfaceInput::Water,40).unwrap();
+        }
+        assert!(passable(lab.tile(X+1,Y+1).unwrap()));
+        let reach = camp.observe_terrain(&lab);
+        assert!(reach[CENTER]);
+        assert_eq!(reach.into_iter().filter(|&visible| visible).count(), 1);
+        assert!(camp.step(&lab).unwrap().site_safe);
+        assert!(camp.validate());
+    }
+
+    #[test]
+    fn edge_clips_stock_and_invalid_updates_are_atomic() {
+        let mut edge = painted(10,(0,0),Biome::Forest);
+        let mut camp = Settlement::found(&edge,0,0).unwrap();
+        assert_eq!(camp.cells.iter().flatten().count(),10);
+        let snapshot = camp.clone();
+        assert_eq!(camp.step(&edge),Err(SettlementError::NonconsecutiveTick));
+        let mut wrong = painted(11,(0,0),Biome::Forest);
+        wrong.step(Weather::default()).unwrap();
+        assert_eq!(camp.step(&wrong),Err(SettlementError::WrongLab));
+        assert_eq!(camp,snapshot);
+        edge.step(Weather::default()).unwrap();
+        camp.step(&edge).unwrap();
+        edge.step(Weather::default()).unwrap();
+        edge.step(Weather::default()).unwrap();
+        let snapshot = camp.clone();
+        assert_eq!(camp.step(&edge),Err(SettlementError::NonconsecutiveTick));
+        assert_eq!(camp,snapshot);
+    }
+}
