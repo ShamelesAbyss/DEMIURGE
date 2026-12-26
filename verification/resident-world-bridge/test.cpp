@@ -1,4 +1,5 @@
 #include "../../android/native/resident_world_bridge.hpp"
+#include "../../android/native/render_origin_packet.hpp"
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -117,5 +118,60 @@ int main() {
     dirty=cache.consume(resident_packet.revision,false);
     assert(!dirty.terrain && !dirty.lights);
     active.reset(live);
+    // Stamp real Rust frame data with independently selected owner generation.
+    demiurge::origin_wire::Admission origin_gate;
+    demiurge::wire::Frame decoded{};
+    RevisionGate::Dirty origin_dirty{};
+    using Packet=std::vector<std::uint8_t>;
+    const auto emit_packet=[&](DmWorld* world, std::uint64_t origin) {
+        DmWorldPacket frame{};
+        assert(dm_world_frame(world,w,h,&frame)==1);
+        const demiurge::wire::Meta meta{
+            w,h,static_cast<unsigned>(frame.cols),static_cast<unsigned>(frame.rows),0,
+            frame.origin_x,frame.origin_y,frame.pitch,frame.revision
+        };
+        Packet bytes(demiurge::origin_wire::kMaxBytes);
+        const auto size=demiurge::origin_wire::encode(origin,meta,frame.terrain,frame.lights,
+            nullptr,nullptr,bytes.data(),bytes.size());
+        assert(size>0);
+        bytes.resize(size);
+        return bytes;
+    };
+    const auto admit=[&](std::uint64_t expected, const Packet& packet) {
+        return origin_gate.admit(expected,w,h,packet.data(),packet.size(),decoded,origin_dirty);
+    };
+    auto first_origin=prepare_typed(seed.data(),seed.size(),false);
+    auto same_revision_resident=prepare_typed(prepare(seed.data(),seed.size(),true).checkpoint.bytes.get(),16,true);
+    auto initial_ordinary=emit_packet(first_origin.world.get(),1);
+    auto initial_resident=emit_packet(same_revision_resident.world.get(),2);
+    assert(admit(1,initial_ordinary) && origin_dirty.terrain && origin_dirty.lights);
+    const auto original_revision=decoded.meta.revision;
+    assert(admit(1,initial_ordinary) && !origin_dirty.terrain && !origin_dirty.lights);
+    assert(!admit(2,initial_ordinary) && origin_gate.origin==1 && !origin_dirty.terrain && !origin_dirty.lights);
+    assert(admit(2,initial_resident) && origin_dirty.terrain && origin_dirty.lights);
+    assert(decoded.meta.revision==original_revision);
+    auto progressed_resident=prepare_typed(camp.bytes.get(),camp.size,true);
+    // A genuine post-Step/Camp state changes payload. Native revision can
+    // restart after reopening, so capture before/after for one live authority.
+    const auto prior=emit_packet(progressed_resident.world.get(),3);
+    assert(admit(3,prior) && origin_dirty.lights);
+    const auto prior_revision=decoded.meta.revision;
+    assert(dm_world_tap(progressed_resident.world.get(),w,h,429,1046)==2);
+    assert(dm_world_tap(progressed_resident.world.get(),w,h,294,587)==3);
+    const auto advanced=emit_packet(progressed_resident.world.get(),3);
+    assert(admit(3,advanced) && origin_dirty.terrain && origin_dirty.lights);
+    assert(decoded.meta.revision!=prior_revision);
+    const auto accepted_revision=decoded.meta.revision;
+    assert(!admit(2,initial_resident) && origin_gate.origin==3
+        && origin_gate.revisions.submitted==accepted_revision);
+    auto reverted=emit_packet(first_origin.world.get(),4);
+    auto malformed=reverted;
+    malformed[demiurge::origin_wire::kPrefix]='X';
+    assert(!admit(4,malformed) && origin_gate.origin==3
+        && origin_gate.revisions.submitted==accepted_revision);
+    assert(admit(4,reverted) && origin_dirty.terrain && origin_dirty.lights);
+    assert(decoded.meta.revision==original_revision);
+    assert(admit(4,reverted) && !origin_dirty.terrain && !origin_dirty.lights);
+
     std::cout << "Detached resident bridge: exact independent recapture, corruption rejection, and ownership transfer PASS\n";
 }
