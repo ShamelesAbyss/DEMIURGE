@@ -16,6 +16,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Source preview: [Second Hearth](docs/SECOND_HEARTH.md).** Safely reopen an abandoned camp by paying two real meals; tool receipt and Android surface evidence are visible without touching saves. Burn scars use seeded bare ash and broken stems.
 
+**Source preview: [Floodwatch](docs/FLOODWATCH.md).** A shelter can keep food reachable through shallow flooding, and a contextual prompt shows new players how to start their first Lab. Active fire reads as staggered flames before the existing ash stage.
+
 **Source preview: [Wild Frontiers](docs/WILD_FRONTIERS.md).** Paint radius can be adjusted without moving existing toolbar targets. Joined wet-sand bands follow every real shallow edge, without changing water or terrain rules. No new APK or Android version.
 
 **Internal Android candidate: [0.1.30 · River Signs](docs/RIVER_SIGNS_ANDROID.md), code 32.** Seed-locked hill terraces refine the view without changing biome rules. Rain and Ignite report when an action has no effect. This candidate is unsigned and unreleased.

@@ -22,6 +22,7 @@ const FOUNDER_POP: u8 = 2;
 const POP_PER_HOUSE: u8 = 2;
 pub const MAX_HOUSES: u8 = 3;
 pub const WOOD_PER_HOUSE: u16 = 12;
+const SHELTER_SHALLOW_WATER: u16 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementError {
@@ -204,7 +205,7 @@ impl Settlement {
         }
 
         let mut camp = Self::from_baseline(region, x, y);
-        camp.observe_terrain(region);
+        camp.observe_terrain(region, false);
         Ok(camp)
     }
 
@@ -240,7 +241,7 @@ impl Settlement {
         if self.tick != region.tick_count() { return Err(SettlementError::NonconsecutiveTick); }
         if self.population != 0 { return Err(SettlementError::AlreadyOccupied); }
         let mut staged = self.clone();
-        let reachable = staged.observe_terrain(region);
+        let reachable = staged.observe_terrain(region, false);
         if !reachable[CENTER] { return Err(SettlementError::Impassable); }
         let mut missing = u16::from(FOUNDER_POP).saturating_sub(staged.ledger().food.stored);
         for (i, cell) in staged.cells.iter_mut().enumerate() {
@@ -271,6 +272,13 @@ impl Settlement {
             .then(|| (u16::from(self.population) + 1) * 3)
     }
     pub fn houses(&self) -> u8 { self.houses }
+
+    // Shelter gives a foothold in shallow water, not a bridge through
+    // flooded fields or permission to work on the flooded site itself.
+    fn shelter_food_access(&self, site: &SurfaceTile) -> bool {
+        self.houses > 0 && site.water > u16::from(WADE_MAX)
+            && site.water <= SHELTER_SHALLOW_WATER && site.lava == 0 && !site.burning
+    }
 
     /// Inspect live tiles at the camp's current tick, including paused brush
     /// edits. Precedence: wrong lab/tick; site lava, flames, or deep water;
@@ -318,17 +326,21 @@ impl Settlement {
             return both(Unavailable);
         }
         let Some(site) = region.tile(self.site.0, self.site.1) else { return both(Unavailable); };
-        if !passable(site) { return both(SiteUnsafe); }
+        let sheltered = self.shelter_food_access(site);
+        if !passable(site) && !sheltered { return both(SiteUnsafe); }
         if self.population == 0 { return both(NoResidents); }
 
         let live = self.cells.map(|cell| cell.and_then(|cell| region.tile(cell.x, cell.y)));
-        let routes = Self::gathering_parents(live.map(|tile| tile.is_some_and(passable)));
+        let mut open = live.map(|tile| tile.is_some_and(passable));
+        open[CENTER] |= sheltered;
+        let routes = Self::gathering_parents(open);
         let no_water_limits = Self::gathering_parents(live.map(|tile|
             tile.is_some_and(|tile| tile.lava == 0 && !tile.burning)));
         let available = core::array::from_fn::<_, CELLS, _>(|i| {
             let (Some(cell), Some(tile)) = (self.cells[i], live[i]) else { return (0, 0); };
             let (food, wood) = capacity(cell.biome, tile);
-            (cell.food.available_at(food), cell.wood.available_at(wood))
+            let field_food = if sheltered && i == CENTER { 0 } else { cell.food.available_at(food) };
+            (field_food, cell.wood.available_at(wood))
         });
         let trace = |wood: bool| {
             let mut has_stock = false;
@@ -341,7 +353,7 @@ impl Settlement {
             }
             if !has_stock { NoStock } else if water_can_explain_cut { FloodCut } else { RouteCut }
         };
-        let wood = if self.houses == MAX_HOUSES { ShelterCap } else { trace(true) };
+        let wood = if sheltered { SiteUnsafe } else if self.houses == MAX_HOUSES { ShelterCap } else { trace(true) };
         let wood = if matches!(wood, Open(_)) {
             let accessible_food = available.iter().zip(&routes)
                 .filter(|(_, route)| route.is_some()).map(|(&(food, _), _)| food).sum();
@@ -387,24 +399,27 @@ impl Settlement {
             return Err(SettlementError::NonconsecutiveTick);
         }
         self.tick = region.tick_count();
-        let reachable = self.observe_terrain(region);
-        let mut report = SettlementTick { site_safe: reachable[CENTER], ..SettlementTick::default() };
+        let site = region.tile(self.site.0,self.site.1).expect("matched settlement site");
+        let sheltered = self.shelter_food_access(site);
+        let reachable = self.observe_terrain(region, sheltered);
+        let mut report = SettlementTick { site_safe: passable(site), ..SettlementTick::default() };
         if self.population == 0 {
             return Ok(report);
         }
 
         let opening = self.ledger();
-        if report.site_safe {
-            let food_goal = u16::from(self.population) * 3;
+        if report.site_safe || sheltered {
+            let people = u16::from(self.population);
+            let food_goal = if sheltered { people.saturating_sub(opening.food.stored) } else { people * 3 };
             // Row-major order is a tie-break, independent of FPS/threads.
             for (i, cell) in self.cells.iter_mut().enumerate() {
-                if !reachable[i] { continue; }
+                if !reachable[i] || (sheltered && i == CENTER) { continue; }
                 if let Some(cell) = cell {
                     report.gathered_food += cell.food.take(food_goal - report.gathered_food);
                 }
             }
             // Confirm everyone can eat before committing work to shelters.
-            if can_feed_all(self.population, opening.food.stored, report.gathered_food) {
+            if report.site_safe && can_feed_all(self.population, opening.food.stored, report.gathered_food) {
                 // Leave timber in the forest when already covered by stores.
                 let remaining = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
                 let goal = remaining.saturating_sub(opening.wood.stored).min(u16::from(self.population) * 2);
@@ -440,7 +455,7 @@ impl Settlement {
         Ok(report)
     }
 
-    fn observe_terrain(&mut self, region: &SurfaceRegion) -> [bool; CELLS] {
+    fn observe_terrain(&mut self, region: &SurfaceRegion, sheltered: bool) -> [bool; CELLS] {
         let mut eligible = [false; CELLS];
         for (i, cell) in self.cells.iter_mut().enumerate() {
             if let Some(cell) = cell {
@@ -452,6 +467,7 @@ impl Settlement {
             }
         }
 
+        eligible[CENTER] |= sheltered;
         Self::gathering_routes(eligible)
     }
 
@@ -835,6 +851,131 @@ mod tests {
         assert!(growing.ledger().food.stored >= 9);
     }
 
+
+    #[test]
+    fn a_shelter_keeps_rations_reachable_only_through_a_drained_shallow_flood_exit() {
+        const SEED: u64 = 1;
+        let dry = Weather {rain_per_tile:0,evaporation_per_tile:120};
+        let mut terrain=TerrainEdits::new(SEED);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))),Biome::Sand).unwrap();
+        terrain.paint([(X+1,Y)],Biome::Forest).unwrap();
+        terrain.paint([(X+2,Y)],Biome::Grass).unwrap();
+        let mut lab=SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let mut camp=Settlement::found(&lab,X,Y).unwrap();
+        for _ in 0..3 {
+            lab.step(dry).unwrap();
+            camp.step(&lab).unwrap();
+        }
+        assert_eq!((camp.population(),camp.houses()),(2,1));
+        for _ in 0..20 {
+            if camp.ledger().food.stored == 0 { break; }
+            lab.step(dry).unwrap();
+            assert_eq!(lab.inject(X,Y,SurfaceInput::Water,40).unwrap().accepted,40);
+            let report=camp.step(&lab).unwrap();
+            assert_eq!((report.fed,report.gathered_food),(2,0));
+        }
+        assert_eq!((camp.population(),camp.ledger().food.stored),(2,0));
+        assert_eq!(lab.drain(X,Y).unwrap().removed,40);
+        let before=camp.checkpoint_bytes();
+
+        // A real Rain cross seals all exits. Drain two tiles east to clear
+        // just one exit without draining the shallow water at the camp.
+        let mut preview=lab.clone();
+        preview.rain(X,Y,6).unwrap();
+        preview.drain(X+2,Y).unwrap();
+        assert_eq!(preview.tile(X,Y).unwrap().water,6);
+        assert_eq!(camp.condition(&preview),CampCondition::Flooded);
+        let preview_state=preview.checkpoint();
+        let traces=camp.supply_traces(&preview);
+        assert_eq!(traces.wood,CampSupply::SiteUnsafe);
+        let CampSupply::Open(path)=traces.food else { panic!("sheltered food route missing"); };
+        assert_eq!(path.points(),&[(X,Y),(X+1,Y),(X+2,Y)]);
+        let no_shelter=Settlement::found(&lab,X,Y).unwrap();
+        assert_eq!(no_shelter.supply_traces(&preview),CampSupplyTraces {
+            food:CampSupply::SiteUnsafe, wood:CampSupply::SiteUnsafe,
+        });
+        assert_eq!(camp.checkpoint_bytes(),before);
+        assert_eq!(preview.checkpoint(),preview_state);
+
+        // Compare the same camp and stocks under a sealed shallow flood, an
+        // open shallow flood, and an open too-deep flood.
+        let saved_lab=lab.checkpoint();
+        for (depth,open,survives) in [(6,false,false),(6,true,true),(12,true,false)] {
+            let mut actual=SurfaceRegion::from_checkpoint(SEED,&saved_lab).unwrap();
+            let mut restored=Settlement::from_checkpoint_bytes(&actual,&before).unwrap();
+            let mut parallel=actual.clone();
+            let mut oracle=camp.clone();
+            for branch in [&mut actual,&mut parallel] {
+                branch.step(dry).unwrap();
+                branch.rain(X,Y,depth).unwrap();
+                if open { branch.drain(X+2,Y).unwrap(); }
+                assert_eq!(branch.tile(X,Y).unwrap().water,depth);
+            }
+            let receipt=restored.step(&actual).unwrap();
+            assert_eq!(receipt,oracle.step(&parallel).unwrap());
+            assert_eq!(restored.checkpoint_bytes(),oracle.checkpoint_bytes());
+            assert!(!receipt.site_safe && !receipt.built_house);
+            assert_eq!((receipt.gathered_wood,receipt.births),(0,0));
+            assert_eq!(receipt.gathered_food, if survives { 2 } else { 0 });
+            assert_eq!((receipt.fed,receipt.deaths),if survives { (2,0) } else { (0,2) });
+            assert_eq!(restored.ledger().wood,camp.ledger().wood);
+            let food=restored.ledger().food;
+            assert!(food.balanced());
+            assert_eq!(food.harvested,camp.ledger().food.harvested+receipt.gathered_food);
+            assert_eq!(food.used,camp.ledger().food.used+u16::from(receipt.fed));
+            assert_eq!(Settlement::from_checkpoint_bytes(&actual,&restored.checkpoint_bytes()).unwrap(),restored);
+        }
+    }
+
+
+    #[test]
+    fn shallow_shelter_rations_survive_player_brushes_before_the_atomic_tick() {
+        // This seed's tile (80,79) has no downhill cardinal outlet.
+        const SEED: u64 = 1;
+        const X: u16 = 80;
+        const Y: u16 = 79;
+        let dry=Weather{rain_per_tile:0,evaporation_per_tile:120};
+        let mut terrain=TerrainEdits::new(SEED);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))),Biome::Sand).unwrap();
+        terrain.paint([(X+1,Y)],Biome::Forest).unwrap();
+        terrain.paint([(X+2,Y)],Biome::Grass).unwrap();
+        let mut lab=SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let e=lab.tile(X,Y).unwrap().elevation;
+        assert!([(X-1,Y),(X+1,Y),(X,Y-1),(X,Y+1)].into_iter().all(|(x,y)|lab.tile(x,y).unwrap().elevation>=e));
+        let mut camp=Settlement::found(&lab,X,Y).unwrap();
+        for _ in 0..3 {
+            lab.step(dry).unwrap();
+            camp.step(&lab).unwrap();
+        }
+        assert_eq!((camp.houses(),camp.population()),(1,2));
+        for _ in 0..20 {
+            if camp.ledger().food.stored==0 { break; }
+            // Player input first, then the native lab uses default weather
+            // and immediately ticks the camp against that updated surface.
+            lab.inject(X,Y,SurfaceInput::Water,40).unwrap();
+            lab.step(Weather::default()).unwrap();
+            assert_eq!(camp.step(&lab).unwrap().fed,2);
+        }
+        assert_eq!(camp.ledger().food.stored,0);
+        while lab.tile(X,Y).unwrap().water>0 { assert!(lab.drain(X,Y).unwrap().removed>0); }
+        assert_eq!(lab.rain(X,Y,6).unwrap().accepted,30);
+        for (x,y) in [(X-2,Y),(X+2,Y),(X,Y-2),(X,Y+2)] {
+            assert_eq!(lab.drain(x,y).unwrap().removed,6);
+        }
+        let frozen=camp.checkpoint_bytes();
+        let mut second=SurfaceRegion::from_checkpoint(SEED,&lab.checkpoint()).unwrap();
+        let mut restored=Settlement::from_checkpoint_bytes(&second,&frozen).unwrap();
+        assert_eq!(lab.tile(X,Y).unwrap().water,6);
+        lab.step(Weather::default()).unwrap();
+        let receipt=camp.step(&lab).unwrap();
+        assert_eq!(lab.tile(X,Y).unwrap().water,6);
+        assert_eq!((receipt.gathered_food,receipt.fed,receipt.deaths),(2,2,0));
+        assert_eq!((receipt.site_safe,receipt.gathered_wood,receipt.built_house,receipt.births),(false,0,false,0));
+        second.step(Weather::default()).unwrap();
+        assert_eq!(restored.step(&second).unwrap(),receipt);
+        assert_eq!(restored.checkpoint_bytes(),camp.checkpoint_bytes());
+    }
+
     #[test]
     fn wet_or_burning_sites_are_rejected_and_stop_field_work() {
         let mut lab = painted(14,(X,Y),Biome::Forest);
@@ -868,7 +1009,7 @@ mod tests {
             lab.inject(x,y,SurfaceInput::Water,40).unwrap();
         }
         assert!(passable(lab.tile(X+1,Y+1).unwrap()));
-        let reach = camp.observe_terrain(&lab);
+        let reach = camp.observe_terrain(&lab, false);
         assert!(reach[CENTER]);
         assert_eq!(reach.into_iter().filter(|&visible| visible).count(), 1);
         assert!(camp.step(&lab).unwrap().site_safe);

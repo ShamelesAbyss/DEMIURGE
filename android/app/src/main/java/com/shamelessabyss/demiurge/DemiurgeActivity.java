@@ -132,6 +132,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private String saveWarning;
     private String rendererDescription = WORLD_DESCRIPTION;
     private final WorldInteractionEvidence worldEvidence = new WorldInteractionEvidence();
+    private final FirstLabHelp firstLabHelp = new FirstLabHelp();
     private int width;
     private int height;
     private boolean resumed;
@@ -311,16 +312,22 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
-                        if (result == -3) {
-                            Toast.makeText(DemiurgeActivity.this,
-                                    "Start a Surface Lab with Step, Camp, Grazer or Prowler first.",
-                                    Toast.LENGTH_SHORT).show();
-                            return true;
-                        }
-                        if (result == -4) {
-                            Toast.makeText(DemiurgeActivity.this,
-                                    "Rain, Ignite, and Drain work inside the amber Surface Lab boundary.",
-                                    Toast.LENGTH_SHORT).show();
+                        if (result == -3 || result == -4) {
+                            byte[] current = firstLabHelp.needsWorldKind(result)
+                                    ? (isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host))
+                                    : null;
+                            String help = firstLabHelp.onRefusedTap(result, current);
+                            if (help != null) {
+                                new AlertDialog.Builder(DemiurgeActivity.this)
+                                        .setTitle("Start a Surface Lab")
+                                        .setMessage(help)
+                                        .setPositiveButton(android.R.string.ok, null).show();
+                            } else {
+                                String warning = result == -3
+                                        ? "Choose Step and tap the map to start a Surface Lab."
+                                        : "Rain, Ignite, and Drain only work inside the amber Lab boundary.";
+                                Toast.makeText(DemiurgeActivity.this, warning, Toast.LENGTH_SHORT).show();
+                            }
                             return true;
                         }
                         if (result == -5) {
@@ -953,6 +960,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 return;
             }
             worldEvidence.clear();
+            firstLabHelp.onWorldReplaced();
             saveDirty = false;
             simulationSpeed = 0;
             simulationDirty = false;

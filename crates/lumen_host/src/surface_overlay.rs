@@ -3,6 +3,7 @@ use demiurge_core::{biome_field::Biome, surface_dynamics::SurfaceTile};
 use crate::{climate_view::atlas_id, terrain_atlas::{blend, field}};
 
 pub const FIRE_ID: i16 = 41;
+pub const FIRE_DISPLAY_IDS: [i16; 4] = [94, 95, 96, 97];
 pub const ASH_ID: i16 = 42;
 pub const ASH_DISPLAY_IDS: [i16; 4] = [ASH_ID, 91, 92, 93];
 pub const COOLED_STONE_ID: i16 = 43;
@@ -108,13 +109,57 @@ fn quench_crust(x: usize, y: usize, grain: u8) -> [u8;4] {
     [color[0],color[1],color[2],255]
 }
 
+/// A bank of wind-leaning tongues over a dark, irregular bed of embers.
+/// Atlas synthesis uses only integer coordinates; this is not a new flame tick.
+fn wildfire(x: usize, y: usize, grain: u8, v: usize) -> [u8; 4] {
+    const TIPS: [[(i32,i32,i32,i32);3];4] = [
+        [(2,11,8,0),(8,13,9,2),(19,22,7,-1)],
+        [(6,21,11,1),(10,20,7,-2),(18,11,8,2)],
+        [(2,19,6,1),(12,15,11,2),(17,16,7,-1)],
+        [(3,13,9,1),(13,23,7,0),(20,19,10,-2)],
+    ];
+    let ash = ash_ground(x,y,grain);
+    let e = field(x,y,4,518);
+    let broad = field(x,y,8,562);
+    let x = x as i32;
+    let y = y as i32;
+    let mut c = blend([38,30,30],[ash[0],ash[1],ash[2]],(broad-20).max(0));
+    let mut flame = 0;
+    for (cx,root,height,lean) in TIPS[v] {
+        let t=root-y;
+        if (-2..=0).contains(&t) && (x-cx).abs() <= 3 {
+            c=blend(c,[175,54,27],(110+i32::from(grain)*4).min(200));
+        }
+        if !(0..height).contains(&t) { continue; }
+        let center=cx+(lean*t)/height;
+        let d=(x-center+12).rem_euclid(24)-12;
+        let width=1+((height-t)*4)/height;
+        let lip=width-d.abs();
+        if lip<0 { continue; }
+        flame=flame.max(if lip>=3 && t*2<height { 4 }
+            else if lip>=2 { 3 }
+            else if lip>=1 { 2 }
+            else { 1 });
+    }
+    c=match flame {
+        4 => blend([255,193,71],[255,239,161],broad),
+        3 => blend([225,86,28],[255,174,59],broad),
+        2 => blend([164,40,24],[234,97,28],e),
+        1 => blend(c,[186,48,28],162),
+        _ if y<15 && grain==0 && e>110 =>
+            blend(c,[248,127,48],(164-y.abs_diff(13) as i32*5).max(0)),
+        _ => c,
+    };
+    [c[0],c[1],c[2],255]
+}
+
 /// Patterned opaque texture cells for burning, ash and cooled lava. The
 /// normal biome painter's footprints and all other atlas space are untouched.
 pub fn compose(rgba: &mut [u8]) -> bool {
     const W: usize = 448;
     const H: usize = 420;
     if rgba.len() != W * H * 4 { return false; }
-    for id in [FIRE_ID, ASH_ID, COOLED_STONE_ID, 91, 92, 93] {
+    for id in [FIRE_ID, ASH_ID, COOLED_STONE_ID, 91, 92, 93].into_iter().chain(FIRE_DISPLAY_IDS) {
         let idu = id as usize;
         let ox = idu % 16 * 28;
         let oy = idu / 16 * 28;
@@ -129,7 +174,8 @@ pub fn compose(rgba: &mut [u8]) -> bool {
                     FIRE_ID => [61 + grain, 32 + grain / 2, 37, 255],
                     ASH_ID => ash_ground(x,y,grain),
                     COOLED_STONE_ID => quench_crust(x,y,grain),
-                    _ => ash_scrub(x,y,grain,(id - 91) as usize),
+                    91..=93 => ash_scrub(x,y,grain,(id - 91) as usize),
+                    _ => wildfire(x,y,grain,(id-FIRE_DISPLAY_IDS[0]) as usize),
                 };
                 let offset = ((oy + ay) * W + ox + ax) * 4;
                 rgba[offset..offset + 4].copy_from_slice(&pixel);
