@@ -1,6 +1,12 @@
 //! A small deterministic wildlife experiment. This is independent of Android,
 //! rendering and wire formats. All coordinates are local to one active patch.
 
+#[cfg(test)]
+mod anthropos;
+#[cfg(test)]
+#[path = "neural_fixture.rs"]
+mod neural_fixture;
+
 pub const MAX_SIDE: u16 = 32;
 pub const MAX_ANIMALS: usize = 256;
 pub const MAX_FORAGE: u16 = 255;
@@ -214,7 +220,15 @@ impl WildlifeGrid {
     /// Within phases, lower stable IDs act first; only cardinal neighbors can
     /// be walked or attacked. Sensory checks are clipped local windows rather
     /// than animal pairs. No frame-time allocation is required by this method.
-    pub fn step(&mut self, mut is_passable: impl FnMut(u16, u16) -> bool) -> Option<WildlifeTick> {
+    pub fn step(&mut self, is_passable: impl FnMut(u16, u16) -> bool) -> Option<WildlifeTick> {
+        self.step_internal(is_passable, #[cfg(test)] None)
+    }
+
+    fn step_internal(
+        &mut self,
+        mut is_passable: impl FnMut(u16, u16) -> bool,
+        #[cfg(test)] mut anthropos: Option<&mut anthropos::StepHook<'_>>,
+    ) -> Option<WildlifeTick> {
         let tick = self.tick.checked_add(1)?;
         self.tick = tick;
         let mut report = WildlifeTick {
@@ -245,6 +259,8 @@ impl WildlifeGrid {
             if animal.energy == 0 { continue; }
             let here = self.index(animal.x, animal.y).expect("valid animal cell");
             let there = self.choose_destination(animal, here);
+            #[cfg(test)]
+            let there = anthropos.as_deref_mut().map_or(there, |h| h.select(self,animal,here,there));
             if there != here {
                 let (x, y) = self.coords(there);
                 self.animals[i].x = x;
@@ -263,6 +279,10 @@ impl WildlifeGrid {
                 .min((MAX_ENERGY - animal.energy) / ENERGY_PER_FORAGE);
             self.forage[cell] -= intake;
             let gain = intake * ENERGY_PER_FORAGE;
+            #[cfg(test)]
+            if let Some(hook) = anthropos.as_deref_mut() {
+                hook.observe_grazing(animal.id, intake, gain);
+            }
             self.animals[i].energy += gain;
             report.forage_eaten += u64::from(intake);
             report.grazing_energy += u64::from(gain);
