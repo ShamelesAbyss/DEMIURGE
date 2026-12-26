@@ -164,18 +164,29 @@ fn prowler(phase: usize) -> Sprite {
     stroke(&mut s, (6, 13), (3, 12), dark);
     stroke(&mut s, (3, 12), tail, slate);
     mark(&mut s, tail.0, tail.1, frost);
-    mass(&mut s, (11, 13), (8, 4), [dark,shade,slate,frost]);
-    stroke(&mut s, (10, 11), (13, 10), frost);
-    stroke(&mut s, (13, 10), (16, 12), slate);
+    // A Prowler reaches on opposite extended steps and gathers its weight
+    // on the high-foot step. Animate a separate shoulder/head mass, not the
+    // entire sprite: all four existing foot positions and baseline stay fixed.
+    let reach = match phase { 0 | 2 => 1, 1 => -1, _ => 0 };
+    let crouch = match phase { 0 | 2 => 1, _ => 0 };
+    mass(&mut s, (10, 13), (7, 4), [dark, shade, slate, frost]);
+    mass(&mut s, (14 + reach, 12 + crouch), (4, 4 - crouch), [dark, shade, slate, frost]);
+    stroke(&mut s, (9, 11), (13 + reach, 10 + crouch), frost);
     limb(&mut s, (6, 14), (7, 17), c, slate, dark);
     limb(&mut s, (16, 14), (16, 17), d, slate, dark);
-    mass(&mut s, (18, 11), (4, 3), [dark,shade,slate,frost]);
-    stroke(&mut s, (16, 10), (15, 6), dark);
-    stroke(&mut s, (16, 9), (16, 7), slate);
-    stroke(&mut s, (18, 9), (19, 7), dark);
-    stroke(&mut s, (20, 13), (22, 12), shade);
-    mark(&mut s, 22, 11, dark);
-    mark(&mut s, 19, 10, eye);
+
+    let head = |x, y| (x + reach, y + crouch);
+    mass(&mut s, head(18, 11), (4 - reach.max(0), 3), [dark, shade, slate, frost]);
+    stroke(&mut s, head(16, 10), head(15, 6), dark);
+    stroke(&mut s, head(16, 9), head(16, 7), slate);
+    stroke(&mut s, head(18, 9), head(19, 7), dark);
+    // Quiet warm eye and a flat muzzle distinguish the predator at tile zoom.
+    stroke(&mut s, head(20, 12), head(21, 12), shade);
+    stroke(&mut s, head(20, 13), head(21, 13), dark);
+    let (x, y) = head(21, 11);
+    mark(&mut s, x, y, dark);
+    let (x, y) = head(19, 10);
+    mark(&mut s, x, y, eye);
     s
 }
 
@@ -226,6 +237,17 @@ mod tests {
         assert_ne!(grazer(4), prowler(4));
         assert_eq!(fauna_atlas_id(FaunaSprite::Prowler, FaunaPose::Walk(255)), 56);
         assert_eq!(fauna_atlas_id(FaunaSprite::Grazer, FaunaPose::Idle), 52);
+    }
+
+    #[test]
+    fn prowler_reaches_and_recovers_without_moving_its_foot_baseline() {
+        let eye = ink(250, 197, 97);
+        for (phase, (x, y)) in [(20, 11), (18, 10), (20, 11), (19, 10), (19, 10)].into_iter().enumerate() {
+            let sprite = prowler(phase);
+            assert_eq!(sprite[y][x], eye, "eye silhouette phase {phase}");
+            assert_eq!(sprite[22..], [[[0; 4]; SIZE]; 2]);
+            assert!(sprite[21].iter().any(|p| p[3] == 255));
+        }
     }
 
     #[test]

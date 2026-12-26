@@ -10,9 +10,11 @@ pub const SHORE_ATLAS_LAST_ID: i16 = 69;
 pub const fn is_shore(id: i16) -> bool { id >= SHORE_ATLAS_FIRST_ID && id <= SHORE_ATLAS_LAST_ID }
 
 const DIRS: [(i16,i16);4] = [(0,-1),(1,0),(0,1),(-1,0)];
-const SHEETS: [([usize; 7], [usize; 7]); 2] = [
-    ([1,2,6,9,15,17,20],[2,3,4,3,2,3,2]),
-    ([0,5,7,12,14,18,22],[3,2,3,4,4,3,2]),
+// Two ebb paths share endpoints so adjacent straight edges do not jump at a
+// variant boundary. These are sediment bands on dry land, not moving water.
+const EBB_DEPTH: [[usize; TILE]; 2] = [
+    [2,2,2,2,3,3,3,4,4,4,3,3,3,2,2,2,3,3,3,2,2,2,2,2],
+    [2,2,2,3,3,2,2,2,3,3,4,4,4,4,3,3,2,2,2,3,3,2,2,2],
 ];
 
 fn shade(x: usize, y: usize, direction: usize, profile: usize) -> [u8;3] {
@@ -20,20 +22,22 @@ fn shade(x: usize, y: usize, direction: usize, profile: usize) -> [u8;3] {
         0=>(x,y), 1=>(y,TILE-1-x), 2=>(TILE-1-x,TILE-1-y), _=>(TILE-1-y,x)
     };
     let base=terrain_atlas::sand_pixel(x,y);
-    // A shallow cold-reflected boundary, then a darker damp band softening
-    // into the original sand. Resolve the material curve at native pixel steps.
-    let span=5+(along/6+profile)%3;
+    let ebb=EBB_DEPTH[profile][along];
+    let span=ebb+4;
     if d>=span { return base; }
-    let dark=terrain_atlas::blend(base,[54,75,61],((span-d)*162/span) as i32);
-    let (flecks,steps)=SHEETS[profile];
+
+    // Cool saturated sand near water, warmed by a broken ridge of pale silt.
+    // Original sand texture remains visible through every tone.
+    let falloff=((span-d)*166/span) as i32;
+    let wet=terrain_atlas::blend(base,[38,72,67],falloff);
     if d==0 {
-        // Narrow contact tint, broken every few pixels rather than outlining
-        // the entire shoreline with a solid white line.
-        terrain_atlas::blend(dark,[142,158,123],if (along+profile)%7<=3 { 105 } else { 66 })
-    } else if flecks.into_iter().zip(steps).any(|(p,q)| p==along && q==d) {
-        terrain_atlas::blend(dark,[203,201,151],112)
+        terrain_atlas::blend(wet,[96,143,130],80)
+    } else if d==ebb && (along+profile*3)%11!=5 && (along+profile*3)%11!=6 {
+        terrain_atlas::blend(wet,[216,188,133],if along%4==1 { 131 } else { 95 })
+    } else if d==ebb+1 && (along+profile*2)%6==2 {
+        terrain_atlas::blend(wet,[197,173,124],66)
     } else {
-        dark
+        wet
     }
 }
 
@@ -132,6 +136,21 @@ mod tests {
         assert_eq!(a,b);
         assert!(!compose(&mut a[1..]));
         assert_eq!(a,b);
+    }
+
+    #[test]
+    fn ebb_has_matched_profile_endpoints_and_fades_to_original_sand() {
+        for profile in 0..2 {
+            assert_eq!(EBB_DEPTH[profile][0],2);
+            assert_eq!(EBB_DEPTH[profile][TILE-1],2);
+            for direction in 0..4 {
+                for y in 8..16 {
+                    for x in 8..16 {
+                        assert_eq!(shade(x,y,direction,profile),terrain_atlas::sand_pixel(x,y));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

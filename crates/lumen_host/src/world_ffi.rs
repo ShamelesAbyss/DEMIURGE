@@ -555,6 +555,102 @@ mod tests {
     }
 
     #[test]
+    fn native_pin_missing_does_not_rebind_on_staged_world_swap() {
+        use demiurge_core::{lab_snapshot, sim_clock::BASE_TICK_NS,
+            surface_region::{REGION_SIDE, SurfaceRegion}, terrain_edits::TerrainEdits,
+            wildlife_grid::{AnimalId, WildlifeGrid}};
+        const W: i32 = 800;
+        const H: i32 = 800;
+        let (x,y)=(264_u16,264_u16);
+        let fixture=|seed,kind,energy| {
+            let mut terrain=TerrainEdits::new(seed);
+            terrain.paint((y-3..=y+3).flat_map(|yy|(x-3..=x+3).map(move|xx|(xx,yy))),Biome::Grass).unwrap();
+            let region=SurfaceRegion::new(&terrain,x,y).unwrap();
+            let origin=region.origin();
+            let side=usize::from(REGION_SIDE);
+            let mut wildlife=WildlifeGrid::new(seed,REGION_SIDE,REGION_SIDE,vec![0;side*side]).unwrap();
+            assert_eq!(wildlife.spawn(kind,x-origin.0,y-origin.1,energy,|_,_|true),Ok(AnimalId(1)));
+            lab_snapshot::snapshot(&terrain,&region,&wildlife).unwrap()
+        };
+        let source=fixture(901,Species::Grazer,1);
+        let incoming=fixture(902,Species::Predator,51);
+        let clock=(0..H).rev().step_by(4).find_map(|yy| (0..W).step_by(4).find_map(|xx| {
+            let point=(xx as f32,yy as f32);
+            (terrain_toolbar::hit(W,H,point.0,point.1)==Some(Some(terrain_toolbar::ACTION_TIME))).then_some(point)
+        })).unwrap();
+
+        unsafe {
+            let world=dm_world_create();
+            assert_eq!(dm_world_restore(world,source.as_ptr(),source.len() as i32),1);
+            let save=|view| {
+                let mut out=vec![0;65_536];
+                let n=dm_world_snapshot(view,out.as_mut_ptr(),out.len() as i32);
+                assert!(n>0); out.truncate(n as usize); out
+            };
+            let marker=|view:*const WorldView| {
+                let v=(&*view).viewport(W,H).unwrap();
+                ((f32::from(x)-f32::from(v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x),
+                 (f32::from(y)-f32::from(v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y))
+            };
+            let foreground=|view,width,height| {
+                let mut quads=vec![[0.;16];1024];
+                let mut flags=vec![0;1024];
+                let count=dm_world_toolbar(view,width,height,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024);
+                assert!(count>0); quads.truncate(count as usize); flags.truncate(count as usize);
+                (quads,flags)
+            };
+            let (px,py)=marker(world);
+            assert_eq!(dm_world_tap(world,W,H,px,py),2);
+            assert_eq!((&*world).inspected_wildlife().unwrap().0,AnimalId(1));
+            assert_eq!(dm_world_pan(world,480.,-225.,W,H),1);
+            assert_eq!(dm_world_zoom(world,1.5,400.,400.,W,H),1);
+            assert_eq!((&*world).inspected_wildlife().unwrap().1.unwrap().species,Species::Grazer);
+            assert_eq!(save(world),source);
+
+            // The displayed subject dies from an actual native time-control
+            // step after navigation, not by mutating the observer or grid.
+            assert_eq!(dm_world_tap(world,W,H,clock.0,clock.1),4);
+            assert_eq!(dm_world_clock_rate(world),1);
+            assert_eq!(dm_world_pump(world,BASE_TICK_NS),0);
+            assert_eq!(dm_world_pump(world,2*BASE_TICK_NS),1);
+            assert_eq!((&*world).inspected_wildlife(),Some((AnimalId(1),None)));
+            let after=save(world);
+            assert_ne!(after,source);
+            for (width,height) in [(288,220),(W,H),(2076,2152)] {
+                let mut missing=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
+                let n=crate::camp_panel::compose_wildlife(width,height,AnimalId(1),None,&mut missing);
+                let (q,f)=foreground(world,width,height);
+                assert!(n>0 && q.len()>=n);
+                assert_eq!(&q[q.len()-n..],&missing[..n]);
+                assert!(f[f.len()-n..].iter().all(|&f| f==0));
+            }
+
+            // Backup/Named Copy uses detached preparation and consumed-slot
+            // installation. Rejected prep and successful prep alone are read-only.
+            assert!(dm_prepare_world_restore(incoming.as_ptr(),10).is_null());
+            let mut staged=dm_prepare_world_restore(incoming.as_ptr(),incoming.len() as i32);
+            assert!(!staged.is_null());
+            assert_eq!((&*world).inspected_wildlife(),Some((AnimalId(1),None)));
+            assert_eq!(save(world),after);
+            assert_eq!(dm_finish_world_restore(world,&mut staged),1);
+            assert!(staged.is_null());
+            assert_eq!(dm_finish_world_restore(world,&mut staged),0);
+            assert_eq!(dm_world_clock_rate(world),0);
+            assert_eq!(save(world),incoming);
+            assert_eq!((&*world).inspected_wildlife(),None);
+            let mut panel=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
+            assert_eq!((&*world).emit_wildlife_inspector(W,H,&mut panel),0);
+            let (px,py)=marker(world);
+            assert_eq!(dm_world_tap(world,W,H,px,py),2);
+            let (id,predator)=(&*world).inspected_wildlife().unwrap();
+            let predator=predator.unwrap();
+            assert_eq!((id,predator.species,predator.energy),(AnimalId(1),Species::Predator,51));
+            assert_eq!(save(world),incoming);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
     fn camp_rain_step_and_reopen_use_the_phone_tool_and_snapshot_abi() {
         use demiurge_core::settlement_snapshot::{restore, MAX_WORLD_SNAPSHOT_BYTES};
         const W: i32 = 588;

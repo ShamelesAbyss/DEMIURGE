@@ -281,7 +281,8 @@ impl WorldView {
     ) -> usize {
         if !self.camp_inspector_open { return 0; }
         let (Some(camp), Some(region)) = (&self.camp, &self.surface) else { return 0; };
-        let status: &[u8] = match camp.condition(region) {
+        let placement = camp.condition(region);
+        let status: &[u8] = match placement {
             CampCondition::Safe => b"CAMP SAFE",
             CampCondition::Flooded => b"FLOODED",
             CampCondition::Fire => b"FIRE",
@@ -294,7 +295,7 @@ impl WorldView {
         };
         let ledger = camp.ledger();
         crate::camp_panel::compose_supply(width, height, camp.population(), camp.houses(),
-            ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), out)
+            ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), placement, out)
     }
 
     pub(crate) fn emit_camp_routes(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
@@ -629,6 +630,39 @@ mod tests {
         assert_eq!(still_needed, 8);
         assert_ne!(render_digits(&world), deficit12);
         assert_eq!(world.snapshot_edits(), after);
+    }
+
+    #[test]
+    fn real_camp_site_status_changes_on_rain_without_inventing_wood_or_mutating_save() {
+        let mut world = WorldView::default();
+        let (x,y) = (264,264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), Biome::Forest).unwrap();
+        world.found_camp(x,y).unwrap();
+        let site_color = |world: &WorldView| {
+            let mut quads = [[0f32;16]; 1024];
+            let mut flags = [0; 1024];
+            let n = unsafe { crate::world_ffi::dm_world_toolbar(world, 320, 640,
+                quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024) } as usize;
+            assert!((1..=1024).contains(&n));
+            let camp = quads[..n].iter().find(|q| q[8..12] == [0.67,0.53,0.31,1.]).unwrap();
+            let scale = (camp[2] - camp[0]) / 88.;
+            let glyph = quads[..n].iter().find(|q|
+                q[0] >= camp[0] + 4.*scale && q[1] >= camp[1] + 42.*scale
+                && q[3] <= camp[1] + 47.*scale && q[2] <= camp[0] + 41.*scale).unwrap();
+            [glyph[8], glyph[9], glyph[10], glyph[11]]
+        };
+        let before = world.snapshot_edits();
+        assert_eq!(site_color(&world), [0.49,0.91,0.73,1.]);
+        assert_eq!(world.snapshot_edits(), before);
+        let ledger = world.camp.as_ref().unwrap().ledger();
+        world.surface.as_mut().unwrap().rain(x,y,64).unwrap();
+        let wet = world.snapshot_edits();
+        assert_ne!(before, wet);
+        assert_eq!(world.camp.as_ref().unwrap().ledger(), ledger);
+        assert_eq!(world.surface.as_ref().unwrap().tick_count(), 0);
+        assert_eq!(site_color(&world), [1.,0.67,0.48,1.]);
+        assert_eq!(world.snapshot_edits(), wet);
     }
 
     #[test]
