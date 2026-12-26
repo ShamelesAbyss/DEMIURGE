@@ -171,31 +171,38 @@ fn letter(c:u8)->[u16;7] {
 fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
     p.solid(l.panel,EDGE);
     p.solid(l.panel.inset(1),PANEL);
-    // Common scale for all labels; icon-only on very narrow surfaces.
-    let letters=((l.bw-6)/41).min(3);
-    let text_height=letters*7;
-    let gap=if letters>0 {(l.bh/14).clamp(3,7)} else {0};
-    let icon=((l.bw-10)/9).min((l.bh-text_height-gap-10)/9).clamp(1,6);
+    // Inactive labels retain a uniform scale. The selected brush can reclaim
+    // the width of its own name, even on otherwise icon-only compact rows.
+    let common_letters=((l.bw-6)/41).min(3);
     for (i,&b) in l.buttons.iter().enumerate() {
         let time=i==usize::from(ACTION_TIME);
-        let on=if time { rate.is_some_and(|r| r != SimRate::Paused) } else { i==usize::from(selected) };
+        let selected_tool=!time && i==usize::from(selected);
+        let on=if time { rate.is_some_and(|r| r != SimRate::Paused) } else { selected_tool };
+        let name: &[u8] = if time {
+            match rate {
+                None => b"TIME",
+                Some(SimRate::Paused) => b"PAUSE",
+                Some(SimRate::X1) => b"1X",
+                Some(SimRate::X2) => b"2X",
+                Some(SimRate::X5) => b"5X",
+                Some(SimRate::Fast) => b"FAST",
+            }
+        } else { NAMES[i] };
+        let name_width=name.len() as i32 * 6-1;
+        let label_gap=(l.bh/14).clamp(3,7);
+        let letters=if selected_tool {
+            ((l.bw-6)/name_width).min((l.bh-19-label_gap)/7).clamp(0,3)
+        } else { common_letters };
+        let text_height=letters*7;
+        let gap=if letters>0 {label_gap} else {0};
+        let icon=((l.bw-10)/9).min((l.bh-text_height-gap-10)/9).clamp(1,6);
         let border=if on {(l.bh/28).clamp(2,4)} else {1};
         p.solid(b,if on {AMBER} else {INACTIVE});
         p.solid(b.inset(border),if on {ACTIVE} else {BUTTON});
         let y=b.y0+(l.bh-9*icon-gap-text_height)/2;
         p.pattern(b.x0+(l.bw-9*icon)/2,y,icon,9,&ICONS[i],COLORS[i]);
         if letters>0 {
-            let name: &[u8] = if time {
-                match rate {
-                    None => b"TIME",
-                    Some(SimRate::Paused) => b"PAUSE",
-                    Some(SimRate::X1) => b"1X",
-                    Some(SimRate::X2) => b"2X",
-                    Some(SimRate::X5) => b"5X",
-                    Some(SimRate::Fast) => b"FAST",
-                }
-            } else { NAMES[i] };
-            let label_width=(name.len() as i32 * 6-1)*letters;
+            let label_width=name_width*letters;
             let x=b.x0+(l.bw-label_width)/2;
             for (j,&ch) in name.iter().enumerate() {
                 p.pattern(x+j as i32*6*letters,y+9*icon+gap,letters,5,&letter(ch),
@@ -229,6 +236,27 @@ pub fn compose(width:i32,height:i32,selected:u8,rate:Option<SimRate>,out:&mut [[
 mod tests {
     use super::*;
     fn border(b:Rect)->[f32;4] {[b.x0 as f32,b.y0 as f32,b.x1 as f32,b.y1 as f32]}
+
+    #[test]
+    fn selected_label_fits_its_button_without_changing_hit_rectangles() {
+        let sizes=[(288,640),(320,240),(2076,2152),(128,110)];
+        for (w,h) in sizes {
+            let l=layout(w,h).unwrap();
+            for tool in 0..TOOL_COUNT {
+                if !is_selectable(tool) { continue; }
+                let mut out=[[0.;16];TOOLBAR_MAX_QUADS];
+                let n=compose(w,h,tool,None,&mut out);
+                assert!(n>0 && n<=TOOLBAR_MAX_QUADS);
+                let b=l.buttons[usize::from(tool)];
+                assert_eq!(hit(w,h,(b.x0+b.x1) as f32*0.5,(b.y0+b.y1) as f32*0.5),Some(Some(tool)));
+                let inside=out[..n].iter().filter(|q|q[8..12]==AMBER && q[..4]!=border(b));
+                for q in inside { assert!(q[0]>b.x0 as f32 && q[1]>b.y0 as f32 && q[2]<b.x1 as f32 && q[3]<b.y1 as f32); }
+                let mut short=[[42.;16];10];
+                assert_eq!(compose(w,h,tool,None,&mut short),0);
+                assert_eq!(short,[[42.;16];10]);
+            }
+        }
+    }
 
     #[test]
     fn vertical_run_batching_keeps_the_exact_bitmap() {
