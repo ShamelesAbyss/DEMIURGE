@@ -350,7 +350,11 @@ impl Settlement {
 
         if report.site_safe {
             let food_goal = u16::from(self.population) * 3;
-            let wood_goal = if self.houses < MAX_HOUSES { u16::from(self.population) * 2 } else { 0 };
+            // A full camp cannot spend surplus timber. Leave it in the
+            // forest rather than gathering more than all remaining homes need.
+            let remaining_construction = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
+            let timber_shortfall = remaining_construction.saturating_sub(self.ledger().wood.stored);
+            let wood_goal = timber_shortfall.min(u16::from(self.population) * 2);
             // Row-major order is a tie-break, independent of FPS/threads.
             for (i, cell) in self.cells.iter_mut().enumerate() {
                 if !reachable[i] { continue; }
@@ -620,6 +624,50 @@ mod tests {
             // Population is not sustained indefinitely by invisible stock.
             assert_eq!(ca.population(), 0);
         }
+    }
+
+    #[test]
+    fn camps_harvest_only_timber_they_can_build_with() {
+        let dry = Weather { rain_per_tile: 0, evaporation_per_tile: 3 };
+        let cap = u16::from(MAX_HOUSES) * WOOD_PER_HOUSE;
+        let mut reached_cap = 0;
+        for seed in [0, 1, 123, 991, u64::MAX] {
+            let mut lab = painted(seed, (X, Y), Biome::Forest);
+            let mut camp = Settlement::found(&lab, X, Y).unwrap();
+            for _ in 0..40 {
+                lab.step(dry).unwrap();
+                camp.step(&lab).unwrap();
+                let wood = camp.ledger().wood;
+                assert!(wood.balanced());
+                assert!(wood.harvested <= cap, "seed {seed} gathered unusable timber");
+                if camp.houses() == MAX_HOUSES {
+                    assert!(camp.population() > 0);
+                    assert_eq!((wood.harvested, wood.used, wood.stored), (cap, cap, 0));
+                    reached_cap += 1;
+                    // Represent a legitimate pre-budget save with one excess
+                    // unit already harvested under the old rule.
+                    let extra = camp.cells.iter_mut().flatten()
+                        .find(|cell| cell.wood.remaining() > 0).unwrap();
+                    assert_eq!(extra.wood.take(1), 1);
+                    let bytes = camp.checkpoint_bytes();
+                    let mut reopened = SurfaceRegion::from_checkpoint(seed, &lab.checkpoint()).unwrap();
+                    let mut restored = Settlement::from_checkpoint_bytes(&reopened, &bytes).unwrap();
+                    assert_eq!(bytes, restored.checkpoint_bytes());
+                    for _ in 0..3 {
+                        lab.step(dry).unwrap();
+                        reopened.step(dry).unwrap();
+                        let actual = camp.step(&lab).unwrap();
+                        assert_eq!(actual.gathered_wood, 0);
+                        assert_eq!(actual, restored.step(&reopened).unwrap());
+                        assert_eq!(camp.checkpoint_bytes(), restored.checkpoint_bytes());
+                        assert!(camp.ledger().wood.balanced());
+                        assert_eq!(camp.ledger().wood.stored, 1);
+                    }
+                    break;
+                }
+            }
+        }
+        assert!(reached_cap > 0, "test must reach the final shelter");
     }
 
     #[test]
