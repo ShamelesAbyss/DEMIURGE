@@ -2,7 +2,7 @@ name: Host checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev/first-world]
   push:
     branches: [main]
 
@@ -26,7 +26,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
       - name: Run offline Rust tests
-        run: cargo +1.100.1 test --locked --offline --workspace
+        run: |
+          cargo +1.100.1 test --locked --offline --workspace
+          cargo +1.100.1 test --locked --offline -p demiurge-core --example verify_world_export
       - name: Run JVM renderer regression tests
         shell: bash
         run: |

@@ -85,7 +85,7 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 }
 
 /// Returns 1 for a biome edit, 2 for a tool or inspector change, 3 for an
-/// experiment edit/step/spawn, 4 for a time-mode change, -1 when stepping
+/// experiment edit/step/spawn, 4 for a time-mode change, 5 to open the backup picker, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
 /// changing time without an active patch, -4 for an out-of-lab weather
 /// tap, -5 when a camp cannot be founded, or 0 for no change.
@@ -99,6 +99,7 @@ pub unsafe extern "C" fn dm_world_tap(
 ) -> i32 {
     let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
     if let Some(tool) = terrain_toolbar::hit(width, height, x, y) {
+        if tool == Some(terrain_toolbar::ACTION_BACKUP) { return 5; }
         if tool == Some(terrain_toolbar::ACTION_TIME) {
             return if world.cycle_clock() { 4 } else { -3 };
         }
@@ -432,6 +433,29 @@ mod tests {
             let wet = demiurge_core::settlement_snapshot::restore(&capture()).unwrap();
             assert_eq!(dry.camp, wet.camp);
             assert_ne!(panel(W, H), open);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn backup_button_requests_platform_picker_without_mutating_world() {
+        use demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let view = dm_world_create();
+            let mut before = vec![0; MAX_WORLD_SNAPSHOT_BYTES];
+            let mut after = before.clone();
+            let len = dm_world_snapshot(view, before.as_mut_ptr(), before.len() as i32);
+            let (x, y) = (0..W).step_by(4).find_map(|x|
+                (0..H).rev().step_by(4).find_map(|y|
+                    (terrain_toolbar::hit(W, H, x as f32, y as f32)
+                        == Some(Some(terrain_toolbar::ACTION_BACKUP)))
+                        .then_some((x as f32, y as f32)))).unwrap();
+            assert_eq!(dm_world_tap(view, W, H, x, y), 5);
+            assert_eq!((&*view).selected_tool(), 0);
+            assert_eq!(dm_world_snapshot(view, after.as_mut_ptr(), after.len() as i32), len);
+            assert_eq!(before, after);
             dm_world_destroy(view);
         }
     }
