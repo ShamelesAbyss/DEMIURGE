@@ -318,7 +318,64 @@ mod tests {
             choose(terrain_toolbar::TOOL_RAIN);
             let original = bytes();
             assert_eq!(tap(center), -4);
-            assert_eq!(bytes(), original)…802 tokens truncated…APSHOT_BYTES];
+            assert_eq!(bytes(), original);
+            choose(terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(center), 3);
+            let before_rain = decode();
+            let origin = before_rain.origin();
+            let v = (&*view).viewport(W, H).unwrap();
+            let to_pixel = |x, y|
+                (v.origin_x + (f32::from(x - v.offset_x) + 0.5) * v.tile_pitch,
+                 v.origin_y + (f32::from(y - v.offset_y) + 0.5) * v.tile_pitch);
+            let find_dry = |skip: Option<(u16, u16)>| {
+                (origin.1.max(v.offset_y)..(origin.1+32).min(v.offset_y+v.rows)).find_map(|y|
+                    (origin.0.max(v.offset_x)..(origin.0+32).min(v.offset_x+v.cols)).find_map(|x| {
+                        let tile = before_rain.tile(x,y).unwrap();
+                        let xy = to_pixel(x,y);
+                        let separate = skip.is_none_or(|(a,b)| a.abs_diff(x)+b.abs_diff(y)>2);
+                        (tile.water==0 && tile.lava==0 && tile.fuel>0 && !tile.burning
+                            && separate && terrain_toolbar::hit(W,H,xy.0,xy.1).is_none())
+                            .then_some((x,y))
+                    })
+                ).expect("visible dry fuel in lab")
+            };
+            let (rain_x,rain_y) = find_dry(None);
+            let (fire_x,fire_y) = find_dry(Some((rain_x,rain_y)));
+            choose(terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(to_pixel(rain_x,rain_y)), 3);
+            assert_eq!(decode().tile(rain_x,rain_y).unwrap().water, 32);
+            choose(terrain_toolbar::TOOL_IGNITE);
+            assert_eq!(tap(to_pixel(rain_x,rain_y)), 0);
+            assert_eq!(tap(to_pixel(fire_x,fire_y)), 3);
+            assert_eq!(tap(to_pixel(fire_x,fire_y)), 0);
+            let after = decode();
+            assert_eq!(after.tick_count(), before_rain.tick_count());
+            assert!(after.tile(fire_x,fire_y).unwrap().burning);
+            let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+            assert_eq!(dm_world_frame(view,W,H,packet.as_mut_ptr()), 1);
+            let packet = packet.assume_init();
+            let terrain = core::slice::from_raw_parts(packet.terrain,
+                (packet.cols * packet.rows) as usize);
+            let tile_id = |x,y| terrain[usize::from(y-v.offset_y)*usize::from(v.cols)
+                + usize::from(x-v.offset_x)];
+            assert_eq!(tile_id(fire_x,fire_y), crate::surface_overlay::FIRE_ID);
+            assert_eq!(tile_id(rain_x,rain_y), crate::climate_view::atlas_id(Biome::Shallows));
+            let saved = bytes();
+            let reopened = dm_world_create();
+            assert_eq!(dm_world_restore(reopened,saved.as_ptr(),saved.len() as i32), 1);
+            assert_eq!((&*reopened).snapshot_edits().as_deref(), Some(saved.as_slice()));
+            dm_world_destroy(reopened);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn wildlife_button_and_world_tap_produce_a_real_atlas_overlay_and_checkpoint() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let view = dm_world_create();
+            let mut snapshot = [0u8; demiurge_core::lab_snapshot::MAX_LAB_SNAPSHOT_BYTES];
             let len = dm_world_snapshot(view, snapshot.as_mut_ptr(), snapshot.len() as i32);
             let before = snapshot[..len as usize].to_vec();
             let find_button = |tool| (0..H).rev().step_by(4).find_map(|y|
