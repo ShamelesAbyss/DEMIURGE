@@ -2,7 +2,7 @@ name: Host checks
 
 on:
   pull_request:
-    branches: [main, dev/first-world]
+    branches: [main, dev/first-world, dev/world-backup]
   push:
     branches: [main]
 
@@ -38,6 +38,8 @@ jobs:
           bash verification/m1-isolated-scene/run.sh
           bash verification/android-safe-area/run.sh
           bash verification/m4-save/run.sh
+      - name: Verify the APK engine provenance gate
+        run: python3 -m unittest discover -s android/tools -p test_verify_engine_apk.py
       - name: Round-trip the native render packet
         env:
           RUSTUP_TOOLCHAIN: 1.100.1

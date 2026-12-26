@@ -1,7 +1,7 @@
 # Engine provenance
 
 [ShamelesAbyss/EIDOLITH](https://github.com/ShamelesAbyss/EIDOLITH) is
-used at revision `1d0e71641841c39c2efc0eaaed67ca17fe3d1433` under
+used at revision `df648a1e032a4903f7773ceb5f142f5d1baca695` under
 [Apache License 2.0](licenses/EIDOLITH-APACHE-2.0.txt).
 The Android build compiles its unmodified LUMEN renderer and uses the
 checked-in SPIR-V headers produced from its GLSL vertex and fragment sources.
