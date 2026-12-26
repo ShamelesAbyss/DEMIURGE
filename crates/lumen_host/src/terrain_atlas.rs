@@ -49,7 +49,7 @@ fn hash(x: usize, y: usize, seed: u32) -> u8 {
     (n >> 24) as u8
 }
 
-fn blend(min: Color, max: Color, t: i32) -> Color {
+pub(crate) fn blend(min: Color, max: Color, t: i32) -> Color {
     let t = t.clamp(0, 255);
     core::array::from_fn(|i| {
         ((i32::from(min[i]) * (255 - t) + i32::from(max[i]) * t + 127) / 255) as u8
@@ -61,7 +61,7 @@ fn lerp(a: i32, b: i32, t: i32) -> i32 {
 }
 
 /// Periodic interpolated lattice. Divisors 4, 6, 8 all tile exactly in 24px.
-fn field(x: usize, y: usize, period: usize, seed: u32) -> i32 {
+pub(crate) fn field(x: usize, y: usize, period: usize, seed: u32) -> i32 {
     let cols = INTERIOR / period;
     let u = x / period;
     let v = y / period;
@@ -121,15 +121,30 @@ fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
             }
         }
         Terrain::Forest => {
-            let lobes = field(x, y, 6, seed + 95);
-            let base = blend([17, 44, 38], [68, 112, 58], (m + lobes * 2) / 3);
-            if lobes > 158 && grain > 151 {
-                blend(base, [103, 149, 63], (lobes - 116).min(98))
-            } else if lobes < 79 {
-                blend(base, [10, 31, 32], 111)
-            } else {
-                base
+            // Three native-value bands for crisp canopy shadows. Short
+            // hand-placed branch stamps interrupt the repeating crown shapes.
+            let canopy = field(x, y, 6, seed + 95);
+            let understory = field(x, y, 4, seed + 131);
+            let depth = (canopy * 5 + understory * 3 + soft * 2) / 10;
+            let grain = (grain - 127) / 23;
+            let mut band = match depth {
+                0..=104 => 38,
+                105..=135 => 80,
+                136..=162 => 119,
+                _ => 148,
+            };
+            // Crowns share the same tile period but are staggered in size and
+            // spacing. The irregular three-pixel edge will not form checker rows.
+            for (ox, oy, span) in [(2,4,2),(11,1,1),(17,7,2),(6,14,1),(20,17,2),(12,20,2)] {
+                let dx = (x + 24 - ox + 12) % 24;
+                let dy = (y + 24 - oy + 12) % 24;
+                let dx = dx as i32 - 12;
+                let dy = dy as i32 - 12;
+                if dy.abs() <= 1 && dx.abs() <= span - i32::from(dy == 1) {
+                    band += if dy == 1 { -15 } else { 21 };
+                }
             }
+            blend([27, 56, 46], [100, 137, 75], band + grain)
         }
         Terrain::Hills => {
             let stripe = ((x / 3 + y / 2) as i32 + (soft / 37)) % 5;
