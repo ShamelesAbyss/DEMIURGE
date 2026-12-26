@@ -42,18 +42,45 @@ The goal is a world that keeps changing when you look away, with a visual identi
 | **Titanheart · Deeper LEVIATHAN integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
 | **Divinity · Interface and worlds** | A coherent game UI, more legible controls, safe confirmed restore, and eventually multiple worlds without silently overwriting a save. |
 
-### Development previews, not part of the download above
+### Starfall · current development preview
 
-- [Drain · PR #10](https://github.com/ShamelesAbyss/DEMIURGE/pull/10) adds a native Lab tool that clears local water. Host tests show a flooded camp can recover and resume gathering.
-- [Forest, ash, and cooled stone · PR #11](https://github.com/ShamelesAbyss/DEMIURGE/pull/11) refreshes three procedural atlas tiles while preserving neighboring terrain, alpha, and hazard colors.
-- [Camp supply traces · PR #12](https://github.com/ShamelesAbyss/DEMIURGE/pull/12) marks the camp’s first reachable food and wood sources and distinguishes flooding from other cuts and depleted stock.
-- [Quench Chamber · PR #6](https://github.com/ShamelesAbyss/DEMIURGE/pull/6) is a terminal Living Terrain experiment. It demonstrates water and lava yielding stone or obsidian and steam. It is **not** an Android game mode.
+[Starfall source · PR #73](https://github.com/ShamelesAbyss/DEMIURGE/pull/73)
+adds working god powers and world tools. It is **not** part of the First Life
+download above.
+
+| Try in the Starfall source preview | What actually happens |
+| :--- | :--- |
+| **Meteor** | Lava enters the impact tile, and dry fuel on eligible neighboring tiles catches fire. A successful strike can start a paused Lab. **Step** advances flow, cooling, and burning; the strike does not make an elevation crater. |
+| **World copies → Create seeded copy** | Generates detached fresh terrain from an unsigned decimal seed. Saving the named copy leaves your active world and recovery copy untouched; activation is separate and confirmed. |
+| **Watch a threatened camp** | Residents prioritize reachable food next to fire within the same gathering quota. They do not gather through fire or create extra food. |
+
+The source passed **190 Rust tests**, native render-packet and replay tests,
+JVM and SDK 35 checks, and a First Life save-compatibility fixture: a paused
+save reopened byte-for-byte and its next Step matched the release. The
+[code 39 ARM64 candidate · PR #74](https://github.com/ShamelesAbyss/DEMIURGE/pull/74)
+passed static packaging with the pinned Vulkan shaders. It is unsigned and
+has not been installed or released. No in-place Android upgrade, current
+rendered pixels, physical Fold behavior, or performance is claimed.
+
+Selected developments on the path to Starfall:
+[Drain](https://github.com/ShamelesAbyss/DEMIURGE/pull/10),
+[procedural forest, ash, and cooled stone](https://github.com/ShamelesAbyss/DEMIURGE/pull/11),
+and [camp supply traces](https://github.com/ShamelesAbyss/DEMIURGE/pull/12).
+[Quench Chamber · PR #6](https://github.com/ShamelesAbyss/DEMIURGE/pull/6) remains
+an isolated terminal experiment, not an Android game mode. The current game
+still simulates one active Lab; multi-region simulation and agent learning
+remain separate work, not shipped features.
 
 ## Build and verify
 
 - **Engine:** [EIDOLITH v0.4.0 · LEVIATHAN](https://github.com/ShamelesAbyss/EIDOLITH/tree/df648a1e032a4903f7773ceb5f142f5d1baca695)
 - **Runtime:** Rust owns world state and simulation; C++17 and JNI connect the Android host to the native Vulkan renderer. First Life packages the pinned LUMEN II shaders and a narrow, documented foreground-particle patch.
-- **Art:** The game generates its terrain and sprites in code. This README’s banner and release capture are documentation, not game assets.
+- **Art:** The game generates its terrain and sprites in code. Our
+  [nine-biome art plan](docs/OBJECTIVE.md#nine-biome-art-plan) gives each region
+  a distinct silhouette, texture and transition without changing simulation.
+  Selected in-house Foundry runtime art may be integrated later within the
+  [approved provenance rules](docs/OBJECTIVE.md#non-negotiables). This README’s
+  banner and release capture are documentation, not game assets.
 
 With the pinned Rust 1.100.1 toolchain:
 

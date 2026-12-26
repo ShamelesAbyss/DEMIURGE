@@ -16,10 +16,12 @@ art, code, audio, branding, layouts or other distinctive expression.
 - Android ARM64 first, with pan, pinch and foldable lifecycle testing.
   Windows desktop can use EIDOLITH-supported surfaces and winit once that host
   exists. Do not introduce an independent ash/vulkano renderer simply to demo.
-- Zero external visual assets. No images, atlas files, fonts, pre-made textures
-  or sprite sheets in releases. Synthesize RGBA atlases, bitmap glyphs and
-  animation frames in Rust, or use GLSL. Render UI with code-generated glyphs and
-  icons. Upstream shader source/compiled code is not an asset library.
+- Original procedural art is the default and fallback. Synthesize atlases,
+  glyphs, icons and animation frames in Rust or GLSL; do not use third-party
+  stock. Selected Chimera Foundry runtime assets are in-house art and may be
+  integrated only within the owner's approved scope for public redistribution,
+  with a pinned source and recorded provenance. Do not import promotional
+  previews as runtime art.
 - Use data-oriented bounded work and spatial partitioning; target 10,000
   simultaneous units, but publish measured active-agent counts and real device
   results, not a promise or a frame counter mislabeled as panel FPS.
@@ -32,7 +34,7 @@ art, code, audio, branding, layouts or other distinctive expression.
 
 | Component | Purpose | Dependencies |
 | --- | --- | --- |
-| `core/` / `demiurge-core` | Seeded terrain, saved state; future cellular simulation, powers, population, economy, diplomacy | Rust standard library |
+| `core/` / `demiurge-core` | Seeded terrain, Surface Lab physics and powers, save state, wildlife, and camp economy; future population and diplomacy | Rust standard library |
 | `crates/lumen_host/` / `demiurge-lumen-host` | Rust camera/projection, deterministic procedural atlas buffers, plain C ABI for Android host | Rust standard library; game data only through Rust interfaces |
 | `android/native/` | JNI adapter to EIDOLITH LUMEN's Android Vulkan worker | Android NDK, Vulkan loader, public pinned EIDOLITH |
 | `android/app/` | Java Activity, SurfaceView and gesture/lifecycle dispatch | Android SDK; no separate UI/graphics framework |
@@ -68,6 +70,20 @@ a submission limit, not the maximum simulation map size.
 Keep headless tests green while moving through end-to-end gates. Static
 inspection is not presentation proof. No uncaptured device performance claims.
 
+## Current implementation boundary
+
+- **Released:** First Life v0.0.1, signed Android ARM64, one active 32 × 32 Surface
+  Lab on the editable 512 × 512 map. Hosted Android Vulkan is verified on that
+  exact release; physical Fold and sustained performance are not measured.
+- **Integrated in the Starfall draft, not shipped:** authoritative Meteor,
+  detached seeded world copies with separate activation, and food salvage under
+  fire threat. The First Life fixture reopens byte-for-byte and advances one
+  exact Step on the native host. Code 39 is an unsigned static package only.
+- **Isolated or pending:** terminal Living Terrain probes, multi-region
+  simulation, adaptive agent experiments, and wider settlement systems. Do not
+  count a headless experiment or CPU replay as an Android feature or presentation
+  result. Signed in-place upgrade and device smoke are separate release gates.
+
 ## Production content targets
 
 - **Procedural library:** deep/shallow ocean, sand, plains, forest, hills,
@@ -91,3 +107,29 @@ inspection is not presentation proof. No uncaptured device performance claims.
   blast effects. Distinguish gestures from painting and confirm world-scale
   destructive edits. Give world observers clear pause/speed controls and a
   compact procedural toolbar plus unit/kingdom inspector.
+
+
+## Nine-biome art plan
+
+These are production targets, not a claim that all nine are finished. Keep the
+original visual vocabulary procedural and readable before adding density or
+animation. Let seeded elevation, moisture and neighboring tiles guide variation;
+do not let an art-only choice affect traversal, yields, or checkpoint bytes.
+
+| Material family | Readable visual direction |
+| --- | --- |
+| Deep ocean | Dark broad ribbons with sparse surface highlights. |
+| Shallow ocean | Brighter shelf edges and near-shore ripples; keep depth distinct. |
+| Sand | Fine dry grain and connected wet bands at shallow corners and sandbars. |
+| Plains | Low grassy flecks and open sightlines for figures and tools. |
+| Forest | Varied canopy clusters and age silhouettes, not a repeating tile stamp. |
+| Hills | Seeded contour terraces that read below mountain height. |
+| Mountains | Angular rock faces and short highlights with a stronger profile than hills. |
+| Snow | Soft drifts with small exposed rock gaps; keep actors readable on pale ground. |
+| Lava | Bright heat seams separated from dull, fractured cooled stone. |
+
+Ship and verify families incrementally. Capture a named seeded crop and an
+unchanged neighboring control from the native packet; preserve unrelated atlas
+bytes and require replay under compact and expanded layouts. Label CPU replays
+as such. Android pixel evidence, touch sizing, fold transitions and performance
+are separate checks; do not promote a family based only on a concept image.
