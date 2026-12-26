@@ -41,9 +41,10 @@ mod tests {
     use super::*;
     use demiurge_core::{biome_field::Biome, surface_dynamics::Weather, surface_region::SurfaceInput};
 
-    #[test]
-    fn resident_donor_outside_real_camera_changes_the_receiving_tile() {
-        let (terrain, mut registry, ((sx, sy), (dx, dy))) = (0..32u64).find_map(|seed| {
+    type Tile = (u16, u16);
+
+    fn sand_seam() -> (TerrainEdits, SurfaceRegistry, (Tile, Tile)) {
+        (0..32u64).find_map(|seed| {
             let mut terrain = TerrainEdits::new(seed);
             for y in 0..40 { terrain.paint((0..64).map(|x| (x, y)), Biome::Sand).unwrap(); }
             let mut registry = SurfaceRegistry::new(seed);
@@ -59,7 +60,12 @@ mod tests {
                 })
             });
             seam.map(|points| (terrain, registry, points))
-        }).expect("a downhill crossing in a bounded seeded edge scan");
+        }).expect("a downhill crossing in a bounded seeded edge scan")
+    }
+
+    #[test]
+    fn resident_donor_outside_real_camera_changes_the_receiving_tile() {
+        let (terrain, mut registry, ((sx, sy), (dx, dy))) = sand_seam();
         let (cx, control) = if dx > sx { (dx + 5, dx + 3) } else { (dx - 4, dx - 3) };
         let mut camera = WorldCamera::centered_on(cx, dy).unwrap();
         camera.zoom_at(8.0, 160.0, 160.0, 320, 320).unwrap();
@@ -96,4 +102,48 @@ mod tests {
         assert_eq!(reopened.step(Weather::default()).unwrap(), report);
         assert_eq!(project(&camera, 320, 320, &terrain, &reopened).unwrap().1, after);
     }
+
+    #[test]
+    fn late_activation_matches_a_frozen_donor_at_the_same_epoch() {
+        let (terrain, mut frozen, ((sx, sy), (dx, dy))) = sand_seam();
+        assert_eq!(frozen.unload(sx, sy), Ok(true));
+
+        let mut late = SurfaceRegistry::new(terrain.seed());
+        assert_eq!(late.activate(&terrain, dx, dy), Ok(true));
+        let cx = if dx > sx { dx + 5 } else { dx - 4 };
+        let mut camera = WorldCamera::centered_on(cx, dy).unwrap();
+        camera.zoom_at(8.0, 160.0, 160.0, 320, 320).unwrap();
+        let frame = |registry: &SurfaceRegistry| project(&camera, 320, 320, &terrain, registry).unwrap();
+        assert_eq!(frame(&frozen), frame(&late));
+
+        // Both receivers have the same real history; the frozen and absent
+        // donors accrue no physics while unavailable.
+        for _ in 0..3 {
+            let a = frozen.step(Weather::default()).unwrap();
+            assert_eq!(a, late.step(Weather::default()).unwrap());
+            assert_eq!((a.regions_stepped, a.cross_region_water), (1, 0));
+            assert_eq!(frame(&frozen), frame(&late));
+        }
+        assert_eq!(frozen.reload(sx, sy), Ok(true));
+        assert_eq!(late.activate(&terrain, sx, sy), Ok(true));
+        assert_eq!(frozen.checkpoint(), late.checkpoint());
+        assert_eq!(frame(&frozen), frame(&late));
+
+        for lane in [&mut frozen, &mut late] {
+            assert_eq!(lane.inject(sx, sy, SurfaceInput::Water, 64).unwrap().accepted, 64);
+        }
+        let mut reopened = SurfaceRegistry::from_checkpoint(&late.checkpoint()).unwrap();
+        for expected_epoch in 4..=6 {
+            let a = frozen.step(Weather::default()).unwrap();
+            assert_eq!(a.epoch, expected_epoch);
+            if expected_epoch == 4 { assert_eq!(a.cross_region_water, 32); }
+            assert_eq!(a, late.step(Weather::default()).unwrap());
+            assert_eq!(a, reopened.step(Weather::default()).unwrap());
+            assert_eq!(frozen.checkpoint(), late.checkpoint());
+            assert_eq!(frozen.checkpoint(), reopened.checkpoint());
+            assert_eq!(frame(&frozen), frame(&late));
+            assert_eq!(frame(&frozen), frame(&reopened));
+        }
+    }
+
 }
