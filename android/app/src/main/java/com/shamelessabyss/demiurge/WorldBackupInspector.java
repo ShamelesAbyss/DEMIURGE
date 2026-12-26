@@ -65,6 +65,36 @@ final class WorldBackupInspector {
         return width >= Math.round(184 * density) && height >= minWorld + row ? row : 0;
     }
 
+    enum WorldAction {
+        EXPORT("Export a backup"),
+        INSPECT("Inspect a backup"),
+        COPIES("World copies"),
+        NONE("");
+
+        final String label;
+        WorldAction(String label) { this.label = label; }
+    }
+
+    private static final WorldAction[] COMPACT_ACTIONS = {
+            WorldAction.EXPORT, WorldAction.INSPECT, WorldAction.COPIES
+    };
+
+    /** Use the actual laid-out row height so resize routing matches visible controls. */
+    static boolean needsCompactWorldActions(int measuredRowHeight) {
+        return measuredRowHeight <= 0;
+    }
+
+    static CharSequence[] compactWorldActionLabels() {
+        CharSequence[] visible = new CharSequence[COMPACT_ACTIONS.length];
+        for (int i = 0; i < visible.length; i++) visible[i] = COMPACT_ACTIONS[i].label;
+        return visible;
+    }
+
+    static WorldAction compactWorldActionAt(int index) {
+        return index >= 0 && index < COMPACT_ACTIONS.length
+                ? COMPACT_ACTIONS[index] : WorldAction.NONE;
+    }
+
     /** Cancelled or invalid chooser result has no source to open. */
     static String inspect(Source source, Describe decoder) {
         Inspection result = inspectForRestore(source, decoder);

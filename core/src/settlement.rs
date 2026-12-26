@@ -348,24 +348,31 @@ impl Settlement {
             return Ok(report);
         }
 
+        let opening = self.ledger();
         if report.site_safe {
             let food_goal = u16::from(self.population) * 3;
-            // A full camp cannot spend surplus timber. Leave it in the
-            // forest rather than gathering more than all remaining homes need.
-            let remaining_construction = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
-            let timber_shortfall = remaining_construction.saturating_sub(self.ledger().wood.stored);
-            let wood_goal = timber_shortfall.min(u16::from(self.population) * 2);
             // Row-major order is a tie-break, independent of FPS/threads.
             for (i, cell) in self.cells.iter_mut().enumerate() {
                 if !reachable[i] { continue; }
                 if let Some(cell) = cell {
                     report.gathered_food += cell.food.take(food_goal - report.gathered_food);
-                    report.gathered_wood += cell.wood.take(wood_goal - report.gathered_wood);
+                }
+            }
+            // Confirm everyone can eat before committing work to shelters.
+            if opening.food.stored + report.gathered_food >= u16::from(self.population) {
+                // Leave timber in the forest when already covered by stores.
+                let remaining = u16::from(MAX_HOUSES - self.houses) * WOOD_PER_HOUSE;
+                let goal = remaining.saturating_sub(opening.wood.stored).min(u16::from(self.population) * 2);
+                for (i, cell) in self.cells.iter_mut().enumerate() {
+                    if !reachable[i] { continue; }
+                    if let Some(cell) = cell {
+                        report.gathered_wood += cell.wood.take(goal - report.gathered_wood);
+                    }
                 }
             }
         }
 
-        let food = self.ledger().food.stored;
+        let food = opening.food.stored + report.gathered_food;
         report.fed = food.min(u16::from(self.population)) as u8;
         report.deaths = self.population - report.fed;
         self.food_used += u16::from(report.fed);
@@ -373,7 +380,7 @@ impl Settlement {
 
         if report.site_safe && self.population > 0 {
             let ledger = self.ledger();
-            if self.houses < MAX_HOUSES && ledger.wood.stored >= WOOD_PER_HOUSE {
+            if report.deaths == 0 && self.houses < MAX_HOUSES && ledger.wood.stored >= WOOD_PER_HOUSE {
                 self.houses += 1;
                 report.built_house = true;
             }
@@ -668,6 +675,60 @@ mod tests {
             }
         }
         assert!(reached_cap > 0, "test must reach the final shelter");
+    }
+
+    #[test]
+    fn settlement_suspends_wood_harvest_when_a_real_food_route_is_flooded() {
+        const SEED: u64 = 1;
+        let mut terrain = TerrainEdits::new(SEED);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
+        terrain.paint([(X+1,Y)], Biome::Forest).unwrap();
+        terrain.paint([(X-2,Y)], Biome::Grass).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain, X, Y).unwrap();
+        assert_eq!(lab.inject(X+1,Y,SurfaceInput::Ignite,1).unwrap().accepted, 1);
+        while lab.tile(X+1,Y).unwrap().fuel > 14 {
+            lab.step(Weather::default()).unwrap();
+        }
+        assert_eq!(lab.inject(X+1,Y,SurfaceInput::Water,1).unwrap().accepted, 1);
+        lab.step(Weather { rain_per_tile: 0, evaporation_per_tile: 64 }).unwrap();
+        assert!(passable(lab.tile(X+1,Y).unwrap()));
+        assert_eq!(capacity(Biome::Forest,lab.tile(X+1,Y).unwrap()).0,1);
+        assert_eq!(lab.inject(X-2,Y,SurfaceInput::Water,40).unwrap().accepted, 40);
+
+        let camp = Settlement::found(&lab, X, Y).unwrap();
+        let bytes = camp.checkpoint_bytes();
+        let saved = lab.checkpoint();
+        let mut reopened = SurfaceRegion::from_checkpoint(SEED, &saved).unwrap();
+        let mut stranded = Settlement::from_checkpoint_bytes(&reopened, &bytes).unwrap();
+        assert_eq!(stranded.checkpoint_bytes(), bytes);
+        let mut recovered = stranded.clone();
+        assert_eq!(lab.drain(X-2,Y).unwrap().removed, 40);
+        lab.step(Weather::default()).unwrap();
+        reopened.step(Weather::default()).unwrap();
+
+        let dry = recovered.step(&lab).unwrap();
+        let wet = stranded.step(&reopened).unwrap();
+        assert!(dry.site_safe && wet.site_safe);
+        assert_eq!((wet.gathered_food, wet.fed, wet.deaths), (1,1,1));
+        assert_eq!(wet.gathered_wood, 0, "starving camp must leave construction timber unharvested");
+        assert_eq!(stranded.ledger().wood.harvested, 0);
+        assert_eq!((dry.fed, dry.deaths, dry.gathered_wood), (2,0,4));
+        assert!(dry.gathered_food > wet.gathered_food);
+        for current in [&stranded, &recovered] {
+            let ledger = current.ledger();
+            assert!(ledger.food.balanced() && ledger.wood.balanced());
+        }
+
+        let after = stranded.checkpoint_bytes();
+        let mut copied_region = SurfaceRegion::from_checkpoint(SEED, &reopened.checkpoint()).unwrap();
+        let mut copied = Settlement::from_checkpoint_bytes(&copied_region, &after).unwrap();
+        assert_eq!(copied.checkpoint_bytes(), after);
+        for _ in 0..4 {
+            reopened.step(Weather::default()).unwrap();
+            copied_region.step(Weather::default()).unwrap();
+            assert_eq!(stranded.step(&reopened).unwrap(), copied.step(&copied_region).unwrap());
+            assert_eq!(stranded.checkpoint_bytes(), copied.checkpoint_bytes());
+        }
     }
 
     #[test]

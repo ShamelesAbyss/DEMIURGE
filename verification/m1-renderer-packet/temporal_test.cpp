@@ -70,7 +70,7 @@ void same_packet(DmWorld* a,DmWorld* b,int w,int h,bool allow_restore_pose=false
             assert(u32(q+64)==1 && f32(q+20)==86.f/420.f && f32(q+28)==110.f/420.f);
             const auto lo=std::min(f32(q+16),f32(q+24));
             const auto hi=std::max(f32(q+16),f32(q+24));
-            for(int id=48;id<=57;id++){
+            for(int id=48;id<=58;id++){
                 const int x=(id%16)*28+2;
                 if(lo==float(x)/448.f && hi==float(x+24)/448.f) return id;
             }
@@ -78,7 +78,8 @@ void same_packet(DmWorld* a,DmWorld* b,int w,int h,bool allow_restore_pose=false
             return -1;
         };
         const int left_id=wildlife_id(left), right_id=wildlife_id(right);
-        assert((left_id-48)/5==(right_id-48)/5); // not a species or art remap
+        const auto species=[](int id){ return id==58 ? 0 : (id-48)/5; }; // slot 58: feeding Grazer
+        assert(species(left_id)==species(right_id)); // not a species or art remap
         ++pose_bytes;
     }
     std::printf("After reopen, packet parity except %u bytes of transient authored sprite UV.\n",pose_bytes);
