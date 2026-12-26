@@ -3,8 +3,8 @@
 pub(crate) const MAX_QUADS: usize = 380;
 const CELLS_W: i32 = 88;
 const WILDLIFE_H: i32 = 34;
-const CAMP_H: i32 = 42;
-use demiurge_core::settlement::{MAX_HOUSES, WOOD_PER_HOUSE};
+const CAMP_H: i32 = 49;
+use demiurge_core::settlement::{CampCondition, MAX_HOUSES, WOOD_PER_HOUSE};
 const BORDER: [f32; 4] = [0.67, 0.53, 0.31, 1.0];
 const PANEL: [f32; 4] = [0.042, 0.057, 0.073, 1.0];
 const LABEL: [f32; 4] = [0.72, 0.78, 0.82, 1.0];
@@ -205,8 +205,23 @@ fn next_home(population: u8, houses: u8, wood: u16) -> (&'static [u8], Option<u1
     }
 }
 
+/// Shelter placement is the authoritative camp site, not the decorative
+/// sprite offsets. Food/wood may change before an actual construction tick.
+fn shelter_site(condition: CampCondition, houses: u8) -> (&'static [u8], [f32; 4]) {
+    use CampCondition::*;
+    if houses >= MAX_HOUSES { return (b"", LABEL); } // HOMES FULL already occupies the timber row
+    match condition {
+        Flooded => (b"SITE WET", HAZARD),
+        Fire => (b"SITE FIRE", HAZARD),
+        Lava => (b"SITE LAVA", HAZARD),
+        Empty => (b"NO CREW", HAZARD),
+        Unavailable => (b"NO DATA", LABEL),
+        Safe | StoresEmpty | NoStocks | RouteCut => (b"SITE OPEN", SAFE),
+    }
+}
+
 fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
-    traces: Option<demiurge_core::settlement::CampSupplyTraces>) {
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition) {
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, CAMP_H);
     w.quad([l.x, l.y, right, bottom], BORDER);
@@ -245,6 +260,8 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
     let (label, deficit) = next_home(population, houses, wood);
     w.word(4, 35, label, LABEL);
     if let Some(missing) = deficit { w.number(84, 35, missing); }
+    let (site, site_color) = shelter_site(placement, houses);
+    w.word(4, 42, site, site_color);
 }
 
 pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
@@ -316,24 +333,25 @@ pub(crate) fn compose_supply(
     wood: u16,
     status: &[u8],
     traces: Option<demiurge_core::settlement::CampSupplyTraces>,
+    placement: CampCondition,
     out: &mut [[f32; 16]],
 ) -> usize {
     let Some(layout) = Layout::new(width, height, CAMP_H) else {
         return 0;
     };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw(&mut count, population, houses, food, wood, status, traces);
+    draw(&mut count, population, houses, food, wood, status, traces, placement);
     if count.count > MAX_QUADS || count.count > out.len() {
         return 0;
     }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw(&mut writer, population, houses, food, wood, status, traces);
+    draw(&mut writer, population, houses, food, wood, status, traces, placement);
     writer.count
 }
 
 #[cfg(test)]
 fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood: u16, status: &[u8], out: &mut [[f32; 16]]) -> usize {
-    compose_supply(width, height, population, houses, food, wood, status, None, out)
+    compose_supply(width, height, population, houses, food, wood, status, None, CampCondition::Safe, out)
 }
 
 #[cfg(test)]
@@ -362,6 +380,33 @@ mod tests {
         assert_ne!(a_digits,b_digits);
         assert!(contains(288, 220, layout.pt(2, 0).0 as f32, row as f32));
         assert!(!contains_wildlife(288, 220, layout.pt(2, 0).0 as f32, row as f32));
+    }
+
+    #[test]
+    fn site_hint_does_not_confuse_missing_stock_with_blocked_ground() {
+        use CampCondition::*;
+        for condition in [Safe, StoresEmpty, NoStocks, RouteCut] {
+            assert_eq!(shelter_site(condition, 0), (&b"SITE OPEN"[..], SAFE));
+        }
+        assert_eq!(shelter_site(Flooded, 0), (&b"SITE WET"[..], HAZARD));
+        assert_eq!(shelter_site(Fire, 0), (&b"SITE FIRE"[..], HAZARD));
+        assert_eq!(shelter_site(Lava, 0), (&b"SITE LAVA"[..], HAZARD));
+        assert_eq!(shelter_site(Empty, 0), (&b"NO CREW"[..], HAZARD));
+        assert_eq!(shelter_site(Safe, MAX_HOUSES), (&b""[..], LABEL));
+        use demiurge_core::settlement::{CampSupply::{FloodCut, RouteCut as SupplyCut, NoStock, SiteUnsafe}, CampSupplyTraces};
+        let mut out = [[0f32;16]; MAX_QUADS];
+        for (houses, population) in [(0,2), (1,4), (2,6)] {
+            for (status, placement) in [(b"CAMP SAFE".as_slice(), Safe), (b"FLOODED", Flooded),
+                    (b"FIRE", Fire), (b"FOOD EMPTY", StoresEmpty), (b"ROUTE CUT", RouteCut)] {
+                for a in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
+                    for b in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
+                        let n=compose_supply(288,220,population,houses,196,10,status,
+                            Some(CampSupplyTraces {food:a,wood:b}),placement,&mut out);
+                        assert!(n > 0 && n <= MAX_QUADS);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -417,7 +462,7 @@ mod tests {
         let mut quads = [[0.;16];MAX_QUADS];
         for a in options {
             for b in options {
-                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),&mut quads);
+                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),CampCondition::Safe,&mut quads);
                 assert!(count>100 && count <= MAX_QUADS);
                 let panel=quads[0];
                 assert!(quads[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
@@ -438,7 +483,7 @@ mod tests {
         }
         for (width,height) in [(288,220),(320,640),(1076,1635),(2076,2152),(2400,320)] {
             let mut out = [[0.;16]; MAX_QUADS];
-            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,&mut out);
+            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,CampCondition::Safe,&mut out);
             assert!(size > 0 && size <= MAX_QUADS);
             let panel = out[0];
             let layout = Layout::new(width,height,CAMP_H).unwrap();
