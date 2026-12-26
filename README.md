@@ -6,13 +6,20 @@ The new game is tracked here. The [development objective](docs/OBJECTIVE.md)
 sets the scope: Rust simulation, EIDOLITH Vulkan, code-generated visuals,
 and Android ARM64 first.
 
-**Current milestone:** [editable terrain candidate](docs/M3_TERRAIN_TOOLS.md).
-Pan a seeded 512×512 climate world, select a procedural Vulkan terrain tool,
-and paint the world. Android autosave routes through the Rust sparse-edit
-schema. The [earlier device smoke](docs/M1_ANDROID_RESULT.md) verified Vulkan
-pixels and drag but caught a black-screen return from Home. This build's
-terrain tools, foreground recovery and autosave still need Android
-verification. There is no owner-installable release yet.
+**Current milestone: Surface Lab.** Pan a seeded 512×512 world, paint its
+terrain, and run a 32×32 water, lava, fire and wildlife experiment at
+[selectable speeds](docs/M4_LAB_TIME.md). Creatures and UI use original
+code-generated art. No production release yet.
+
+An [Android test of code 3](verification/m3-terrain/README.md) confirmed real
+Vulkan pixels, lava painting and persistent terrain paint after a cold reopen.
+Returning from Home still went black on the tested driver. The newer source
+adds [lifecycle diagnostics and a visible recovery notice](docs/M1_WSI_CAPABILITIES.md),
+not an automatic fix. Newer builds have not been device-tested.
+
+The [complete lab checkpoint](docs/M4_LAB_CHECKPOINTS.md) works in core tests
+but is not yet connected to Android autosave. Only terrain paint survives
+reopening the current app.
 
 ## Verify Rust
 
@@ -27,17 +34,5 @@ The exact EIDOLITH pin is in the objective. Keep tested work on private main
 with independent readback. Publish only verified installable builds as private
 releases; never commit signing keys or credentials.
 
-The latest source also builds a [Surface Lab](docs/M3_SURFACE_LAB.md): step a
-bounded water/lava/fire experiment directly on the terrain. It is a separate
-untested package, not the frozen terrain-tools device test.
-
-The newest source adds [wildlife](docs/M4_WILDLIFE.md) to that experiment.
-STEP advances actual forage, motion, and hunting; the renderer uses original
-code-generated grazer and prowler poses.
-
-[Wildlife placement](docs/M4_WILDLIFE_TOOLS.md) adds Grazer and Prowler tools:
-start with a single creature on safe ground or add to an existing experiment.
-STEP advances the experiment. This source build has not been tested on a phone.
-
-[Surface Lab time controls](docs/M4_LAB_TIME.md) let the lab run at its own
-fixed rate or pause for individual steps. That Android build is not device-tested.
+See also: [Surface physics](docs/M3_SURFACE_LAB.md), [wildlife behavior](docs/M4_WILDLIFE.md),
+and [wildlife placement](docs/M4_WILDLIFE_TOOLS.md).

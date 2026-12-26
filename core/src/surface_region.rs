@@ -13,7 +13,7 @@ use crate::{
 };
 
 pub const REGION_SIDE: u16 = 32;
-const REGION_TILES: usize = REGION_SIDE as usize * REGION_SIDE as usize;
+pub const REGION_TILES: usize = REGION_SIDE as usize * REGION_SIDE as usize;
 const _: () = assert!((MAX_COORD + 1).is_multiple_of(REGION_SIDE));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,47 @@ impl InjectionReceipt {
     }
 }
 
+/// One row-major checkpoint cell. Elevation is not stored: it is pinned to
+/// the world seed's climate, while the biome records the original activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceCellState {
+    pub baseline_biome: Biome,
+    pub water: u16,
+    pub lava: u16,
+    pub fuel: u16,
+    pub stone: u16,
+    pub burning: bool,
+}
+
+/// Typed state for a versioned world-save envelope. The enclosing world
+/// supplies the climate seed. This type is not a wire format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceRegionState {
+    pub origin: (u16, u16),
+    pub ticks: u64,
+    pub cells: Box<[SurfaceCellState; REGION_TILES]>,
+}
+
+fn activation_tile(seed: u64, x: u16, y: u16, biome: Biome) -> Option<SurfaceTile> {
+    let climate = biome_field::sample(seed, x, y)?;
+    let (water, lava, fuel) = match biome {
+        Biome::DeepOcean => (96 + 88u16.saturating_sub(u16::from(climate.elevation)), 0, 0),
+        Biome::Shallows => (32, 0, 0),
+        Biome::Lava => (0, 72, 0),
+        Biome::Grass => (0, 0, 18 + u16::from(climate.moisture) / 8),
+        Biome::Forest => (0, 0, 64 + u16::from(climate.moisture) / 4),
+        _ => (0, 0, 0),
+    };
+    Some(SurfaceTile {
+        elevation: i16::from(climate.elevation),
+        water,
+        lava,
+        fuel,
+        stone: 0,
+        burning: false,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceRegion {
     origin: (u16, u16),
@@ -58,25 +99,9 @@ impl SurfaceRegion {
         let mut tiles = Vec::with_capacity(REGION_TILES);
         for y in origin.1..origin.1 + REGION_SIDE {
             for x in origin.0..origin.0 + REGION_SIDE {
-                let climate = biome_field::sample(state.seed(), x, y)?;
                 let biome = state.biome_at(x, y)?;
                 baseline_biomes.push(biome);
-                let (water, lava, fuel) = match biome {
-                    Biome::DeepOcean => (96 + 88u16.saturating_sub(u16::from(climate.elevation)), 0, 0),
-                    Biome::Shallows => (32, 0, 0),
-                    Biome::Lava => (0, 72, 0),
-                    Biome::Grass => (0, 0, 18 + u16::from(climate.moisture) / 8),
-                    Biome::Forest => (0, 0, 64 + u16::from(climate.moisture) / 4),
-                    _ => (0, 0, 0),
-                };
-                tiles.push(SurfaceTile {
-                    elevation: i16::from(climate.elevation),
-                    water,
-                    lava,
-                    fuel,
-                    stone: 0,
-                    burning: false,
-                });
+                tiles.push(activation_tile(state.seed(), x, y, biome)?);
             }
         }
         let baseline = tiles.clone().into_boxed_slice();
@@ -85,6 +110,72 @@ impl SurfaceRegion {
             ticks: 0,
             baseline_biomes: baseline_biomes.into_boxed_slice(),
             baseline,
+            grid: SurfaceGrid::new(REGION_SIDE, REGION_SIDE, tiles)?,
+        })
+    }
+
+    /// Capture all live simulation state and its activation biome. Edits to
+    /// terrain paint after activation cannot modify this recorded baseline.
+    pub fn checkpoint(&self) -> SurfaceRegionState {
+        let cells: Vec<_> = self.baseline_biomes.iter().zip(self.grid.tiles()).map(|(&biome, t)| {
+            SurfaceCellState {
+                baseline_biome: biome,
+                water: t.water,
+                lava: t.lava,
+                fuel: t.fuel,
+                stone: t.stone,
+                burning: t.burning,
+            }
+        }).collect();
+        SurfaceRegionState {
+            origin: self.origin,
+            ticks: self.ticks,
+            cells: cells.into_boxed_slice().try_into().expect("fixed region size"),
+        }
+    }
+
+    /// Validate and reconstruct a lab atomically. In particular, the activation
+    /// baseline comes from the saved biome, not the world's current paint.
+    /// Wet fire and co-located fluids are allowed between manual input and tick.
+    pub fn from_checkpoint(seed: u64, saved: &SurfaceRegionState) -> Option<Self> {
+        let (left, top) = saved.origin;
+        let max_origin = MAX_COORD + 1 - REGION_SIDE;
+        if left > max_origin || top > max_origin ||
+            !left.is_multiple_of(REGION_SIDE) || !top.is_multiple_of(REGION_SIDE)
+        {
+            return None;
+        }
+        let mut baseline_biomes = Vec::with_capacity(REGION_TILES);
+        let mut baseline = Vec::with_capacity(REGION_TILES);
+        let mut tiles = Vec::with_capacity(REGION_TILES);
+        for (i, cell) in saved.cells.iter().enumerate() {
+            let x = left + (i % usize::from(REGION_SIDE)) as u16;
+            let y = top + (i / usize::from(REGION_SIDE)) as u16;
+            let original = activation_tile(seed, x, y, cell.baseline_biome)?;
+            // No successful action adds fuel or has burning with no fuel.
+            // Before the first tick, manual inputs can only add liquid or fire.
+            if cell.fuel > original.fuel || (cell.burning && cell.fuel == 0) ||
+                (saved.ticks == 0 && (cell.fuel != original.fuel || cell.stone != 0 ||
+                    cell.water < original.water || cell.lava < original.lava))
+            {
+                return None;
+            }
+            baseline_biomes.push(cell.baseline_biome);
+            baseline.push(original);
+            tiles.push(SurfaceTile {
+                elevation: original.elevation,
+                water: cell.water,
+                lava: cell.lava,
+                fuel: cell.fuel,
+                stone: cell.stone,
+                burning: cell.burning,
+            });
+        }
+        Some(Self {
+            origin: saved.origin,
+            ticks: saved.ticks,
+            baseline_biomes: baseline_biomes.into_boxed_slice(),
+            baseline: baseline.into_boxed_slice(),
             grid: SurfaceGrid::new(REGION_SIDE, REGION_SIDE, tiles)?,
         })
     }
@@ -202,6 +293,61 @@ mod tests {
         assert!(SurfaceRegion::new(&world, 0, 512).is_none());
         assert_eq!(patch, before);
         assert_eq!(world.edit_count(), 0);
+    }
+
+    #[test]
+    fn checkpoint_preserves_activation_inputs_and_deterministic_continuation() {
+        let mut world = TerrainEdits::new(4507);
+        world.paint([(511, 511)], Biome::Forest).unwrap();
+        let mut a = SurfaceRegion::new(&world, 511, 511).unwrap();
+        world.paint([(511, 511)], Biome::Lava).unwrap();
+        a.inject(511, 511, SurfaceInput::Ignite, 1).unwrap();
+        a.inject(511, 511, SurfaceInput::Water, 24).unwrap();
+        a.inject(511, 511, SurfaceInput::Lava, 30).unwrap();
+        let pre_tick = a.checkpoint();
+        assert!(pre_tick.cells[REGION_TILES - 1].burning);
+        let mut b = SurfaceRegion::from_checkpoint(world.seed(), &pre_tick).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(b.baseline_biome(511, 511), Some(Biome::Forest));
+        assert_eq!(world.biome_at(511, 511), Some(Biome::Lava));
+
+        for i in 0..12 {
+            let weather = Weather { rain_per_tile: (i % 2) * 2, evaporation_per_tile: i % 3 };
+            let receipts = (a.step(weather), b.step(weather));
+            assert_eq!(receipts.0, receipts.1);
+            assert_eq!(a, b);
+            if i == 4 {
+                let advanced = b.checkpoint();
+                assert_eq!(advanced.ticks, 5);
+                assert!(advanced.cells.iter().any(|c| c.stone > 0));
+                b = SurfaceRegion::from_checkpoint(world.seed(), &advanced).unwrap();
+                assert_eq!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_validation_rejects_bad_origin_and_impossible_cell_state() {
+        let world = TerrainEdits::new(42);
+        let saved = SurfaceRegion::new(&world, 0, 0).unwrap().checkpoint();
+        for origin in [(1, 0), (480, 31), (512, 0), (u16::MAX, 480)] {
+            let mut invalid = saved.clone();
+            invalid.origin = origin;
+            assert!(SurfaceRegion::from_checkpoint(world.seed(), &invalid).is_none());
+        }
+        let tile = saved.cells[0];
+        for replacement in [
+            SurfaceCellState { water: FLUID_CAPACITY + 1, ..tile },
+            SurfaceCellState { lava: FLUID_CAPACITY + 1, ..tile },
+            SurfaceCellState { fuel: tile.fuel + 1, ..tile },
+            SurfaceCellState { burning: true, fuel: 0, ..tile },
+            SurfaceCellState { stone: 1, ..tile },
+        ] {
+            let mut invalid = saved.clone();
+            invalid.cells[0] = replacement;
+            assert!(SurfaceRegion::from_checkpoint(world.seed(), &invalid).is_none());
+        }
+        assert_eq!(SurfaceRegion::from_checkpoint(world.seed(), &saved).unwrap().checkpoint(), saved);
     }
 
     #[test]

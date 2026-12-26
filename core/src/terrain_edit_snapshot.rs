@@ -130,7 +130,7 @@ impl TerrainEdits {
     }
 }
 
-fn encode_biome(biome: Biome) -> u8 {
+pub(crate) fn encode_biome(biome: Biome) -> u8 {
     match biome {
         Biome::DeepOcean => 0,
         Biome::Shallows => 1,
@@ -144,7 +144,7 @@ fn encode_biome(biome: Biome) -> u8 {
     }
 }
 
-fn decode_biome(code: u8) -> Option<Biome> {
+pub(crate) fn decode_biome(code: u8) -> Option<Biome> {
     Some(match code {
         0 => Biome::DeepOcean,
         1 => Biome::Shallows,
@@ -159,7 +159,7 @@ fn decode_biome(code: u8) -> Option<Biome> {
     })
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &byte in bytes {
         crc ^= u32::from(byte);

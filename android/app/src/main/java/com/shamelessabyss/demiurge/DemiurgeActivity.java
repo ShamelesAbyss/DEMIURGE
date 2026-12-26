@@ -10,13 +10,19 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.GestureDetector;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** UI-thread host only. EIDOLITH owns the Vulkan worker; Rust owns the camera. */
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
@@ -26,6 +32,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
     private static final int SIMULATION_POLL_MS = 25;
+    private static final int LIFECYCLE_TRACE_LIMIT = 32;
+    private static final String RECOVERY_MESSAGE =
+            "DEMIURGE could not safely resume graphics.\n\n"
+            + "Open Android Settings → Apps → DEMIURGE → Force stop, then reopen the game. "
+            + "Do not clear app storage. Saved terrain is not reset by a force stop.";
 
     static {
         System.loadLibrary("demiurge");
@@ -51,6 +62,16 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native String backendStatus(long host);
 
     private SurfaceView view;
+    private TextView recoveryStatus;
+    private boolean retirementBlocked;
+    // UI-looper only; retain a compact history even when the timeout log is the
+    // only Android evidence. Never record coordinates, filenames, or user data.
+    private final String[] surfaceTrace = new String[LIFECYCLE_TRACE_LIMIT];
+    private final long traceOriginMs = SystemClock.uptimeMillis();
+    private int surfaceTraceNext;
+    private int surfaceTraceCount;
+    private long surfaceTraceSequence;
+    private String lastSurfaceEvent;
     private Choreographer choreographer;
     private long host;
     private final Handler simulationHandler = new Handler(Looper.getMainLooper());
@@ -238,7 +259,24 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             }
         });
         view.getHolder().addCallback(this);
-        setContentView(view);
+        FrameLayout content = new FrameLayout(this);
+        content.addView(view, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        // Platform recovery notice only; no gameplay is rendered here.
+        recoveryStatus = new TextView(this);
+        recoveryStatus.setGravity(Gravity.CENTER);
+        recoveryStatus.setTextSize(18);
+        recoveryStatus.setTextColor(0xfff6f2e8);
+        recoveryStatus.setBackgroundColor(0xff171c23);
+        int inset = (int) (32 * getResources().getDisplayMetrics().density + .5f);
+        recoveryStatus.setPadding(inset, inset, inset, inset);
+        recoveryStatus.setText(RECOVERY_MESSAGE);
+        recoveryStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
+        recoveryStatus.setVisibility(View.GONE);
+        content.addView(recoveryStatus, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        traceSurface("create");
+        setContentView(content);
     }
 
     private void describeRenderer(String description) {
@@ -301,8 +339,58 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         return view.getHeight() > 0 ? (float) height / view.getHeight() : 1f;
     }
 
+    private void traceSurface(String event) {
+        String state = event + " r=" + (resumed ? 1 : 0) + " f=" + (focused ? 1 : 0)
+                + " a=" + (attached ? 1 : 0) + " " + width + "x" + height
+                + "/" + attachedWidth + "x" + attachedHeight;
+        if (state.equals(lastSurfaceEvent)) return;
+        lastSurfaceEvent = state;
+        surfaceTrace[surfaceTraceNext] = (++surfaceTraceSequence) + "@"
+                + (SystemClock.uptimeMillis() - traceOriginMs) + "ms:" + state;
+        surfaceTraceNext = (surfaceTraceNext + 1) % LIFECYCLE_TRACE_LIMIT;
+        if (surfaceTraceCount < LIFECYCLE_TRACE_LIMIT) surfaceTraceCount++;
+    }
+
+    private String surfaceTraceSummary() {
+        StringBuilder result = new StringBuilder();
+        int first = (surfaceTraceNext + LIFECYCLE_TRACE_LIMIT - surfaceTraceCount)
+                % LIFECYCLE_TRACE_LIMIT;
+        for (int i = 0; i < surfaceTraceCount; i++) {
+            if (i > 0) result.append(" | ");
+            result.append(surfaceTrace[(first + i) % LIFECYCLE_TRACE_LIMIT]);
+        }
+        return result.toString();
+    }
+
+    private static boolean isTerminalRetirement(String backend) {
+        if (backend == null) return false;
+        try {
+            String reason = new JSONObject(backend).optString("fallback_reason");
+            return "retirement_uncertain_fail_closed".equals(reason)
+                    || "retirement_uncertain_no_present_fence".equals(reason)
+                    || "quarantine_cap_exceeded_fail_closed".equals(reason);
+        } catch (JSONException ignored) {
+            return false;
+        }
+    }
+
+    private void reportPresentFailure(String stage, String description) {
+        traceSurface(stage);
+        String backend = backendStatus(host);
+        Log.w(TAG, "Vulkan " + stage + "; backend=" + backend);
+        Log.w(TAG, "Vulkan lifecycle: " + surfaceTraceSummary());
+        if (isTerminalRetirement(backend)) {
+            retirementBlocked = true;
+            cancelFrames();
+            describeRenderer("DEMIURGE: graphics restart required");
+            recoveryStatus.setVisibility(View.VISIBLE);
+        } else {
+            describeRenderer(description);
+        }
+    }
+
     private boolean foreground() {
-        return host != 0 && terrainReady && resumed && focused;
+        return !retirementBlocked && host != 0 && terrainReady && resumed && focused;
     }
 
     private boolean drawable() {
@@ -313,7 +401,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void updateActivityGate() {
         // On the pinned renderer, native unpause regenerates the swapchain even when
         // Android kept its existing surface. Just stop posting frames while inactive.
-        if (host == 0 || !terrainReady) return;
+        if (host == 0 || !terrainReady || retirementBlocked) return;
         if (!foreground()) {
             cancelFrames();
             describeRenderer("DEMIURGE world surface inactive");
@@ -350,10 +438,17 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         if (currentWidth <= 0 || currentHeight <= 0) return false;
         boolean configured;
         if (attached) {
-            configured = (attachedWidth == currentWidth && attachedHeight == currentHeight)
-                    || resize(host, currentWidth, currentHeight);
+            if (attachedWidth == currentWidth && attachedHeight == currentHeight) {
+                configured = true;
+            } else {
+                configured = resize(host, currentWidth, currentHeight);
+                traceSurface("resize " + currentWidth + "x" + currentHeight
+                        + (configured ? " accepted" : " rejected"));
+            }
         } else {
             configured = attach(host, surface, currentWidth, currentHeight);
+            traceSurface("attach " + currentWidth + "x" + currentHeight
+                    + (configured ? " accepted" : " rejected"));
         }
         if (!configured) return false;
         attached = true;
@@ -367,6 +462,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         super.onResume();
         resumed = true;
         focused = hasWindowFocus();
+        traceSurface("resume");
         updateActivityGate();
     }
 
@@ -374,12 +470,14 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         focused = hasFocus;
+        traceSurface(hasFocus ? "focus gain" : "focus loss");
         updateActivityGate();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        traceSurface("pause");
         // A retained surface can prove a new present without changing generation.
         reportedEpoch = -1;
         reportedGeneration = -1;
@@ -389,6 +487,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     protected void onDestroy() {
+        traceSurface("destroy");
         cancelFrames();
         if (view != null) view.getHolder().removeCallback(this);
         if (host != 0) {
@@ -402,6 +501,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
+        traceSurface("surface created");
         // surfaceChanged supplies actual buffer dimensions before first submission.
     }
 
@@ -409,6 +509,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
         width = w;
         height = h;
+        traceSurface("surface changed");
         if (width <= 0 || height <= 0) {
             cancelFrames();
             return;
@@ -418,9 +519,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        traceSurface("surface destroyed");
         cancelFrames();
         if (host != 0 && attached) {
+            traceSurface("detach begin");
             detach(host);
+            traceSurface("detach returned");
             // detach() has a bounded acknowledgement wait. Don't enqueue a new
             // attachment in this callback or the immediately following UI event.
             attachNotBeforeMs = SystemClock.uptimeMillis() + RETRY_DELAY_MS;
@@ -430,7 +534,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         attachedHeight = 0;
         width = 0;
         height = 0;
-        if (host != 0) describeRenderer("DEMIURGE world surface unavailable");
+        if (host != 0 && !retirementBlocked) describeRenderer("DEMIURGE world surface unavailable");
     }
 
     private void requestDraw() { requestDraw(false); }
@@ -510,8 +614,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 surfaceSyncPending = false;
                 proofPending = false;
                 submitNeeded = false;
-                describeRenderer("DEMIURGE: Vulkan surface unavailable");
-                Log.w(TAG, "Vulkan surface setup timed out; backend=" + backendStatus(host));
+                reportPresentFailure("surface setup timeout", "DEMIURGE: Vulkan surface unavailable");
                 return;
             }
             if (now >= surfaceSyncAtMs && syncSurface()) {
@@ -537,6 +640,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             tapSceneReady = true;
             describeRenderer(WORLD_DESCRIPTION + " EIDOLITH Vulkan present accepted.");
             if (p[1] != reportedEpoch || p[2] != reportedGeneration) {
+                traceSurface("present epoch=" + p[1] + " gen=" + p[2]);
                 reportedEpoch = p[1];
                 reportedGeneration = p[2];
                 Log.i(TAG, "EIDOLITH Vulkan present accepted: epoch=" + p[1]
@@ -546,13 +650,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             scheduleSimulationPump();
             return;
         } else if (now >= deadlineMs) {
-            describeRenderer("DEMIURGE: Vulkan present not confirmed");
-            Log.w(TAG, "No fresh EIDOLITH present proof before retry deadline; backend="
-                    + backendStatus(host));
             proofPending = false;
             simulationDrawPending = false;
             tapSceneReady = false;
             stopSimulationPump();
+            reportPresentFailure("present timeout", "DEMIURGE: Vulkan present not confirmed");
             return;
         } else if (now >= retryAtMs) {
             draw(host);

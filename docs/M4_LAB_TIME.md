@@ -17,7 +17,6 @@ simulation runs before a lab exists.
 Lab animals and physical changes still live only for the current session.
 DME1 terrain paint persistence is unchanged. This is not a fix for the
 [separately reproduced Home-return blocker](../verification/m3-terrain/README.md).
-
 ## Local verification
 
 95 Rust tests passed (45 core, 50 host), including the native ABI for cycling

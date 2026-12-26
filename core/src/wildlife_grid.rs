@@ -1,5 +1,5 @@
 //! A small deterministic wildlife experiment. This is independent of Android,
-//! rendering and saves. All coordinates are local to one active patch.
+//! rendering and wire formats. All coordinates are local to one active patch.
 
 pub const MAX_SIDE: u16 = 32;
 pub const MAX_ANIMALS: usize = 256;
@@ -61,6 +61,30 @@ pub struct WildlifeTick {
     pub kills: u16,
 }
 
+/// Logical state only, in stable ID order. Save envelopes can use this type
+/// without serializing the grid's scratch buffers or tying it to terrain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WildlifeCheckpoint {
+    pub width: u16,
+    pub height: u16,
+    pub seed: u64,
+    pub tick: u64,
+    pub next_id: u64,
+    pub forage: Vec<u16>,
+    pub animals: Vec<Animal>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WildlifeCheckpointError {
+    InvalidDimensions,
+    InvalidForage,
+    AtCapacity,
+    InvalidId,
+    InvalidEnergy,
+    OutOfBounds,
+    DuplicateOccupancy,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WildlifeGrid {
     width: u16,
@@ -95,6 +119,56 @@ impl WildlifeGrid {
             occupancy: vec![VACANT; area],
             passable: vec![false; area],
         })
+    }
+
+    pub fn checkpoint(&self) -> WildlifeCheckpoint {
+        WildlifeCheckpoint {
+            width: self.width,
+            height: self.height,
+            seed: self.seed,
+            tick: self.tick,
+            next_id: self.next_id,
+            forage: self.forage.clone(),
+            animals: self.animals.clone(),
+        }
+    }
+
+    /// Validate all logical state and rebuild occupancy before publishing a
+    /// grid. The next step samples every passability cell from the live
+    /// terrain; a creature can legitimately occupy a recently flooded cell.
+    pub fn from_checkpoint(state: WildlifeCheckpoint) -> Result<Self, WildlifeCheckpointError> {
+        use WildlifeCheckpointError::*;
+        if !(1..=MAX_SIDE).contains(&state.width) || !(1..=MAX_SIDE).contains(&state.height) {
+            return Err(InvalidDimensions);
+        }
+        let area = usize::from(state.width) * usize::from(state.height);
+        if state.animals.len() > MAX_ANIMALS.min(area) {
+            return Err(AtCapacity);
+        }
+        if state.next_id == 0 {
+            return Err(InvalidId);
+        }
+        let mut grid = Self::new(state.seed, state.width, state.height, state.forage)
+            .ok_or(InvalidForage)?;
+        let mut previous = 0;
+        for animal in state.animals {
+            if animal.id.0 <= previous || animal.id.0 >= state.next_id {
+                return Err(InvalidId);
+            }
+            if !(1..=MAX_ENERGY).contains(&animal.energy) {
+                return Err(InvalidEnergy);
+            }
+            let cell = grid.index(animal.x, animal.y).ok_or(OutOfBounds)?;
+            if grid.occupancy[cell] != VACANT {
+                return Err(DuplicateOccupancy);
+            }
+            grid.occupancy[cell] = grid.animals.len() as u16;
+            grid.animals.push(animal);
+            previous = animal.id.0;
+        }
+        grid.tick = state.tick;
+        grid.next_id = state.next_id;
+        Ok(grid)
     }
 
     pub fn dimensions(&self) -> (u16, u16) { (self.width, self.height) }
@@ -344,6 +418,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn checkpoint_rebuilds_occupancy_and_replays_exactly_across_terrain_changes() {
+        for seed in 0..12 {
+            let mut before = WildlifeGrid::new(seed, 8, 5, vec![35; 40]).unwrap();
+            before.spawn(Species::Grazer, 0, 0, 1, open).unwrap();
+            before.spawn(Species::Grazer, 2, 1, 45, open).unwrap();
+            before.spawn(Species::Predator, 6, 1, 46, open).unwrap();
+            before.spawn(Species::Grazer, 3, 2, 39, open).unwrap();
+            for _ in 0..4 { before.step(open).unwrap(); }
+            let stored = before.checkpoint();
+            assert!(stored.animals.iter().all(|a| a.id != AnimalId(1)));
+            let mut resumed = WildlifeGrid::from_checkpoint(stored.clone()).unwrap();
+            assert_eq!(resumed.checkpoint(), stored);
+            let reserved = stored.animals[0];
+            assert_eq!(resumed.spawn(Species::Grazer, reserved.x, reserved.y, 21, open),
+                       Err(SpawnError::Occupied));
+            let spawn = (0..stored.height).flat_map(|y| (0..stored.width).map(move |x| (x, y)))
+                .find(|&(x,y)| !stored.animals.iter().any(|a| (a.x,a.y) == (x,y)))
+                .unwrap();
+            assert_eq!(resumed.spawn(Species::Grazer, spawn.0, spawn.1, 80, open),
+                       Ok(AnimalId(stored.next_id)));
+            assert_eq!(before.spawn(Species::Grazer, spawn.0, spawn.1, 80, open),
+                       Ok(AnimalId(stored.next_id)));
+            for round in 0..40 {
+                // Remodel the cell beneath a creature immediately after saving.
+                let passable = |x,y| (x,y) != (reserved.x,reserved.y) && (x != 4 || y == round % 5);
+                let report = before.step(passable).unwrap();
+                assert_eq!(resumed.step(passable), Some(report));
+                ledger(report);
+                assert_eq!(resumed.checkpoint(), before.checkpoint());
+                assert_eq!(resumed, before);
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_rejects_unreachable_grid_states() {
+        use WildlifeCheckpointError::*;
+        let mut grid = WildlifeGrid::new(2, 3, 3, vec![3; 9]).unwrap();
+        for x in 0..2 {
+            grid.spawn(Species::Grazer, x, 0, 4, open).unwrap();
+        }
+        let good = grid.checkpoint();
+        let reject = |edit: fn(&mut WildlifeCheckpoint), expected| {
+            let mut checkpoint = good.clone();
+            edit(&mut checkpoint);
+            assert_eq!(WildlifeGrid::from_checkpoint(checkpoint), Err(expected));
+        };
+        reject(|s| s.width = 0, InvalidDimensions);
+        reject(|s| s.height = MAX_SIDE + 1, InvalidDimensions);
+        reject(|s| { s.forage.pop(); }, InvalidForage);
+        reject(|s| s.forage[0] = MAX_FORAGE + 1, InvalidForage);
+        reject(|s| s.animals.resize(10, s.animals[0]), AtCapacity);
+        reject(|s| s.next_id = 0, InvalidId);
+        reject(|s| s.next_id = 2, InvalidId);
+        reject(|s| s.animals[0].id = AnimalId(0), InvalidId);
+        reject(|s| s.animals[1].id = s.animals[0].id, InvalidId);
+        reject(|s| s.animals.swap(0, 1), InvalidId);
+        reject(|s| s.animals[0].energy = 0, InvalidEnergy);
+        reject(|s| s.animals[0].energy = MAX_ENERGY + 1, InvalidEnergy);
+        reject(|s| s.animals[0].x = s.width, OutOfBounds);
+        reject(|s| s.animals[1].x = s.animals[0].x, DuplicateOccupancy);
+        // Terminal counters may be reached naturally; restoration must not
+        // wrap them or recycle an exhausted identifier.
+        let mut terminal = good;
+        terminal.tick = u64::MAX;
+        terminal.next_id = u64::MAX;
+        let mut restored = WildlifeGrid::from_checkpoint(terminal.clone()).unwrap();
+        assert_eq!(restored.step(open), None);
+        assert_eq!(restored.spawn(Species::Grazer, 2, 0, 4, open), Err(SpawnError::IdExhausted));
+        assert_eq!(restored.checkpoint(), terminal);
     }
 
     #[test]
