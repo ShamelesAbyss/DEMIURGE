@@ -187,6 +187,10 @@ impl WorldView {
         true
     }
 
+    pub(crate) fn resident_trial_enabled(&self) -> bool { self.resident_trial }
+
+    pub(crate) fn world_seed(&self) -> u64 { self.terrain_state.seed() }
+
     pub fn resident_roster(&self) -> Option<&[Resident]> {
         match self.camp.as_ref()? {
             CampAuthority::Residents(workforce) => Some(workforce.residents()),

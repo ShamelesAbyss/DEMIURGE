@@ -358,7 +358,110 @@ pub unsafe extern "C" fn dm_world_restore(
     const MAX: usize = demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
     if bytes.is_null() || len <= 0 || len as usize > MAX { return 0; }
     let Some(view) = (unsafe { view.as_mut() }) else { return 0; };
+    if view.resident_trial_enabled() { return 0; }
     i32::from(view.restore_edits(unsafe { core::slice::from_raw_parts(bytes, len as usize) }))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DmResidentRow {
+    pub id: u64,
+    /// 0: rest, 1: forage, 2: timber, matching the actual last assigned role.
+    pub role: u32,
+    pub reserved: u32,
+    /// Stable ASCII label plus ID, NUL-terminated and zero-padded.
+    pub name: [u8; 32],
+}
+
+/// Create a *detached* explicitly resident-enabled native world from a
+/// canonical empty DME1 seed or detached DRW1. No active handle is replaced.
+/// The caller owns the returned view and destroys it with dm_world_destroy.
+/// Empty worlds do not emit DRW1 until a camp has been founded.
+///
+/// # Safety
+/// Non-null bytes must refer to len readable initialized bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_resident_world_open(
+    bytes: *const u8, len: i32,
+) -> *mut WorldView {
+    use demiurge_core::{settlement::workforce::world_codec::MAX_RESIDENT_WORLD_BYTES,
+        terrain_edits::TerrainEdits};
+    if bytes.is_null() || len < 4 || len as usize > MAX_RESIDENT_WORLD_BYTES {
+        return core::ptr::null_mut();
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(bytes, len as usize) };
+    let view = match &bytes[..4] {
+        b"DME1" if bytes.len() == 32 => {
+            // Enforce the exact canonical seed-only snapshot, not merely a
+            // payload with zero current edits (which may carry edit history).
+            let Some(prepared) = PreparedRestore::decode(bytes) else { return core::ptr::null_mut(); };
+            let mut view = WorldView::default();
+            view.install_restore(prepared);
+            if TerrainEdits::new(view.world_seed()).snapshot() != bytes || !view.enable_resident_trial() {
+                return core::ptr::null_mut();
+            }
+            view
+        }
+        b"DRW1" => {
+            let mut view = WorldView::default();
+            if !view.restore_resident_trial(bytes) { return core::ptr::null_mut(); }
+            view
+        }
+        _ => return core::ptr::null_mut(),
+    };
+    Box::into_raw(Box::new(view))
+}
+
+/// Capture DRW1 only, returning zero without writing if there is no camp or
+/// if the supplied capacity is insufficient.
+///
+/// # Safety
+/// Non-null view is live and readable; non-null out is disjoint writable
+/// storage of at least capacity bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_resident_world_snapshot(
+    view: *const WorldView, out: *mut u8, capacity: i32,
+) -> i32 {
+    if out.is_null() || capacity <= 0 { return 0; }
+    let Some(bytes) = (unsafe { view.as_ref() }).and_then(WorldView::snapshot_resident_trial)
+        else { return 0; };
+    if bytes.len() > capacity as usize { return 0; }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    bytes.len() as i32
+}
+
+/// Count active roster entries (-1 for invalid/default handles, 0 for an
+/// enabled world before establishing a camp or after loss of all residents).
+///
+/// # Safety
+/// A non-null view is live and readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_resident_world_count(view: *const WorldView) -> i32 {
+    let Some(view) = (unsafe { view.as_ref() }) else { return -1; };
+    if !view.resident_trial_enabled() { return -1; }
+    view.resident_roster().map_or(0, |roster| roster.len() as i32)
+}
+
+/// Read an actual roster entry in monotonic ID order. Failure leaves out alone.
+///
+/// # Safety
+/// A non-null view is live and readable. Non-null out must be aligned,
+/// disjoint, and writable for one row.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_resident_world_row(
+    view: *const WorldView, index: i32, out: *mut DmResidentRow,
+) -> i32 {
+    use demiurge_core::settlement::workforce::Role;
+    if index < 0 || out.is_null() { return 0; }
+    let Some(resident) = (unsafe { view.as_ref() }).and_then(WorldView::resident_roster)
+        .and_then(|roster| roster.get(index as usize)) else { return 0; };
+    let names = ["Alder", "Bryn", "Cairn", "Dara", "Ember", "Fern", "Iona", "Lark"];
+    let label = format!("{} #{}", names[((resident.id - 1) % names.len() as u64) as usize], resident.id);
+    let mut name = [0; 32];
+    name[..label.len()].copy_from_slice(label.as_bytes());
+    let role = match resident.last_role { Role::Rest => 0, Role::Forage => 1, Role::Timber => 2 };
+    unsafe { out.write(DmResidentRow { id: resident.id, role, reserved: 0, name }); }
+    1
 }
 
 /// Fully decode a portable candidate without a world or renderer handle.
@@ -390,6 +493,7 @@ pub unsafe extern "C" fn dm_finish_world_restore(
     if prepared.is_null() { return 0; }
     let prepared = unsafe { Box::from_raw(prepared) };
     let Some(view) = (unsafe { view.as_mut() }) else { return 0; };
+    if view.resident_trial_enabled() { return 0; }
     view.install_restore(*prepared);
     1
 }
@@ -1031,6 +1135,83 @@ mod tests {
             assert_eq!((id,predator.species,predator.energy),(AnimalId(1),Species::Predator,51));
             assert_eq!(save(world),incoming);
             dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn detached_resident_abi_views_live_roster_and_never_replaces_active_copy() {
+        use demiurge_core::{settlement::workforce::world_codec::MAX_RESIDENT_WORLD_BYTES,
+            terrain_edits::TerrainEdits};
+        let empty = TerrainEdits::new(4507).snapshot();
+        let (w,h)=(588,1174);
+        unsafe {
+            let legacy=dm_world_create();
+            assert_eq!(dm_resident_world_count(legacy),-1);
+            let world=dm_resident_world_open(empty.as_ptr(),empty.len() as i32);
+            assert!(!world.is_null());
+            assert_eq!(dm_resident_world_count(world),0);
+            let mut output = vec![0xb5;MAX_RESIDENT_WORLD_BYTES];
+            assert_eq!(dm_resident_world_snapshot(world,output.as_mut_ptr(),output.len() as i32),0);
+            assert_eq!(output[0],0xb5);
+            assert!(dm_resident_world_open(empty.as_ptr(),31).is_null());
+            let mut edited=TerrainEdits::new(4507);
+            edited.paint([(256,256)],Biome::Mountain).unwrap();
+            let edited=edited.snapshot();
+            assert!(dm_resident_world_open(edited.as_ptr(),edited.len() as i32).is_null());
+            let normal_copy=dm_world_snapshot(legacy,output.as_mut_ptr(),output.len() as i32);
+            assert_eq!(&output[..normal_copy as usize],empty.as_slice());
+            let choose = |view,id| {
+                let (x,y)=(0..h).rev().step_by(4).find_map(|y| (0..w).step_by(4).find_map(|x|
+                    (terrain_toolbar::hit(w,h,x as f32,y as f32)==Some(Some(id)))
+                        .then_some((x as f32,y as f32)))).unwrap();
+                assert_eq!(dm_world_tap(view,w,h,x,y),2);
+            };
+            let tap=|v|dm_world_tap(v,w,h,w as f32/2.,h as f32/2.);
+            choose(world,terrain_toolbar::TOOL_CAMP);
+            assert_eq!(tap(world),3);
+            assert_eq!(dm_resident_world_count(world),2);
+            choose(world,terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(world),3);
+            let row=|view,i| {
+                let mut r=DmResidentRow::default();
+                assert_eq!(dm_resident_world_row(view,i,&mut r),1);
+                r
+            };
+            let person=row(world,0);
+            assert_eq!((person.id,person.role),(1,1));
+            assert_eq!(&person.name[..9],b"Alder #1\0");
+            let mut unchanged=person;
+            assert_eq!(dm_resident_world_row(world,99,&mut unchanged),0);
+            assert_eq!(unchanged,person);
+            assert_eq!(dm_world_snapshot(world,output.as_mut_ptr(),output.len() as i32),0);
+            assert_eq!(dm_world_restore(world,empty.as_ptr(),empty.len() as i32),0);
+            let mut staged=dm_prepare_world_restore(empty.as_ptr(),empty.len() as i32);
+            assert!(!staged.is_null());
+            assert_eq!(dm_finish_world_restore(world,&mut staged),0);
+            assert!(staged.is_null());
+            let capture=|view| {
+                let mut data=vec![0u8;MAX_RESIDENT_WORLD_BYTES];
+                let n=dm_resident_world_snapshot(view,data.as_mut_ptr(),data.len() as i32);
+                assert!(n>0);
+                data.truncate(n as usize);
+                data
+            };
+            let drw=capture(world);
+            let mut damaged=drw.clone(); damaged[20]^=1;
+            assert!(dm_resident_world_open(damaged.as_ptr(),damaged.len() as i32).is_null());
+            assert_eq!(capture(world),drw);
+            let reopened=dm_resident_world_open(drw.as_ptr(),drw.len() as i32);
+            assert!(!reopened.is_null());
+            assert_eq!(row(reopened,0),person);
+            assert_eq!(capture(reopened),drw);
+            choose(reopened,terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(world),3);
+            assert_eq!(tap(reopened),3);
+            assert_eq!(capture(world),capture(reopened));
+            assert_eq!(dm_resident_world_count(legacy),-1);
+            dm_world_destroy(reopened);
+            dm_world_destroy(world);
+            dm_world_destroy(legacy);
         }
     }
 
