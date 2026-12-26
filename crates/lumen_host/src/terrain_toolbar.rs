@@ -1,0 +1,206 @@
+//! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
+
+pub const TOOLBAR_MAX_QUADS: usize = 512;
+const COUNT: usize = 4;
+const EDGE: [f32; 4] = [0.31, 0.30, 0.39, 1.0];
+const PANEL: [f32; 4] = [0.062, 0.075, 0.10, 1.0];
+const INACTIVE: [f32; 4] = [0.22, 0.26, 0.31, 1.0];
+const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
+const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
+const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
+const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA"];
+const COLORS: [[f32; 4]; COUNT] = [
+    [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
+    [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
+];
+const ICONS: [[u16; 9]; COUNT] = [
+    [16,56,16,146,511,146,16,56,16],             // pan arrows
+    [16,56,124,222,222,511,511,254,124],         // water droplet
+    [16,56,124,56,124,254,124,511,56],           // conifer
+    [18,64,40,108,124,222,206,455,511],         // erupting volcano
+];
+
+#[derive(Clone, Copy, Debug)]
+struct Rect { x0: i32, y0: i32, x1: i32, y1: i32 }
+impl Rect {
+    fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x0 as f32 && x < self.x1 as f32 && y >= self.y0 as f32 && y < self.y1 as f32
+    }
+    fn inset(self, n: i32) -> Self {
+        Self { x0:self.x0+n, y0:self.y0+n, x1:self.x1-n, y1:self.y1-n }
+    }
+}
+
+struct Layout { panel: Rect, buttons: [Rect; COUNT], bw: i32, bh: i32 }
+fn layout(w: i32, h: i32) -> Option<Layout> {
+    if !(128..=65_536).contains(&w) || !(110..=65_536).contains(&h) { return None; }
+    let short = w.min(h);
+    let edge = (short/30).clamp(5,28);
+    let pad = (short/78).clamp(4,15);
+    let gap = (short/88).clamp(3,14);
+    let bw = ((w-2*edge).min(940) - 2*pad - 3*gap) / 4;
+    let bh = (short*11/100).clamp(49,117);
+    let pw = 2*pad + 4*bw + 3*gap;
+    let x0 = (w-pw)/2;
+    let y1 = h-edge;
+    let y0 = y1-bh-2*pad;
+    let panel = Rect { x0, y0, x1:x0+pw, y1 };
+    let buttons = core::array::from_fn(|i| {
+        let x0 = panel.x0 + pad + i as i32 * (bw+gap);
+        Rect { x0, y0:panel.y0+pad, x1:x0+bw, y1:panel.y1-pad }
+    });
+    Some(Layout { panel, buttons, bw, bh })
+}
+
+/// Some(None) consumes a touch in toolbar padding or a gap.
+/// None denotes a playfield touch or invalid input.
+pub fn hit(width: i32, height: i32, x: f32, y: f32) -> Option<Option<u8>> {
+    let l=layout(width,height)?;
+    if !x.is_finite() || !y.is_finite() || !l.panel.contains(x,y) { return None; }
+    Some(l.buttons.iter().position(|b|b.contains(x,y)).map(|i|i as u8))
+}
+
+struct Writer<'a> { out: Option<&'a mut [[f32;16]]>, count: usize }
+impl Writer<'_> {
+    fn solid(&mut self, q: Rect, [r,g,b,a]: [f32;4]) {
+        if let Some(out)=self.out.as_deref_mut() {
+            out[self.count]=[q.x0 as f32,q.y0 as f32,q.x1 as f32,q.y1 as f32,
+                0.,0.,0.,0.,r,g,b,a,r,g,b,a];
+        }
+        self.count+=1;
+    }
+    // Batch same-color horizontal runs into one rectangle.
+    fn pattern(&mut self,x0:i32,y0:i32,scale:i32,width:u8,rows:&[u16],color:[f32;4]) {
+        let bit=1u16 << (width-1);
+        for (i,&mask) in rows.iter().enumerate() {
+            let mut x=0;
+            while x<width {
+                if mask & (bit>>x)==0 { x+=1; continue; }
+                let first=x;
+                while x<width && mask & (bit>>x)!=0 { x+=1; }
+                let y=y0+i as i32*scale;
+                self.solid(Rect{x0:x0+i32::from(first)*scale,y0:y,
+                    x1:x0+i32::from(x)*scale,y1:y+scale},color);
+            }
+        }
+    }
+}
+
+fn letter(c:u8)->[u16;7] {
+    match c {
+        b'A'=>[14,17,17,31,17,17,17], b'E'=>[31,16,16,30,16,16,31],
+        b'F'=>[31,16,16,30,16,16,16], b'L'=>[16,16,16,16,16,16,31],
+        b'N'=>[17,25,25,21,19,19,17], b'O'=>[14,17,17,17,17,17,14],
+        b'P'=>[30,17,17,30,16,16,16], b'R'=>[30,17,17,30,20,18,17],
+        b'S'=>[15,16,16,14,1,1,30], b'T'=>[31,4,4,4,4,4,4],
+        b'V'=>[17,17,17,17,17,10,4], b'W'=>[17,17,17,21,21,21,10],
+        _=>[0;7],
+    }
+}
+
+fn emit(l:&Layout, selected:u8, p:&mut Writer<'_>) {
+    p.solid(l.panel,EDGE);
+    p.solid(l.panel.inset(1),PANEL);
+    // Common scale for all labels; icon-only on very narrow surfaces.
+    let letters=((l.bw-10)/35).min(3);
+    let text_height=letters*7;
+    let gap=if letters>0 {(l.bh/14).clamp(3,7)} else {0};
+    let icon=((l.bw-10)/9).min((l.bh-text_height-gap-10)/9).clamp(1,6);
+    for (i,&b) in l.buttons.iter().enumerate() {
+        let on=i==usize::from(selected);
+        let border=if on {(l.bh/28).clamp(2,4)} else {1};
+        p.solid(b,if on {AMBER} else {INACTIVE});
+        p.solid(b.inset(border),if on {ACTIVE} else {BUTTON});
+        let y=b.y0+(l.bh-9*icon-gap-text_height)/2;
+        p.pattern(b.x0+(l.bw-9*icon)/2,y,icon,9,&ICONS[i],COLORS[i]);
+        if letters>0 {
+            let label_width=(NAMES[i].len() as i32 * 6-1)*letters;
+            let x=b.x0+(l.bw-label_width)/2;
+            for (j,&ch) in NAMES[i].iter().enumerate() {
+                p.pattern(x+j as i32*6*letters,y+9*icon+gap,letters,5,&letter(ch),
+                    if on {AMBER} else {LABEL});
+            }
+        }
+    }
+}
+
+/// Returns zero and leaves the destination untouched on invalid or short input.
+pub fn compose(width:i32,height:i32,selected:u8,out:&mut [[f32;16]])->usize {
+    let Some(l)=layout(width,height) else {return 0};
+    if usize::from(selected)>=COUNT {return 0;}
+    let mut size=Writer {out:None,count:0};
+    emit(&l,selected,&mut size);
+    if size.count>TOOLBAR_MAX_QUADS || out.len()<size.count {return 0;}
+    let mut writer=Writer {out:Some(out),count:0};
+    emit(&l,selected,&mut writer);
+    writer.count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn border(b:Rect)->[f32;4] {[b.x0 as f32,b.y0 as f32,b.x1 as f32,b.y1 as f32]}
+
+    #[test]
+    fn responsive_touch_targets_are_the_actual_drawn_buttons() {
+        for (w,h) in [(128,110),(320,640),(1080,2400),(2400,1800),(65536,65536)] {
+            let l=layout(w,h).unwrap();
+            assert!(l.panel.x0>=0 && l.panel.x1<=w && l.panel.y0>=0 && l.panel.y1<=h);
+            let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+            let n=compose(w,h,2,&mut quads);
+            assert!((1..=TOOLBAR_MAX_QUADS).contains(&n));
+            for (i,&b) in l.buttons.iter().enumerate() {
+                let x=(b.x0+b.x1) as f32*0.5;
+                let y=(b.y0+b.y1) as f32*0.5;
+                assert_eq!(hit(w,h,x,y),Some(Some(i as u8)));
+                let color=if i==2 {AMBER} else {INACTIVE};
+                assert!(quads[..n].iter().any(|q|q[..4]==border(b)&&q[8..12]==color));
+            }
+            for q in &quads[..n] {
+                assert!(q[0]>=0. && q[0]<q[2] && q[2]<=w as f32);
+                assert!(q[1]>=0. && q[1]<q[3] && q[3]<=h as f32);
+                assert_eq!(q[4..8],[0.;4]);
+                assert_eq!(q[8..12],q[12..16]);
+            }
+        }
+    }
+
+    #[test]
+    fn gaps_padding_and_edges_are_half_open() {
+        let l=layout(720,1600).unwrap();
+        let y=l.buttons[0].y0 as f32;
+        for i in 0..3 {
+            let x=l.buttons[i].x1 as f32;
+            assert_eq!(hit(720,1600,x-0.1,y),Some(Some(i as u8)));
+            assert_eq!(hit(720,1600,x,y),Some(None));
+        }
+        assert_eq!(hit(720,1600,l.panel.x0 as f32,l.panel.y0 as f32),Some(None));
+        assert_eq!(hit(720,1600,l.panel.x0 as f32,l.panel.y1 as f32),None);
+        assert_eq!(hit(720,1600,f32::NAN,y),None);
+        assert_eq!(hit(0,1600,0.,y),None);
+    }
+
+    #[test]
+    fn malformed_or_short_output_is_untouched() {
+        let mut marker=[[-7.;16];1];
+        assert_eq!(compose(720,1600,1,&mut marker),0);
+        assert_eq!(compose(720,1600,9,&mut marker),0);
+        assert_eq!(compose(0,1600,1,&mut marker),0);
+        assert_eq!(marker,[[-7.;16];1]);
+        let mut all=[[0.;16];TOOLBAR_MAX_QUADS];
+        let n=compose(720,1600,1,&mut all);
+        assert!(n>1);
+        assert_eq!(compose(720,1600,1,&mut all[..n]),n);
+    }
+
+    #[test]
+    fn every_tool_has_an_amber_active_border() {
+        let l=layout(1080,2340).unwrap();
+        let mut quads=[[0.;16];TOOLBAR_MAX_QUADS];
+        for active in 0..COUNT {
+            let n=compose(1080,2340,active as u8,&mut quads);
+            assert!(quads[..n].iter().any(|q|q[..4]==border(l.buttons[active])&&q[8..12]==AMBER));
+        }
+    }
+}

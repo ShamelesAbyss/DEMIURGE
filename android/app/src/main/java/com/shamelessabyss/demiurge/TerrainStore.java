@@ -1,0 +1,228 @@
+package com.shamelessabyss.demiurge;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.AtomicFile;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+
+/** App-private, ordered terrain persistence. This class never owns or calls a JNI handle. */
+final class TerrainStore {
+    static final int MAX_PAYLOAD_BYTES = 81_952; // DME1 Rust envelope maximum
+    private static final String SAVE_NAME = "demiurge-terrain-v1.dme";
+    private static TerrainStore instance;
+
+    enum State { MISSING, LOADED, CORRUPT, UNREADABLE }
+
+    static final class ReadResult {
+        final State state;
+        final byte[] bytes;
+
+        ReadResult(State state, byte[] bytes) {
+            this.state = state;
+            this.bytes = bytes;
+        }
+    }
+
+    interface LoadListener {
+        void onLoaded(long session, ReadResult result);
+    }
+
+    interface WriteErrorListener {
+        void onWriteError(long session);
+    }
+
+    private static final class Write {
+        final long session;
+        final byte[] bytes;
+        final WeakReference<WriteErrorListener> error;
+
+        Write(long session, byte[] bytes, WriteErrorListener error) {
+            this.session = session;
+            this.bytes = bytes;
+            this.error = new WeakReference<>(error);
+        }
+    }
+
+    // Created once and used only on the main looper. One serial I/O worker per app.
+    static TerrainStore get(Context context) {
+        if (instance == null) {
+            File directory;
+            try {
+                directory = context.getApplicationContext().getFilesDir();
+            } catch (SecurityException e) {
+                directory = null;
+            }
+            instance = new TerrainStore(directory);
+        }
+        return instance;
+    }
+
+    private final File directory;
+    private final AtomicFile file;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable job) {
+            return new Thread(job, "DemiurgeTerrainIO");
+        }
+    });
+    private final Object writeLock = new Object();
+    private Write pendingWrite;
+    private long blockedWriteSession;
+    private boolean drainScheduled;
+    // Read and written only on the main looper.
+    private long currentSession;
+
+    private TerrainStore(File directory) {
+        this.directory = directory;
+        file = directory == null ? null : new AtomicFile(new File(directory, SAVE_NAME));
+    }
+
+    long load(LoadListener listener) {
+        final long session = ++currentSession;
+        final WeakReference<LoadListener> callback = new WeakReference<>(listener);
+        io.execute(new Runnable() {
+            @Override
+            public void run() {
+                final ReadResult result = read();
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        LoadListener listener = callback.get();
+                        if (listener != null && isCurrent(session)) listener.onLoaded(session, result);
+                    }
+                });
+            }
+        });
+        return session;
+    }
+
+    boolean isCurrent(long session) {
+        return session != 0 && session == currentSession;
+    }
+
+    /** Called on main with a fresh JNI byte array; its ownership transfers to this queue. */
+    boolean save(long session, byte[] bytes, WriteErrorListener error) {
+        if (!isCurrent(session) || bytes == null || bytes.length == 0
+                || bytes.length > MAX_PAYLOAD_BYTES) {
+            return false;
+        }
+        synchronized (writeLock) {
+            if (blockedWriteSession == session) return false;
+            pendingWrite = new Write(session, bytes, error);
+            if (!drainScheduled) {
+                drainScheduled = true;
+                io.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        drainWrites();
+                    }
+                });
+            }
+        }
+        return true;
+    }
+
+    private void drainWrites() {
+        // Drain all coalesced writes before a newer Activity's queued load can run.
+        for (;;) {
+            final Write work;
+            synchronized (writeLock) {
+                work = pendingWrite;
+                pendingWrite = null;
+                if (work == null) {
+                    drainScheduled = false;
+                    return;
+                }
+            }
+            if (!write(work.bytes)) {
+                synchronized (writeLock) {
+                    blockedWriteSession = work.session;
+                    if (pendingWrite != null && pendingWrite.session == work.session) {
+                        pendingWrite = null;
+                    }
+                }
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        WriteErrorListener listener = work.error.get();
+                        if (listener != null && isCurrent(work.session)) {
+                            listener.onWriteError(work.session);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    private ReadResult read() {
+        if (file == null) return new ReadResult(State.UNREADABLE, null);
+        try (FileInputStream input = file.openRead()) {
+            byte[] chunk = new byte[8192];
+            ByteArrayOutputStream payload = new ByteArrayOutputStream();
+            int read;
+            while ((read = input.read(chunk)) != -1) {
+                if (read > MAX_PAYLOAD_BYTES - payload.size()) {
+                    return new ReadResult(State.CORRUPT, null);
+                }
+                payload.write(chunk, 0, read);
+            }
+            byte[] bytes = payload.toByteArray();
+            return bytes.length == 0 ? new ReadResult(State.CORRUPT, null)
+                    : new ReadResult(State.LOADED, bytes);
+        } catch (FileNotFoundException e) {
+            return classifyMissing();
+        } catch (IOException | SecurityException e) {
+            return new ReadResult(State.UNREADABLE, null);
+        }
+    }
+
+    private ReadResult classifyMissing() {
+        // openRead() also reports inaccessible files as FileNotFoundException.
+        // Only a readable directory with no AtomicFile entries proves absence.
+        try {
+            String[] names = directory.list();
+            if (names != null) {
+                for (String name : names) {
+                    if (name.equals(SAVE_NAME) || name.equals(SAVE_NAME + ".new")
+                            || name.equals(SAVE_NAME + ".bak")) {
+                        return new ReadResult(State.UNREADABLE, null);
+                    }
+                }
+                return new ReadResult(State.MISSING, null);
+            }
+        } catch (SecurityException ignored) {
+            // Never treat an inaccessible directory as permission to overwrite.
+        }
+        return new ReadResult(State.UNREADABLE, null);
+    }
+
+    private boolean write(byte[] bytes) {
+        if (file == null) return false;
+        FileOutputStream stream = null;
+        try {
+            stream = file.startWrite();
+            stream.write(bytes);
+            stream.getFD().sync();
+            file.finishWrite(stream);
+            stream = null;
+            // AtomicFile reports some rename/fsync failures only in its own log.
+            ReadResult verify = read();
+            return verify.state == State.LOADED && Arrays.equals(bytes, verify.bytes);
+        } catch (IOException | SecurityException e) {
+            if (stream != null) file.failWrite(stream);
+            return false;
+        }
+    }
+}

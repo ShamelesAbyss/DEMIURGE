@@ -6,12 +6,13 @@ The new game is tracked here. The [development objective](docs/OBJECTIVE.md)
 sets the scope: Rust simulation, EIDOLITH Vulkan, code-generated visuals,
 and Android ARM64 first.
 
-**Current milestone:** native terrain view. The Android host submits a bounded
-window of the seeded 512×512 climate map and nine Rust-generated terrain
-textures through EIDOLITH LUMEN. It builds for ARM64, but the terrain view and
-its foreground fix still need Android device verification. The earlier
-[Vulkan smoke](docs/M1_ANDROID_RESULT.md) proved visible pixels and drag,
-and caught a black-screen return from Home. No playable release yet.
+**Current milestone:** [editable terrain candidate](docs/M3_TERRAIN_TOOLS.md).
+Pan a seeded 512×512 climate world, select a procedural Vulkan terrain tool,
+and paint the world. Android autosave routes through the Rust sparse-edit
+schema. The [earlier device smoke](docs/M1_ANDROID_RESULT.md) verified Vulkan
+pixels and drag but caught a black-screen return from Home. This build's
+terrain tools, foreground recovery and autosave still need Android
+verification. There is no owner-installable release yet.
 
 ## Verify Rust
 

@@ -1,5 +1,9 @@
 //! Main-looper ABI. EIDOLITH copies the packet during the same native call.
-use crate::{ATLAS_BYTES, terrain_atlas::compose_terrain_atlas, world_frame::WorldView};
+use crate::{
+    ATLAS_BYTES, terrain_atlas::compose_terrain_atlas, terrain_toolbar,
+    world_frame::WorldView, world_pick::pick_world_tile,
+};
+use demiurge_core::{biome_field::Biome, brush_mask::{Brush, BrushMode, Tile}};
 
 #[repr(C)]
 pub struct DmWorldPacket {
@@ -79,10 +83,121 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
     compose_terrain_atlas(bytes) as i32
 }
 
+/// Returns 1 for a changed terrain stroke, 2 for tool selection, otherwise 0.
+///
+/// # Safety
+/// Non-null view must be a live, exclusively accessed pointer from create.
+/// Pass physical coordinates for the same camera as the fresh proven frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_tap(
+    view: *mut WorldView, width: i32, height: i32, x: f32, y: f32,
+) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
+    if let Some(tool) = terrain_toolbar::hit(width, height, x, y) {
+        return if tool.is_some_and(|t| world.select_tool(t)) { 2 } else { 0 };
+    }
+    let biome = match world.selected_tool() {
+        1 => Biome::DeepOcean,
+        2 => Biome::Forest,
+        3 => Biome::Lava,
+        _ => return 0,
+    };
+    let Some((x, y)) = world.viewport(width, height)
+        .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
+    let brush = Brush::new(BrushMode::Circle, 1).expect("bounded default brush");
+    i32::from(world.paint(Tile { x, y }, brush, biome).is_ok_and(|result| result.changed != 0))
+}
+
+/// # Safety
+/// Non-null view must be a live readable pointer from create. Output must
+/// be initialized writable storage of quads * 16 floats, disjoint from view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_toolbar(
+    view: *const WorldView, width: i32, height: i32, out: *mut f32, quads: i32,
+) -> i32 {
+    if out.is_null() || !(1..=512).contains(&quads) { return 0; }
+    let Some(world) = (unsafe { view.as_ref() }) else { return 0; };
+    let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32;16]>(), quads as usize) };
+    terrain_toolbar::compose(width, height, world.selected_tool(), quads) as i32
+}
+
+/// # Safety
+/// Non-null view must be readable and out must be disjoint writable storage
+/// of at least capacity bytes. Null or insufficient buffers are not written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_snapshot(
+    view: *const WorldView, out: *mut u8, capacity: i32,
+) -> i32 {
+    if out.is_null() || capacity <= 0 { return 0; }
+    let Some(view) = (unsafe { view.as_ref() }) else { return 0; };
+    let bytes = view.snapshot_edits();
+    if bytes.len() > capacity as usize { return 0; }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    bytes.len() as i32
+}
+
+/// # Safety
+/// Both input regions must be live and nonoverlapping (exclusive access
+/// for view, readable initialized bytes for the payload).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_restore(
+    view: *mut WorldView, bytes: *const u8, len: i32,
+) -> i32 {
+    const MAX: usize = demiurge_core::terrain_edits::MAX_TERRAIN_EDIT_SNAPSHOT_BYTES;
+    if bytes.is_null() || len <= 0 || len as usize > MAX { return 0; }
+    let Some(view) = (unsafe { view.as_mut() }) else { return 0; };
+    i32::from(view.restore_edits(unsafe { core::slice::from_raw_parts(bytes, len as usize) }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::mem::MaybeUninit;
+
+    #[test]
+    fn toolbar_tap_selects_before_map_tap_changes_atlas_ids() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let view = dm_world_create();
+            let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+            assert_eq!(dm_world_frame(view, W, H, packet.as_mut_ptr()), 1);
+            let before = packet.assume_init();
+            let n = (before.cols * before.rows) as usize;
+            let before_ids = core::slice::from_raw_parts(before.terrain, n).to_vec();
+            assert_eq!(dm_world_tap(view, W, H, 294.0, 500.0), 0);
+            let lava_button = (0..H).rev().step_by(4).find_map(|y|
+                (0..W).step_by(4).find_map(|x| {
+                    let (x, y) = (x as f32, y as f32);
+                    (terrain_toolbar::hit(W, H, x, y) == Some(Some(3))).then_some((x, y))
+                })
+            ).expect("large Lava touch target");
+            assert_eq!(dm_world_tap(view, W, H, lava_button.0, lava_button.1), 2);
+            assert_eq!(dm_world_tap(view, W, H, 294.0, 500.0), 1);
+            assert_eq!(dm_world_tap(view, W, H, 294.0, 500.0), 0);
+            let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+            assert_eq!(dm_world_frame(view, W, H, packet.as_mut_ptr()), 1);
+            let after = packet.assume_init();
+            let changed: Vec<_> = core::slice::from_raw_parts(after.terrain, n).iter()
+                .zip(before_ids).filter_map(|(&a,b)| (a != b).then_some(a)).collect();
+            assert_eq!(changed, vec![40; 5]);
+            assert!(after.revision > before.revision);
+            let mut bytes = [0u8; 81952];
+            let len = dm_world_snapshot(view, bytes.as_mut_ptr(), bytes.len() as i32);
+            assert!(len > 32);
+            let restored = dm_world_create();
+            assert_eq!(dm_world_restore(restored, bytes.as_ptr(), len), 1);
+            let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+            assert_eq!(dm_world_frame(restored, W, H, packet.as_mut_ptr()), 1);
+            let restored_packet = packet.assume_init();
+            assert_eq!(core::slice::from_raw_parts(restored_packet.terrain, n),
+                       core::slice::from_raw_parts(after.terrain, n));
+            bytes[0] ^= 1;
+            assert_eq!(dm_world_restore(restored, bytes.as_ptr(), len), 0);
+            dm_world_destroy(restored);
+            dm_world_destroy(view);
+        }
+    }
 
     #[test]
     fn packet_can_be_copied_at_boundary_and_reissued() {

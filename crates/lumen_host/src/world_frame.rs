@@ -65,6 +65,7 @@ pub struct WorldView {
     terrain_state: TerrainEdits,
     composited_edit_revision: u64,
     camera: WorldCamera,
+    selected_tool: u8,
     window: Option<Window>,
     terrain: Box<[i16]>,
     light: Box<[u8]>,
@@ -83,6 +84,7 @@ impl WorldView {
             terrain_state: TerrainEdits::new(seed),
             composited_edit_revision: 0,
             camera: WorldCamera::default(),
+            selected_tool: 0,
             window: None,
             terrain: vec![0; MAX_CELLS].into_boxed_slice(),
             light: vec![FULL_LIGHT; MAX_CELLS].into_boxed_slice(),
@@ -104,6 +106,27 @@ impl WorldView {
     ) -> Option<()> {
         self.camera
             .zoom_at(factor, anchor_x, anchor_y, width, height)
+    }
+
+    pub(crate) fn snapshot_edits(&self) -> Vec<u8> { self.terrain_state.snapshot() }
+
+    pub(crate) fn restore_edits(&mut self, snapshot: &[u8]) -> bool {
+        let Ok(validated) = TerrainEdits::from_snapshot(snapshot) else { return false; };
+        self.terrain_state = validated;
+        self.window = None; // even equivalent revision numbers can describe different cells
+        true
+    }
+
+    pub(crate) fn viewport(&self, width: i32, height: i32) -> Option<WorldViewport> {
+        self.camera.viewport(width, height)
+    }
+
+    pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
+
+    pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
+        if tool > 3 || self.selected_tool == tool { return false; }
+        self.selected_tool = tool;
+        true
     }
 
     pub fn paint(&mut self, tile: Tile, brush: Brush, biome: Biome) -> Result<EditReceipt, EditError> {

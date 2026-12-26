@@ -14,10 +14,13 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.widget.Toast;
 
 /** UI-thread host only. EIDOLITH owns the Vulkan worker; Rust owns the camera. */
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
+    private static final String WORLD_DESCRIPTION =
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava.";
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
 
@@ -34,12 +37,22 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native boolean draw(long host);
     private static native void pan(long host, float dx, float dy);
     private static native void zoom(long host, float factor, float anchorX, float anchorY);
+    // 0 ignored, 1 terrain edited, 2 toolbar action selected; not render evidence.
+    private static native int tapWorld(long host, float physicalX, float physicalY);
+    private static native byte[] snapshotEdits(long host);
+    private static native boolean restoreEdits(long host, byte[] payload);
     private static native long[] proof(long host);
     private static native String backendStatus(long host);
 
     private SurfaceView view;
     private Choreographer choreographer;
     private long host;
+    private TerrainStore terrainStore;
+    private long saveSession;
+    private boolean terrainReady;
+    private boolean autosaveEnabled;
+    private String saveWarning;
+    private String rendererDescription = WORLD_DESCRIPTION;
     private int width;
     private int height;
     private boolean resumed;
@@ -54,11 +67,30 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean posted;
     private boolean submitNeeded;
     private boolean proofPending;
+    private boolean tapSceneReady;
+    private boolean blockedTouchStream;
+    private boolean touchBeganReady;
+    private boolean touchPanned;
     private long baselinePresent;
     private long retryAtMs;
     private long deadlineMs;
     private long reportedEpoch = -1;
     private long reportedGeneration = -1;
+    private final TerrainStore.LoadListener terrainLoadListener = new TerrainStore.LoadListener() {
+        @Override
+        public void onLoaded(long session, TerrainStore.ReadResult result) {
+            finishTerrainLoad(session, result);
+        }
+    };
+    private final TerrainStore.WriteErrorListener terrainWriteError =
+            new TerrainStore.WriteErrorListener() {
+                @Override
+                public void onWriteError(long session) {
+                    if (host != 0 && session == saveSession) {
+                        disableAutosave("Terrain could not be saved. Autosave is off for this session.");
+                    }
+                }
+            };
     private final Choreographer.FrameCallback frameCallback = new Choreographer.FrameCallback() {
         @Override
         public void doFrame(long frameTimeNanos) {
@@ -75,11 +107,15 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             // Keep the same Android surface through visibility-only Home/return.
             view.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
         }
-        view.setContentDescription("DEMIURGE world surface");
+        describeRenderer(WORLD_DESCRIPTION);
         host = create();
         if (host == 0) {
-            view.setContentDescription("DEMIURGE: native renderer unavailable");
+            describeRenderer("DEMIURGE: native renderer unavailable");
             Log.e(TAG, "Native host creation failed; no renderer fallback");
+        } else {
+            describeRenderer("DEMIURGE: checking for saved terrain");
+            terrainStore = TerrainStore.get(this);
+            saveSession = terrainStore.load(terrainLoadListener);
         }
 
         ScaleGestureDetector scale = new ScaleGestureDetector(this,
@@ -95,6 +131,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     }
                 });
         scale.setQuickScaleEnabled(false);
+        scale.setStylusScaleEnabled(false);
         GestureDetector scroll = new GestureDetector(this,
                 new GestureDetector.SimpleOnGestureListener() {
                     @Override
@@ -105,7 +142,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     @Override
                     public boolean onScroll(MotionEvent start, MotionEvent current,
                                             float distanceX, float distanceY) {
-                        if (!drawable() || scale.isInProgress()
+                        touchPanned = true;
+                        if (!drawable() || blockedTouchStream || scale.isInProgress()
                                 || current.getPointerCount() != 1) {
                             return false;
                         }
@@ -113,17 +151,99 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         requestDraw();
                         return true;
                     }
+
+                    @Override
+                    public boolean onSingleTapUp(MotionEvent event) {
+                        if (!drawable() || proofPending || !tapSceneReady || blockedTouchStream
+                                || !touchBeganReady || touchPanned || scale.isInProgress()
+                                || terrainStore == null || !terrainStore.isCurrent(saveSession)
+                                || event.getActionMasked() != MotionEvent.ACTION_UP
+                                || event.getPointerCount() != 1) {
+                            return false;
+                        }
+                        int result = tapWorld(host, event.getX() * surfaceScaleX(),
+                                event.getY() * surfaceScaleY());
+                        if (result == 1) queueTerrainSave();
+                        if (result > 0) requestDraw();
+                        return result > 0;
+                    }
                 });
         view.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    blockedTouchStream = false;
+                    touchBeganReady = drawable() && !proofPending && tapSceneReady;
+                    touchPanned = false;
+                }
+                if (!blockedTouchStream && (event.getPointerCount() != 1
+                        || action == MotionEvent.ACTION_CANCEL)) {
+                    // End the single-pointer detector's stream before scaling. A
+                    // remaining finger cannot place a brush after lifting the other.
+                    blockedTouchStream = true;
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    scroll.onTouchEvent(cancel);
+                    cancel.recycle();
+                }
                 scale.onTouchEvent(event);
-                scroll.onTouchEvent(event);
+                if (!blockedTouchStream) scroll.onTouchEvent(event);
                 return true;
             }
         });
         view.getHolder().addCallback(this);
         setContentView(view);
+    }
+
+    private void describeRenderer(String description) {
+        rendererDescription = description;
+        view.setContentDescription(description + (saveWarning == null ? "" : ". " + saveWarning));
+    }
+
+    private void disableAutosave(String warning) {
+        autosaveEnabled = false;
+        if (saveWarning != null) return;
+        saveWarning = warning;
+        describeRenderer(rendererDescription);
+        Log.w(TAG, warning);
+        Toast.makeText(this, warning, Toast.LENGTH_LONG).show();
+    }
+
+    private void finishTerrainLoad(long session, TerrainStore.ReadResult result) {
+        if (host == 0 || terrainReady || session != saveSession) return;
+        switch (result.state) {
+            case MISSING:
+                autosaveEnabled = true;
+                Log.i(TAG, "No terrain save found; starting a new world");
+                break;
+            case LOADED:
+                if (restoreEdits(host, result.bytes)) {
+                    autosaveEnabled = true;
+                    Log.i(TAG, "Terrain edits restored");
+                } else {
+                    disableAutosave("Terrain save did not validate. Its file is preserved; autosave is off.");
+                }
+                break;
+            case CORRUPT:
+                disableAutosave("Terrain save is corrupt. Its file is preserved; autosave is off.");
+                break;
+            case UNREADABLE:
+                disableAutosave("Terrain save is unreadable. Its file is preserved; autosave is off.");
+                break;
+        }
+        terrainReady = true;
+        describeRenderer(WORLD_DESCRIPTION);
+        updateActivityGate();
+    }
+
+    private void queueTerrainSave() {
+        if (!autosaveEnabled || terrainStore == null || !terrainStore.isCurrent(saveSession)) return;
+        byte[] state = snapshotEdits(host);
+        boolean queued = terrainStore.save(saveSession, state, terrainWriteError);
+        if (!queued) {
+            disableAutosave("Terrain snapshot could not be saved. Autosave is off for this session.");
+        }
     }
 
     private float surfaceScaleX() {
@@ -135,20 +255,21 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private boolean foreground() {
-        return host != 0 && resumed && focused;
+        return host != 0 && terrainReady && resumed && focused;
     }
 
     private boolean drawable() {
-        return foreground() && attached && !surfaceSyncPending && width > 0 && height > 0;
+        return foreground() && attached && !surfaceSyncPending && width > 0 && height > 0
+                && width == attachedWidth && height == attachedHeight;
     }
 
     private void updateActivityGate() {
         // On the pinned renderer, native unpause regenerates the swapchain even when
         // Android kept its existing surface. Just stop posting frames while inactive.
-        if (host == 0) return;
+        if (host == 0 || !terrainReady) return;
         if (!foreground()) {
             cancelFrames();
-            view.setContentDescription("DEMIURGE world surface inactive");
+            describeRenderer("DEMIURGE world surface inactive");
             return;
         }
         scheduleSurfaceSync();
@@ -166,6 +287,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             surfaceSyncAtMs = Math.max(now, attachNotBeforeMs);
             surfaceSyncDeadlineMs = now + REQUEST_TIMEOUT_MS;
             surfaceSyncPending = true;
+            tapSceneReady = false;
+            touchBeganReady = false;
         }
         postFrame();
     }
@@ -260,11 +383,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         attachedHeight = 0;
         width = 0;
         height = 0;
-        if (host != 0) view.setContentDescription("DEMIURGE world surface unavailable");
+        if (host != 0) describeRenderer("DEMIURGE world surface unavailable");
     }
 
     private void requestDraw() {
         if (!drawable()) return;
+        tapSceneReady = false;
+        touchBeganReady = false;
         submitNeeded = true;
         if (!proofPending) {
             long[] p = proof(host);
@@ -285,6 +410,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void cancelFrames() {
         if (posted) choreographer.removeFrameCallback(frameCallback);
         posted = false;
+        tapSceneReady = false;
+        touchBeganReady = false;
         submitNeeded = false;
         proofPending = false;
         surfaceSyncPending = false;
@@ -299,7 +426,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 surfaceSyncPending = false;
                 proofPending = false;
                 submitNeeded = false;
-                view.setContentDescription("DEMIURGE: Vulkan surface unavailable");
+                describeRenderer("DEMIURGE: Vulkan surface unavailable");
                 Log.w(TAG, "Vulkan surface setup timed out; backend=" + backendStatus(host));
                 return;
             }
@@ -322,7 +449,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             retryAtMs = now + RETRY_DELAY_MS;
         } else if (p != null && p.length == 4 && p[0] == 1 && p[3] != baselinePresent) {
             proofPending = false;
-            view.setContentDescription("DEMIURGE world surface. EIDOLITH Vulkan present accepted.");
+            tapSceneReady = true;
+            describeRenderer(WORLD_DESCRIPTION + " EIDOLITH Vulkan present accepted.");
             if (p[1] != reportedEpoch || p[2] != reportedGeneration) {
                 reportedEpoch = p[1];
                 reportedGeneration = p[2];
@@ -332,7 +460,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             }
             return;
         } else if (now >= deadlineMs) {
-            view.setContentDescription("DEMIURGE: Vulkan present not confirmed");
+            describeRenderer("DEMIURGE: Vulkan present not confirmed");
             Log.w(TAG, "No fresh EIDOLITH present proof before retry deadline; backend="
                     + backendStatus(host));
             proofPending = false;

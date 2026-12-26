@@ -4,6 +4,7 @@
 
 #include "eidolith_lumen_vk.hpp"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -23,6 +24,10 @@ void dm_world_destroy(DmWorld*);
 std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
+std::int32_t dm_world_tap(DmWorld*, std::int32_t, std::int32_t, float, float);
+std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t);
+std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
+std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
 std::int32_t dm_make_world_atlas(std::uint8_t*, std::int32_t);
 }
 
@@ -30,6 +35,8 @@ namespace {
 constexpr std::int32_t kAtlasWidth = 448;
 constexpr std::int32_t kAtlasHeight = 420;
 constexpr std::int32_t kAtlasBytes = 4 * kAtlasWidth * kAtlasHeight;
+constexpr std::int32_t kHudBudget = 512;
+constexpr std::int32_t kMaxSnapshot = 81952;
 constexpr jint kSkyTop = -15592166; // opaque #12151a
 constexpr jint kSkyHorizon = -14934225; // opaque #1c1f2f
 
@@ -39,6 +46,9 @@ struct Host {
     eidolith::lumen::DirectVulkanRenderer renderer;
     DmWorld* world = nullptr;
     std::uint64_t submitted_revision = 0;
+    std::array<float, 16 * kHudBudget> hud{};
+    std::array<std::int32_t, kHudBudget> hud_flags{};
+    std::array<std::uint8_t, kMaxSnapshot> snapshot{};
     ~Host() { dm_world_destroy(world); }
     jint width = 0;
     jint height = 0;
@@ -141,6 +151,8 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_draw(JNIEnv*, jclass, jlong ha
     const std::int32_t count = packet.cols * packet.rows;
     const bool dirty = packet.revision != host->submitted_revision;
     host->submitted_revision = packet.revision;
+    const auto count_hud = dm_world_toolbar(host->world, host->width, host->height,
+                                            host->hud.data(), kHudBudget);
     // LUMEN copies the tile and light into its cache only when invalid. It owns
     // the worker, swapchain and presentation evidence; this is not proof that
     // the specific frame just enqueued has been presented.
@@ -148,7 +160,7 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_draw(JNIEnv*, jclass, jlong ha
         packet.cols, packet.rows, packet.terrain, count, packet.lights, count,
         packet.origin_x, packet.origin_y, packet.pitch, host->width, host->height,
         kSkyTop, kSkyHorizon, 1.0f,
-        nullptr, nullptr, 0, nullptr, nullptr, 0, dirty, false));
+        nullptr, nullptr, 0, host->hud.data(), host->hud_flags.data(), count_hud, dirty, false));
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -190,4 +202,42 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_backendStatus(JNIEnv* env, jcl
     if (!host) return env->NewStringUTF("host_unavailable");
     const auto status = host->renderer.backendInfoJson();
     return env->NewStringUTF(status.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_tapWorld(
+    JNIEnv*, jclass, jlong handle, jfloat x, jfloat y) {
+    auto* host = from_handle(handle);
+    if (!host || !host->drawable()) return 0;
+    std::uint64_t proof[4]{};
+    host->renderer.proofSnapshot(proof);
+    if (proof[0] != 1) return 0;
+    return dm_world_tap(host->world, host->width, host->height, x, y);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_snapshotEdits(JNIEnv* env, jclass, jlong handle) {
+    auto* host = from_handle(handle);
+    if (!host) return nullptr;
+    const auto len = dm_world_snapshot(host->world, host->snapshot.data(), kMaxSnapshot);
+    if (len <= 0 || len > kMaxSnapshot) return nullptr;
+    jbyteArray result = env->NewByteArray(len);
+    if (result) {
+        env->SetByteArrayRegion(result, 0, len, reinterpret_cast<const jbyte*>(host->snapshot.data()));
+    }
+    return result;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_restoreEdits(
+    JNIEnv* env, jclass, jlong handle, jbyteArray bytes) {
+    auto* host = from_handle(handle);
+    if (!host || !bytes) return JNI_FALSE;
+    const jsize len = env->GetArrayLength(bytes);
+    if (len <= 0 || len > kMaxSnapshot) return JNI_FALSE;
+    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(host->snapshot.data()));
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    const bool restored = dm_world_restore(host->world, host->snapshot.data(), len) != 0;
+    if (restored) host->submitted_revision = 0;
+    return jbool(restored);
 }

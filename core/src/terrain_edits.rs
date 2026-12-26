@@ -2,6 +2,10 @@
 use crate::biome_field::{self, Biome, MAX_COORD};
 use std::collections::{BTreeSet, BTreeMap};
 
+#[path = "terrain_edit_snapshot.rs"]
+mod terrain_edit_snapshot;
+pub use terrain_edit_snapshot::{MAX_TERRAIN_EDIT_SNAPSHOT_BYTES, TerrainEditSnapshotError};
+
 pub const MAX_BRUSH_TILES: usize = 625;
 pub const MAX_EDITED_TILES: usize = 16_384;
 
