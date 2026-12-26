@@ -43,7 +43,7 @@ import org.json.JSONObject;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup, Drain.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup, Drain. Paint radius appears when Water, Forest or Lava is selected; it does not change Surface Lab fluid inputs.";
     private static final int REQUEST_BACKUP = 1009;
     private static final int REQUEST_INSPECT_BACKUP = 1010;
     private static final String INSPECT_PICKER_OPEN = "demiurge.inspect_picker_open";

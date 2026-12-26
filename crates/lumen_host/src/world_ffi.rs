@@ -84,7 +84,7 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
         && crate::settlement_atlas::compose_settlement_atlas(bytes) && crate::shoreline_atlas::compose(bytes))
 }
 
-/// Returns 1 for a biome edit, 2 for a tool or inspector change, 3 for an
+/// Returns 1 for a biome edit, 2 for a tool, paint radius or inspector change, 3 for an
 /// experiment edit/step/spawn, 4 for a time-mode change, 5 to open the backup picker, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
 /// changing time without an active patch, -4 for an out-of-lab weather
@@ -100,6 +100,10 @@ pub unsafe extern "C" fn dm_world_tap(
     view: *mut WorldView, width: i32, height: i32, x: f32, y: f32,
 ) -> i32 {
     let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
+    if terrain_toolbar::hit_paint_chip(width, height, world.selected_tool(), x, y) {
+        world.cycle_paint_radius();
+        return 2;
+    }
     if let Some(tool) = terrain_toolbar::hit(width, height, x, y) {
         if tool == Some(terrain_toolbar::ACTION_BACKUP) { return 5; }
         if tool == Some(terrain_toolbar::ACTION_TIME) {
@@ -156,7 +160,9 @@ pub unsafe extern "C" fn dm_world_tap(
     {
         return if changed { 3 } else { 0 };
     }
-    let brush = Brush::new(BrushMode::Circle, 1).expect("bounded default brush");
+    let radius = world.paint_radius();
+    let mode = if radius == 0 { BrushMode::Single } else { BrushMode::Circle };
+    let brush = Brush::new(mode, radius).expect("bounded paint radius");
     i32::from(world.paint(Tile { x, y }, brush, biome).is_ok_and(|result| result.changed != 0))
 }
 
@@ -176,7 +182,9 @@ pub unsafe extern "C" fn dm_world_toolbar(
     flags.fill(0);
     let tool = world.selected_tool();
     let rate = world.clock_state();
-    let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate);
+    let radius = world.paint_radius();
+    let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate)
+        + terrain_toolbar::paint_chip_quads(width, height, tool, radius);
     let inspector_budget = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
         else if world.wildlife_inspector_open() { crate::camp_panel::MAX_WILDLIFE_QUADS }
         else { 0 };
@@ -225,6 +233,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
         used += world.emit_wet_glints(width, height, &mut quads[used..glint_end], &mut flags[used..glint_end]);
     }
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..]);
+    used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, &mut quads[used..]);
     if world.camp_inspector_open() {
         used += world.emit_camp_inspector(width, height, &mut quads[used..]);
     } else {
@@ -477,6 +486,48 @@ mod tests {
             choose(terrain_toolbar::TOOL_IGNITE);
             assert_eq!(tap(), -9);
             assert_eq!(state(), saturated);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn paint_radius_cycles_through_native_taps_and_exact_world_packet_masks() {
+        const W:i32=588;
+        const H:i32=1174;
+        unsafe {
+            let view = dm_world_create();
+            let packet = || {
+                let mut p=MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(view,W,H,p.as_mut_ptr()),1);
+                let p=p.assume_init();
+                (p.revision,core::slice::from_raw_parts(p.terrain,(p.cols*p.rows) as usize).to_vec())
+            };
+            let control = (0..H).find_map(|y|(0..W).find_map(|x|
+                terrain_toolbar::hit_paint_chip(W,H,3,x as f32,y as f32).then_some((x as f32,y as f32))
+            )).expect("paint radius chip");
+            let lava = (0..H).rev().step_by(4).find_map(|y|(0..W).step_by(4).find_map(|x|
+                (terrain_toolbar::hit(W,H,x as f32,y as f32)==Some(Some(3))).then_some((x as f32,y as f32))
+            )).expect("Lava tool");
+            assert_eq!(dm_world_tap(view,W,H,lava.0,lava.1),2);
+            for (radius,y,expected) in [(1,500.,5),(2,630.,13),(0,780.,1)] {
+                if radius != 1 {
+                    let save=(&*view).snapshot_edits();
+                    let before=packet();
+                    assert_eq!(dm_world_tap(view,W,H,control.0,control.1),2);
+                    assert_eq!(packet(),before);
+                    assert_eq!((&*view).snapshot_edits(),save);
+                }
+                assert_eq!((&*view).paint_radius(),radius);
+                let before=packet();
+                assert_eq!(dm_world_tap(view,W,H,294.,y),1);
+                let after=packet();
+                assert_eq!(after.1.iter().zip(&before.1).filter(|(a,b)|a!=b).count(),expected);
+                assert!(after.0>before.0);
+            }
+            let saved=(&*view).snapshot_edits().unwrap();
+            assert_eq!(dm_world_restore(view,saved.as_ptr(),saved.len() as i32),1);
+            assert_eq!((&*view).paint_radius(),1);
+            assert_eq!((&*view).selected_tool(),0);
             dm_world_destroy(view);
         }
     }

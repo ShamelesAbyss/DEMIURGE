@@ -105,6 +105,7 @@ pub struct WorldView {
     composited_surface_revision: u64,
     camera: WorldCamera,
     selected_tool: u8,
+    paint_radius: u8,
     clock: SimClock,
     window: Option<Window>,
     base_terrain: Box<[i16]>,
@@ -133,6 +134,7 @@ impl WorldView {
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
             selected_tool: 0,
+            paint_radius: 1,
             clock: SimClock::default(),
             window: None,
             base_terrain: vec![0; MAX_CELLS].into_boxed_slice(),
@@ -187,6 +189,7 @@ impl WorldView {
         self.surface_revision = 0;
         self.clock = SimClock::default();
         self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
+        self.paint_radius = 1;
         self.window = None; // even equivalent revision numbers can describe different cells
     }
 
@@ -393,6 +396,12 @@ impl WorldView {
     }
 
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
+
+    pub(crate) fn paint_radius(&self) -> u8 { self.paint_radius }
+
+    pub(crate) fn cycle_paint_radius(&mut self) {
+        self.paint_radius = (self.paint_radius + 1) % 3;
+    }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
         if !crate::terrain_toolbar::is_selectable(tool) || self.selected_tool == tool {
