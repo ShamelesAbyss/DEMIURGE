@@ -12,6 +12,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -20,6 +21,7 @@ import java.util.concurrent.ThreadFactory;
 final class TerrainStore {
     static final int MAX_PAYLOAD_BYTES = 98_116; // DME3 Rust envelope maximum; DME1 and DME2 still readable
     static final String RECOVERY_NAME = "demiurge-before-restore-v1.dme";
+    private static final int MAX_CATALOG_JOBS = 4;
     private static final String SAVE_NAME = "demiurge-terrain-v1.dme";
     private static TerrainStore instance;
 
@@ -55,6 +57,14 @@ final class TerrainStore {
         void onWriteError(long session);
     }
 
+    interface CatalogListener<T> {
+        void onResult(long session, WorldCatalog.Result<T> result);
+    }
+
+    private interface CatalogJob<T> {
+        WorldCatalog.Result<T> run();
+    }
+
     private static final class Write {
         final long session;
         final byte[] bytes;
@@ -84,6 +94,7 @@ final class TerrainStore {
     private final File directory;
     private final AtomicFile file;
     private final AtomicFile recovery;
+    private final WorldCatalog catalog;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -99,6 +110,8 @@ final class TerrainStore {
     private boolean writesBlocked;
     private boolean drainScheduled;
     private boolean restoreQueued;
+    // Main-looper only; includes results waiting to be delivered.
+    private int catalogJobs;
     // Read and written only on the main looper.
     private long currentSession;
 
@@ -106,6 +119,7 @@ final class TerrainStore {
         this.directory = directory;
         file = directory == null ? null : new AtomicFile(new File(directory, SAVE_NAME));
         recovery = directory == null ? null : new AtomicFile(new File(directory, RECOVERY_NAME));
+        catalog = new WorldCatalog(directory);
     }
 
     long load(LoadListener listener) {
@@ -214,6 +228,62 @@ final class TerrainStore {
                 });
             }
         });
+    }
+
+    // These entry points are not active-world selection and cannot write or
+    // replace either existing AtomicFile. Capture a fresh native snapshot on
+    // the owning looper; the checked copy below is then independent of it.
+    boolean appendNamedWorld(long session, String label, byte[] snapshot, WorldCatalog.Validate validate,
+                             CatalogListener<WorldCatalog.Entry> callback) {
+        if (!isCurrent(session) || catalogJobs >= MAX_CATALOG_JOBS
+                || label == null || label.length() > WorldCatalog.MAX_LABEL_BYTES
+                || !WorldBackup.isSnapshot(snapshot) || validate == null || callback == null) return false;
+        synchronized (writeLock) {
+            if (restoreQueued) return false;
+            byte[] captured = snapshot.clone();
+            return catalogJob(session, new CatalogJob<WorldCatalog.Entry>() {
+                @Override public WorldCatalog.Result<WorldCatalog.Entry> run() {
+                    return catalog.append(label, captured, validate);
+                }
+            }, callback);
+        }
+    }
+
+    boolean listNamedWorlds(long session, WorldCatalog.Validate validate,
+                            CatalogListener<List<WorldCatalog.Entry>> callback) {
+        if (validate == null) return false;
+        return catalogJob(session, new CatalogJob<List<WorldCatalog.Entry>>() {
+            @Override public WorldCatalog.Result<List<WorldCatalog.Entry>> run() {
+                return catalog.list(validate);
+            }
+        }, callback);
+    }
+
+    boolean readNamedWorld(long session, int id, WorldCatalog.Validate validate,
+                           CatalogListener<WorldCatalog.Snapshot> callback) {
+        if (validate == null) return false;
+        return catalogJob(session, new CatalogJob<WorldCatalog.Snapshot>() {
+            @Override public WorldCatalog.Result<WorldCatalog.Snapshot> run() {
+                return catalog.read(id, validate);
+            }
+        }, callback);
+    }
+
+    private <T> boolean catalogJob(long session, CatalogJob<T> job, CatalogListener<T> callback) {
+        if (!isCurrent(session) || callback == null || catalogJobs >= MAX_CATALOG_JOBS) return false;
+        catalogJobs++;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                final WorldCatalog.Result<T> result = job.run();
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        catalogJobs--;
+                        if (isCurrent(session)) callback.onResult(session, result);
+                    }
+                });
+            }
+        });
+        return true;
     }
 
     private void drainWrites() {
