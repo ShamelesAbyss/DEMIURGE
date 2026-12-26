@@ -27,7 +27,7 @@ using namespace demiurge::wire;
 static_assert(kMaxBytes == 118832);
 static_assert(sizeof(DmWorldPacket) == 48);
 
-void generated_round_trip(DmWorld* world, int w, int h, bool expect_fauna = false, bool expect_wet_glints = false) {
+void generated_round_trip(DmWorld* world, int w, int h, bool expect_fauna = false, bool expect_wet_glints = false, bool expect_drain_hint = false) {
     Frame decoded;
     std::array<float, kMaxQuads * kFloatLanes> hud{};
     std::array<std::int32_t, kMaxQuads> flags{};
@@ -57,6 +57,18 @@ void generated_round_trip(DmWorld* world, int w, int h, bool expect_fauna = fals
     assert(std::equal(packet.lights, packet.lights + m.cols*m.rows, decoded.lights.data()));
     assert(std::equal(hud.data(), hud.data() + quads*kFloatLanes, decoded.foreground.data()));
     assert(std::equal(flags.data(), flags.data() + quads, decoded.flags.data()));
+
+    // Inspect actual DMR1-decoded solid foreground, not a screenshot or mocked panel.
+    unsigned hint_quads = 0;
+    for (unsigned i = 0; i < m.quads; ++i) {
+        const auto* q = decoded.foreground.data() + i*kFloatLanes;
+        if (q[8] == .77f && q[9] == .92f && q[10] == 1.f && q[11] == 1.f) {
+            ++hint_quads;
+            assert(decoded.flags[i] == 0); // same legacy solid-quad renderer
+            assert(q[1] < h/2.f); // inspector, not interaction toolbar / world
+        }
+    }
+    assert((hint_quads > 0) == expect_drain_hint);
 
     assert(!decode(wire, used - 1, decoded) && !decoded.meta.revision);
     assert(!decode(wire, used + 1, decoded));
@@ -97,5 +109,26 @@ int main() {
     assert(dm_world_zoom(world, 1.5f, 150.f, 140.f, 320, 640));
     generated_round_trip(world, 320, 640);
     dm_world_destroy(world);
+
+    // The same real phone taps and seeded world used in the Rust Drain restore
+    // fixture, with the open inspector's new hint crossing the native packet.
+    world = dm_world_create();
+    assert(world);
+    assert(dm_world_tap(world, 588, 1174, 429.f, 1053.f) == 2); // Step
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3);
+    assert(dm_world_tap(world, 588, 1174, 420.f, 1117.f) == 2); // Camp
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3);
+    assert(dm_world_tap(world, 588, 1174, 429.f, 1053.f) == 2);
+    for (int i=0; i<3; ++i) assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3);
+    generated_round_trip(world, 588, 1174);
+    assert(dm_world_tap(world, 588, 1174, 249.f, 1117.f) == 2); // Rain
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3);
+    generated_round_trip(world, 588, 1174, true, true, true);
+    generated_round_trip(world, 2076, 2152, true, false, true);
+    assert(dm_world_tap(world, 588, 1174, 294.f, 982.f) == 2); // Drain
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3);
+    generated_round_trip(world, 588, 1174);
+    dm_world_destroy(world);
+    std::puts("Camp inspector Drain hint round-trips only while the actual camp is flooded.");
     std::puts("Real Rust terrain and HUD packets and textured fauna round-trip at four viewports; malformed packets rejected.");
 }
