@@ -131,6 +131,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private long lastSaveQueuedMs;
     private String saveWarning;
     private String rendererDescription = WORLD_DESCRIPTION;
+    private final WorldInteractionEvidence worldEvidence = new WorldInteractionEvidence();
     private int width;
     private int height;
     private boolean resumed;
@@ -210,6 +211,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     proofPending = false;
                     simulationDrawPending = false;
                     tapSceneReady = true;
+                    worldEvidence.onPresent(width, height);
                     describeRenderer(WORLD_DESCRIPTION + " Isolated EIDOLITH Vulkan present accepted.");
                     if (reportedEpoch != epoch || reportedGeneration != generation) {
                         traceSurface("isolated present epoch=" + epoch + " gen=" + generation);
@@ -296,6 +298,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         float x = event.getX() * surfaceScaleX(), y = event.getY() * surfaceScaleY();
                         int result = isolated ? IsolatedNative.worldTap(host, width, height, x, y)
                                 : tapWorld(host, x, y);
+                        worldEvidence.onTapReceipt(result);
                         if (result == -1) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "Tap inside the amber experiment boundary to advance it.",
@@ -322,7 +325,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         if (result == -5) {
                             Toast.makeText(DemiurgeActivity.this,
-                                    "One camp per Surface Lab. Found it on dry, safe ground.",
+                                    "One camp per Lab. Use safe ground; an empty camp needs two reachable meals to reopen.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
@@ -582,7 +585,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     @Override public String describe(byte[] payload) { return inspectBackup(payload); }
                 });
         catalogDialog = new AlertDialog.Builder(this).setTitle("Active world · Info")
-                .setMessage(WorldBackupInspector.activeWorldMessage(info))
+                .setMessage(WorldBackupInspector.activeWorldMessage(info)
+                        + "\n\n" + worldEvidence.summary(width, height))
                 .setNegativeButton("Close", null).show();
     }
 
@@ -948,6 +952,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 showRestoreNotice("The verified backup was saved. Reopen the game to load it.", true);
                 return;
             }
+            worldEvidence.clear();
             saveDirty = false;
             simulationSpeed = 0;
             simulationDirty = false;
@@ -1443,6 +1448,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             proofPending = false;
             simulationDrawPending = false;
             tapSceneReady = true;
+            worldEvidence.onPresent(width, height);
             describeRenderer(WORLD_DESCRIPTION + " EIDOLITH Vulkan present accepted.");
             if (p[1] != reportedEpoch || p[2] != reportedGeneration) {
                 traceSurface("present epoch=" + p[1] + " gen=" + p[2]);

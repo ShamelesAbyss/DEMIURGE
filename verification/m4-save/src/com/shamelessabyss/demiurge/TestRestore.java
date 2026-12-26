@@ -135,10 +135,38 @@ final class TestRestore {
         check(Arrays.equals(Files.readAllBytes(recovery),live));
         check(events.equals(Arrays.asList(PRIMARY,RECOVERY,PRIMARY)));
 
+        // Valid recovery preview is read-only too. Only a separately confirmed
+        // replacement may swap A and B, and it must first preserve current B.
+        AtomicFile.writePolicy = file -> {
+            throw new AssertionError("valid inspection must not write " + file);
+        };
         loaded = null;
         store.inspectRecovery(session,(who, prior) -> loaded=prior);
         callback();
-        check(Arrays.equals(loaded.bytes,live));
+        check(loaded.state==TerrainStore.State.LOADED && Arrays.equals(loaded.bytes,live));
+        check(Arrays.equals(Files.readAllBytes(primary),incoming));
+        check(Arrays.equals(Files.readAllBytes(recovery),live));
+        final byte[] inspectedA = loaded.bytes;
+
+        AtomicFile.writePolicy = file -> {};
+        restored = null;
+        check(store.replaceConfirmed(session,incoming,inspectedA,result));
+        callback();
+        check(restored==TerrainStore.RestoreResult.REPLACED);
+        check(Arrays.equals(Files.readAllBytes(primary),live));
+        check(Arrays.equals(Files.readAllBytes(recovery),incoming));
+        long coldSession = store.load((who,current) -> loaded=current);
+        callback();
+        check(loaded.state==TerrainStore.State.LOADED && Arrays.equals(loaded.bytes,live));
+        session = coldSession;
+
+        // Restore the original fixture ordering before injected failures.
+        restored = null;
+        check(store.replaceConfirmed(session,live,incoming,result));
+        callback();
+        check(restored==TerrainStore.RestoreResult.REPLACED);
+        check(Arrays.equals(Files.readAllBytes(primary),incoming));
+        check(Arrays.equals(Files.readAllBytes(recovery),live));
 
         AtomicFile.writePolicy = new AtomicFile.WritePolicy() {
             @Override public void start(File file) { check(file.getName().equals(RECOVERY)); }

@@ -4,6 +4,7 @@ use crate::{climate_view::atlas_id, terrain_atlas::{blend, field}};
 
 pub const FIRE_ID: i16 = 41;
 pub const ASH_ID: i16 = 42;
+pub const ASH_DISPLAY_IDS: [i16; 4] = [ASH_ID, 91, 92, 93];
 pub const COOLED_STONE_ID: i16 = 43;
 
 pub fn visible_tile(base: &SurfaceTile, now: &SurfaceTile) -> Option<i16> {
@@ -33,6 +34,36 @@ fn ash_ground(x: usize, y: usize, grain: u8) -> [u8; 4] {
         loam
     };
     [color[0],color[1],color[2],255]
+}
+
+fn ash_scrub(x: usize, y: usize, grain: u8, v: usize) -> [u8; 4] {
+    // Broken stems and fallen twigs are a low silhouette, not full trees:
+    // this material also covers burnt grass. Keep the outer ash continuous.
+    let x = x as i32;
+    let y = y as i32;
+    let broad = field(x as usize, y as usize, 8, 201);
+    let grit = field(x as usize, y as usize, 4, 263);
+    let loam = blend([57, 51, 49], [158, 138, 114],
+        (broad * 2 + grit) / 3 + i32::from(grain) - 11);
+    let mut color = loam;
+    for (cx, cy, skew) in [[(5,15,-1),(16,21,1)],[(8,19,1),(17,11,-1)],[(4,15,1),(16,18,-1)]][v] {
+        let dx = x - cx;
+        let dy = y - cy;
+        if dx * dx + 4 * dy * dy <= 25 {
+            color = blend(color, [48, 39, 37], 75);
+        }
+        let stem_top = if skew < 0 { -7 } else { -4 };
+        let center = if dy < -4 { skew } else { 0 };
+        let stem = (stem_top..=0).contains(&dy) && (dx - center).abs() <= i32::from(dy >= -3);
+        let fork = (-6..=-3).contains(&dy) && dx == (dy + 2) * -skew;
+        let twig = (1..=4).contains(&(dx * skew)) && dy == 2 - (dx * skew) / 2;
+        if stem || fork || twig {
+            color = if stem && dx == center - 1 { [92, 73, 61] } else { [40, 35, 33] };
+        } else if dy == 1 && dx.abs() <= 1 {
+            color = blend(color, [174, 155, 130], 124);
+        }
+    }
+    [color[0], color[1], color[2], 255]
 }
 
 /// Obsidian-like plates on exposed quench crust. The nearest periodic seeds
@@ -83,7 +114,7 @@ pub fn compose(rgba: &mut [u8]) -> bool {
     const W: usize = 448;
     const H: usize = 420;
     if rgba.len() != W * H * 4 { return false; }
-    for id in [FIRE_ID, ASH_ID, COOLED_STONE_ID] {
+    for id in [FIRE_ID, ASH_ID, COOLED_STONE_ID, 91, 92, 93] {
         let idu = id as usize;
         let ox = idu % 16 * 28;
         let oy = idu / 16 * 28;
@@ -97,7 +128,8 @@ pub fn compose(rgba: &mut [u8]) -> bool {
                     FIRE_ID if (x * 11 + y * 13) % 31 < 4 => [245, 176 + grain, 62, 255],
                     FIRE_ID => [61 + grain, 32 + grain / 2, 37, 255],
                     ASH_ID => ash_ground(x,y,grain),
-                    _ => quench_crust(x,y,grain),
+                    COOLED_STONE_ID => quench_crust(x,y,grain),
+                    _ => ash_scrub(x,y,grain,(id - 91) as usize),
                 };
                 let offset = ((oy + ay) * W + ox + ax) * 4;
                 rgba[offset..offset + 4].copy_from_slice(&pixel);
