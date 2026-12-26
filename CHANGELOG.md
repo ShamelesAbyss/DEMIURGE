@@ -16,6 +16,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Internal Android candidate: [0.1.31 · Wild Frontiers](docs/WILD_FRONTIERS_ANDROID.md), code 33.** Adjustable terrain brush sizes keep their native touch targets, while wet-sand bands follow shallow corners and opposite edges. This candidate is unsigned and unreleased.
 
+**Internal Android candidate: [0.1.32 · Wildlife Trails](docs/WILDLIFE_TRAILS_ANDROID.md), code 34.** Prowlers find a short way around lava, a ground ring tracks the inspected animal, and resize cancels old gestures. Unsigned; no new device verification or public release.
+
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
 
 **Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.
