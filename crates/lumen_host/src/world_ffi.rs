@@ -491,6 +491,40 @@ mod tests {
     }
 
     #[test]
+    fn native_camera_keeps_world_center_across_fold_sized_packets_then_anchors_inner_pinch() {
+        unsafe {
+            let view = dm_world_create();
+            let saved = (&*view).snapshot_edits().unwrap();
+            let coords = |w: i32, h: i32, x: f32, y: f32| {
+                let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(view, w, h, packet.as_mut_ptr()), 1);
+                let p = packet.assume_init();
+                let v = (&*view).viewport(w, h).unwrap();
+                assert_eq!((p.cols, p.rows), (i32::from(v.cols), i32::from(v.rows)));
+                ((x-p.origin_x)/p.pitch+f32::from(v.offset_x),
+                    (y-p.origin_y)/p.pitch+f32::from(v.offset_y))
+            };
+            let near = |a: (f32, f32), b: (f32, f32)| {
+                assert!((a.0-b.0).abs() < 0.001 && (a.1-b.1).abs() < 0.001, "{a:?} != {b:?}");
+            };
+            let (w,h) = (1076,1635);
+            assert_eq!(dm_world_pan(view, -81., 135., w, h), 1);
+            assert_eq!(dm_world_zoom(view, 1.2, 420., 620., w, h), 1);
+            let cover = coords(w,h,538.,817.5);
+            let (w,h) = (2076,2152);
+            near(cover, coords(w,h,1038.,1076.));
+            let focus_before = coords(w,h,790.,920.);
+            assert_eq!(dm_world_zoom(view, 1.4, 790., 920., w, h), 1);
+            near(focus_before, coords(w,h,790.,920.));
+            let inner = coords(w,h,1038.,1076.);
+            near(inner, coords(2152,2076,1076.,1038.));
+            near(inner, coords(1076,1635,538.,817.5));
+            assert_eq!((&*view).snapshot_edits().unwrap(), saved);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
     fn paint_radius_cycles_through_native_taps_and_exact_world_packet_masks() {
         const W:i32=588;
         const H:i32=1174;
@@ -608,13 +642,29 @@ mod tests {
                 ((f32::from(wx-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x),
                  (f32::from(wy-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y))
             };
+            let focus=|view:*const WorldView,w:i32,h:i32| -> Option<[f32;16]> {
+                let mut packet=[[0.;16];1024];
+                let mut flags=[0;1024];
+                let used=dm_world_toolbar(view,w,h,packet.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) as usize;
+                let marker = crate::fauna_atlas::WILDLIFE_FOCUS_ATLAS_ID;
+                let u = f32::from((marker%16)*28+2)/448.;
+                let v = f32::from((marker/16)*28+2)/420.;
+                let mut rings = packet[..used].iter().zip(&flags)
+                    .filter(|(q,f)| **f==crate::fauna_quad::FAUNA_QUAD_FLAG && q[4]==u && q[5]==v);
+                let first = rings.next().map(|(q,_)|*q);
+                assert!(rings.next().is_none());
+                first
+            };
+            assert!(focus(world,W,H).is_none());
             let gone=dm_world_create();
             assert_eq!(dm_world_restore(gone,snapshot.as_ptr(),snapshot.len() as i32),1);
             let (px,py)=screen(gone,x-2,y);
             assert_eq!(dm_world_tap(gone,W,H,px,py),2);
             assert_eq!((&*gone).inspected_wildlife().unwrap().1.unwrap().energy,1);
+            assert!(focus(gone,W,H).is_some());
             assert_eq!((&mut *gone).step_surface(x,y),Some(()));
             assert_eq!((&*gone).inspected_wildlife(),Some((starves,None)));
+            assert!(focus(gone,W,H).is_none());
             dm_world_destroy(gone);
 
             let (px,py)=screen(world,x,y);
@@ -622,11 +672,16 @@ mod tests {
             assert_eq!((&*world).inspected_wildlife().unwrap().0,selected);
             assert_eq!((&*world).inspected_wildlife().unwrap().1.unwrap().x,x);
             assert_eq!((&*world).snapshot_edits().unwrap(),snapshot);
+            let ring=focus(world,W,H).unwrap();
+            assert!(focus(world,288,640).is_some());
+            assert!(focus(world,2076,2152).is_some());
             assert_eq!((&mut *world).step_surface(x,y),Some(()));
             let (id,facts)=(&*world).inspected_wildlife().unwrap();
             let facts=facts.unwrap();
             assert_eq!(id,selected);
             assert_eq!((facts.x,facts.y,facts.energy,facts.species),(x+1,y,43,Species::Grazer));
+            let moved=focus(world,W,H).unwrap();
+            assert_eq!([moved[0]-ring[0],moved[1]-ring[1]],[10.,0.]);
             let real=(&*world).snapshot_edits().unwrap();
             let mut panel=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
             let n=(&*world).emit_wildlife_inspector(W,H,&mut panel);
@@ -637,6 +692,10 @@ mod tests {
             assert_eq!(&packet[used-n..used],&panel[..n]);
             assert!(flags[used-n..used].iter().all(|&f|f==0));
             assert_eq!((&*world).snapshot_edits().unwrap(),real);
+            assert_eq!(dm_world_pan(world,-780.,0.,W,H),1);
+            assert!(focus(world,W,H).is_none());
+            assert_eq!(dm_world_pan(world,780.,0.,W,H),1);
+            assert_eq!(focus(world,W,H),Some(moved));
 
             assert_eq!((&mut *world).step_surface(x,y),Some(()));
             let (id,new_facts)=(&*world).inspected_wildlife().unwrap();
@@ -652,6 +711,7 @@ mod tests {
             assert_eq!((&*world).inspected_wildlife().unwrap().0,selected);
             assert_eq!(dm_world_restore(world,at_tick_two.as_ptr(),at_tick_two.len() as i32),1);
             assert_eq!((&*world).inspected_wildlife(),None);
+            assert!(focus(world,W,H).is_none());
             assert_eq!((&*world).snapshot_edits().unwrap(),at_tick_two);
             dm_world_destroy(world);
         }

@@ -1,5 +1,5 @@
 //! Renderer-side projection for code-generated fauna atlas cells.
-use crate::{fauna_atlas::{fauna_atlas_id, FaunaPose, FaunaSprite}, world_camera::WorldViewport};
+use crate::{fauna_atlas::{fauna_atlas_id, FaunaPose, FaunaSprite, WILDLIFE_FOCUS_ATLAS_ID}, world_camera::WorldViewport};
 
 /// Pinned EIDOLITH fragment shader selector for the RGBA terrain atlas.
 pub const FAUNA_QUAD_FLAG: i32 = 1;
@@ -38,12 +38,34 @@ pub fn projected(
     }
 
     let id = fauna_atlas_id(actor.kind, actor.pose);
+    Some(textured_rect(left,top,right,bottom,id,actor.west))
+}
+
+fn textured_rect(left: f32, top: f32, right: f32, bottom: f32, id:i16, west:bool) -> [f32;16] {
     let u = f32::from((id % 16) * 28 + 2);
     let v = f32::from((id / 16) * 28 + 2);
     let (u0, u1) = (u / ATLAS_WIDTH, (u + PIXELS_PER_ATLAS_TILE) / ATLAS_WIDTH);
-    let (u0, u1) = if actor.west { (u1, u0) } else { (u0, u1) };
+    let (u0, u1) = if west { (u1, u0) } else { (u0, u1) };
     let (v0, v1) = (v / ATLAS_HEIGHT, (v + PIXELS_PER_ATLAS_TILE) / ATLAS_HEIGHT);
-    Some([left,top,right,bottom,u0,v0,u1,v1,1.,1.,1.,1.,1.,1.,1.,1.])
+    [left,top,right,bottom,u0,v0,u1,v1,1.,1.,1.,1.,1.,1.,1.,1.]
+}
+
+/// Place the marker under the real animal tile using the same pixel-rounded
+/// foot transform as both species, without changing the actor's sprite.
+pub(crate) fn projected_focus(
+    v: &WorldViewport, width: i32, height: i32, x: u16, y: u16,
+) -> Option<[f32;16]> {
+    let q = projected(v,width,height,FaunaPlacement {
+        x,y,kind:FaunaSprite::Grazer,pose:FaunaPose::Idle,west:false,
+    })?;
+    let span = q[2] - q[0];
+    let half_x = (span * 0.62).ceil();
+    let half_y = (span * 0.21).ceil().max(2.);
+    let center_x = (q[0]+q[2])*0.5;
+    let center_y = (q[3] - span*0.10).floor();
+    let (l,t,r,b) = (center_x-half_x, center_y-half_y, center_x+half_x, center_y+half_y);
+    if r <= 0. || l >= width as f32 || b <= 0. || t >= height as f32 { return None; }
+    Some(textured_rect(l,t,r,b,WILDLIFE_FOCUS_ATLAS_ID,false))
 }
 
 #[cfg(test)]
