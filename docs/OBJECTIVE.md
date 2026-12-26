@@ -32,14 +32,18 @@ art, code, audio, branding, layouts or other distinctive expression.
 
 | Component | Purpose | Dependencies |
 | --- | --- | --- |
-| `core/` / `demiurge-core` | Seeded terrain, saved state; future cellular simulation, powers, population, economy, diplomacy | Rust standard library |
+| `core/` / `demiurge-core` | Seeded terrain, Surface Lab physics and powers, saved state, wildlife and camp economy; future population and diplomacy | Rust standard library |
 | `crates/lumen_host/` / `demiurge-lumen-host` | Rust camera/projection, deterministic procedural atlas buffers, plain C ABI for Android host | Rust standard library; game data only through Rust interfaces |
 | `android/native/` | JNI adapter to EIDOLITH LUMEN's Android Vulkan worker | Android NDK, Vulkan loader, public pinned EIDOLITH |
 | `android/app/` | Java Activity, SurfaceView and gesture/lifecycle dispatch | Android SDK; no separate UI/graphics framework |
 | `android/tools/`, `verification/` | Reproducible package builds and bounded verification | Pinned tools with documented requirements |
 
-EIDOLITH v0.4.0 LEVIATHAN is pinned at
-[df648a1e032a4903f7773ceb5f142f5d1baca695](https://github.com/ShamelesAbyss/EIDOLITH/tree/df648a1e032a4903f7773ceb5f142f5d1baca695).
+Current main pins the EIDOLITH v0.5.0 NOOSPHERE renderer at
+[8be5e885e94770352b965be508c9e097e6425de0](https://github.com/ShamelesAbyss/EIDOLITH/tree/8be5e885e94770352b965be508c9e097e6425de0).
+First Life remains on v0.4.0 LEVIATHAN
+([df648a1e032a4903f7773ceb5f142f5d1baca695](https://github.com/ShamelesAbyss/EIDOLITH/tree/df648a1e032a4903f7773ceb5f142f5d1baca695)).
+The updated renderer pin does not link the engine's neural SDK or move gameplay
+authority out of DEMIURGE.
 Keep engine source upstream and preserve license and attribution. Build with
 an explicit tested stable Rust version and record it in release evidence.
 Start with actual LUMEN instanced quads. Treat its 128×128 visible window as
@@ -68,6 +72,23 @@ a submission limit, not the maximum simulation map size.
 Keep headless tests green while moving through end-to-end gates. Static
 inspection is not presentation proof. No uncaptured device performance claims.
 
+## Current implementation boundary
+
+- **Released:** First Life v0.0.1, signed Android ARM64 with a single active
+  32 × 32 Surface Lab on an editable 512 × 512 map. Its hosted Android smoke
+  is not a physical Fold or performance result.
+- **Integrated on main, not released:** Meteor, nine-material terrain palette,
+  adjustable brush footprint, direct Lab speed, detached seeded world copies,
+  read-only recovery and world inspection, and real camp resource behaviors.
+  Clockwork code 41 passed unsigned static ARM64 packaging under the new
+  renderer pin. A native First Life fixture retained exact save and next-Step
+  bytes; signed in-place Android upgrade remains a separate gate.
+- **Groundwork only:** host probes for persistent regions and adaptive agents
+  are not production population, diplomacy, war, or Android neural features.
+  Evaluate new engine capabilities as explicit consumers of real DEMIURGE
+  state before any runtime adoption. Do not add a duplicate authority or
+  silently alter save behavior merely to claim integration.
+
 ## Production content targets
 
 - **Procedural library:** deep/shallow ocean, sand, plains, forest, hills,
@@ -91,3 +112,28 @@ inspection is not presentation proof. No uncaptured device performance claims.
   blast effects. Distinguish gestures from painting and confirm world-scale
   destructive edits. Give world observers clear pause/speed controls and a
   compact procedural toolbar plus unit/kingdom inspector.
+
+
+## Nine-biome art plan
+
+All nine material choices are present in the main terrain palette. Rendering
+quality still develops per family, using original procedural artwork and
+camera-independent variation from real terrain. Never change simulation
+because an art variant was chosen.
+
+| Material | Visual target |
+| --- | --- |
+| Deep ocean | Dark broad ribbons with sparse surface highlights. |
+| Shallow ocean | A brighter shelf and near-shore ripples; keep depths distinct. |
+| Sand | Fine dry grain and connected wet bands through corners and sandbars. |
+| Plains | Varied meadow marks with clear sightlines for units and brushes. |
+| Forest | Distinct canopy clusters and age silhouettes. |
+| Hills | Seeded contour terraces that read below mountain height. |
+| Mountains | Angular rock faces and stronger profiles than hills. |
+| Snow | Soft drifts with exposed rock and readable actor contrast. |
+| Lava | Bright heat seams, clearly distinct from fractured cooled stone. |
+
+Test each family against the same seeded native crop and unchanged control tile.
+Preserve unrelated atlas bytes, terrain/light packets and save authority.
+Label CPU replays as host evidence; require separate device pixel, touch,
+fold and performance verification before making those claims.
