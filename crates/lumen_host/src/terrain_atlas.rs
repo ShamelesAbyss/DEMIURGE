@@ -137,29 +137,33 @@ pub(crate) fn field(x: usize, y: usize, period: usize, seed: u32) -> i32 {
     lerp(a, b, fade(y))
 }
 
-// Each variation has separately placed leaf crowns inside the shared edges.
-const FOREST_CROWNS: [[(usize,usize,i32);6];4] = [
-    [(2,4,2),(11,1,1),(17,7,2),(6,14,1),(20,17,2),(12,20,2)],
-    [(4,6,2),(9,8,2),(14,5,1),(7,14,1),(18,14,2),(16,20,2)],
-    [(6,6,1),(18,5,2),(12,8,2),(14,13,2),(6,17,2),(19,18,1)],
-    [(5,4,1),(4,11,2),(12,7,2),(17,11,1),(11,17,2),(18,19,2)],
+// Three overlapping crown masses are large enough to read at compact
+// camera scale. The north-west edges catch light; foliage and notches never
+// introduce new world geometry. Coordinates wrap on the startup texture.
+const FOREST_CROWNS: [[(usize,usize,i32);3];4] = [
+    [(2,5,5),(12,17,6),(18,7,5)],
+    [(6,8,5),(16,15,6),(19,5,4)],
+    [(5,16,6),(14,7,5),(20,19,4)],
+    [(7,6,5),(16,10,6),(9,18,5)],
 ];
 
 fn forest_color(x: usize,y: usize,depth: i32,grain: i32,crowns: &[(usize,usize,i32)]) -> Color {
-    let mut band = match depth {
-        0..=104 => 38,
-        105..=135 => 80,
-        136..=162 => 119,
-        _ => 148,
-    };
-    for &(ox,oy,span) in crowns {
-        let dx = ((x + 24 - ox + 12) % 24) as i32 - 12;
-        let dy = ((y + 24 - oy + 12) % 24) as i32 - 12;
-        if dy.abs() <= 1 && dx.abs() <= span - i32::from(dy == 1) {
-            band += if dy == 1 { -15 } else { 21 };
+    let soil=blend([32,65,54],[67,108,76],depth+(grain-127)/24);
+    let crisp=field(x,y,4,1207);
+    let (mut best,mut light)=(i32::MIN,0);
+    for &(cx,cy,r) in crowns {
+        let dx=((x+24-cx+12)%24) as i32-12;
+        let dy=((y+24-cy+12)%24) as i32-12;
+        let margin=r*r-dx*dx-dy*dy+(crisp-119)/10;
+        if margin>best {
+            best=margin;
+            light=-(dx+2*dy);
         }
     }
-    blend([27,56,46],[100,137,75],band + (grain - 127) / 23)
+    if best < -7 { return soil; }
+    if best < 2 { return blend(soil,[25,66,49],113); }
+    let tree=blend([27,78,54],[99,148,87],97+light*7+best/4+(crisp-114)/8);
+    if best<9 && light>4 { blend(tree,[132,169,87],68) } else { tree }
 }
 
 fn forest_variant(x: usize,y: usize,v: usize) -> Color {
@@ -177,49 +181,36 @@ fn forest_variant(x: usize,y: usize,v: usize) -> Color {
     blend(base,shade, if edge == 2 { 83 } else if edge == 3 { 171 } else { 255 })
 }
 
-/// Wide open sward with low-contrast sedge tufts, not dark canopy stamps.
+/// Open meadow: the upper blade color and lee pockets distinguish fine
+/// grasses from the forest's overlapping canopy islands.
 fn meadow(x: usize, y: usize, soft: i32, fine: i32, grain: i32) -> Color {
-    let n = (soft * 3 + fine * 2) / 5;
-    let steps = match n { 0..=96 => 101, 97..=135 => 124, 136..=164 => 145, _ => 165 };
-    let relief = steps + (grain - 127) / 11;
-    let base = blend([61, 100, 53], [136, 180, 86], relief);
-    // Sparse asymmetrical blades; no luminous flower dots that compete with
-    // small moving wildlife or tactical markers.
-    for (ox, oy, tilt) in [(4,7,-1),(16,5,1),(10,14,-1),(19,16,1),(6,21,1)] {
-        let dx=x as i32-ox;
-        let dy=y as i32-oy;
-        if dy==0 && (-1..=1).contains(&dx) {
-            return blend(base,[43,76,45],78);
-        }
-        if (dx==0 && dy==-1) || (dx==tilt && dy==-2) || (dx==-tilt && dy==-1) {
-            return blend(base,[167,192,107],92);
+    let sun=field(x,y,6,1249);
+    let wind=field(x,y,8,1291);
+    let wash=blend([73,116,58],[155,183,88],136+((2*sun+wind+soft)/4-128)/3+(grain-127)/21);
+    for (cx,cy,lean) in [(5,6,-1),(17,14,1),(9,20,1)] {
+        let dx=x as i32-cx;
+        let dy=y as i32-cy;
+        if dy==0 && dx.abs()<2 {return blend(wash,[64,97,51],100);}
+        if (dx==0 && dy==-1) || (dx==lean && dy==-2) {
+            return blend(wash,[193,202,119],46+(fine-128)/8);
         }
     }
-    base
+    wash
 }
 
-/// Broken rounded crests and lee slopes distinguish hills from level sand.
-/// This is startup pigment only, not elevation, geometry, or movement rules.
+/// Warm sunlit shoulders fall away into cooler, muted ochre lee slopes.
+/// Broad contours stay asymmetrical; no long repetitive chains of strokes.
 fn rolling_hills(x: usize, y: usize, seed: u32, grain: i32) -> Color {
-    let height = |u,v| (field(u,v,8,seed+121)*3+field(u,v,6,seed+170)*2)/5;
+    let height=|u,v| (field(u,v,8,seed+347)*3+field(u,v,6,seed+399)*2)/5;
     let h=height(x,y);
-    let advance=height((x+1)%24,(y+23)%24)-h;
-    let broad=match h { 0..=96 => 72, 97..=128 => 94, 129..=156 => 127, _ => 148 };
-    let base=blend([88,71,46],[177,153,97],broad+(advance*3).clamp(-24,24)+(grain-127)/13);
-    // Neither crest runs across a tile border. A one-pixel lit stroke sits
-    // above a darker lower edge, at two distinct rhythms and orientations.
-    let crest_y=match x {
-        2..=9 => 7-(x.abs_diff(5)/2),
-        14..=21 => 16+(x.abs_diff(18)/2),
-        _ => 99,
-    };
-    if y==crest_y && (x!=8 && x!=19) {
-        blend(base,[175,150,94],72)
-    } else if y==crest_y+1 && (x!=2 && x!=21) {
-        blend(base,[69,54,40],70)
-    } else {
-        base
-    }
+    let light=(height((x+1)%24,(y+23)%24)-h)*3;
+    let elevation=(h/12)*12;
+    let paint=blend([101,91,66],[189,160,95],elevation+light.clamp(-43,49)+(grain-127)/19);
+    if h>145 && light>24 {
+        blend(paint,[194,170,107],(light-17).min(82))
+    } else if light < -28 {
+        blend(paint,[99,98,84],(-light-15).min(77))
+    } else { paint }
 }
 
 /// Wind-cut terraces vary the direction and shape of each ridge while sharing
@@ -304,12 +295,82 @@ fn coastal_sand(x: usize,y: usize,grain: i32) -> Color {
     } else { wash }
 }
 
+// Toroidal distance keeps sloping marks continuous when a terrain tile repeats.
+fn terrain_wrap(value: usize, origin: i32) -> i32 {
+    (value as i32 - origin + 12).rem_euclid(24) - 12
+}
+
+fn slate_ridge(x: usize, y: usize) -> Color {
+    // Cut the periodic field through quiet facets rather than a bright line.
+    let (x,y) = ((x + 22) % INTERIOR,(y + 13) % INTERIOR);
+    let weather = field(x,y,6,0x8837);
+    let grit = field(x,y,4,0x91b2);
+    let mut stone = blend([37,43,55],[73,84,95],(weather+grit)/2);
+    let peaks = [(3,4,5),(14,4,4),(8,12,5),(20,12,5),(2,19,4),(13,20,5)];
+    let mut reach = 0;
+    for (px,py,size) in peaks {
+        let dx = terrain_wrap(x,px);
+        let dy = terrain_wrap(y,py);
+        let spine = dx - dy.div_euclid(3);
+        let distance = (spine.abs()*2 + dy.abs()*2 + (dx+dy).abs()) / 3;
+        let shoulder = size - distance;
+        if shoulder <= reach { continue; }
+        reach = shoulder;
+        let ridge = if spine == 0 { [160,174,178] }
+            else if spine < 0 { blend([70,93,108],[122,149,157],180+weather/7) }
+            else { blend([38,48,63],[83,91,103],120+weather/6) };
+        stone = blend(stone,ridge,(shoulder*62 + grit/10).min(255));
+    }
+    if reach <= 1 && weather > 186 {
+        stone = blend(stone,[103,114,96],(weather-186)*2);
+    }
+    stone
+}
+
+fn wind_snow(x: usize,y: usize) -> Color {
+    // Cut the periodic field through quiet facets rather than a bright line.
+    let (x,y) = ((x + 1) % INTERIOR,(y + 20) % INTERIOR);
+    let powder = field(x,y,8,0xa073);
+    let granular = field(x,y,4,0xa35e);
+    // Soft blue drift troughs and ivory crests, elongated across the wind.
+    // Modulated phase has 24px period on both axes.
+    let curl = [0,0,1,1,2,2,2,1,1,0,-1,-1,-2,-2,-2,-1,-1,0,0,1,1,1,0,0];
+    let line = (y as i32 + curl[x] + (powder-126)/48).rem_euclid(8);
+    let lift = match line { 0=>37,1=>27,2=>14,6=>-34,7=>-22,_=>0 };
+    let white = 114 + powder/4 + granular/5 + lift;
+    let base = blend([130,166,188],[250,246,233],white);
+    if granular > 205 && line==1 { blend(base,[255,252,236],48) } else { base }
+}
+
+fn ember_plates(x: usize,y: usize) -> Color {
+    // Cut the periodic field through quiet facets rather than a bright line.
+    let (x,y) = ((x + 4) % INTERIOR,(y + 20) % INTERIOR);
+    let glare = field(x,y,6,0xf814);
+    let grit = field(x,y,4,0xf028);
+    let plates = [(2,3,31),(10,2,80),(20,5,49),(5,11,95),(14,11,36),(21,14,122),
+                  (0,20,62),(9,19,121),(16,22,67)];
+    let (mut closest,mut next,mut tone)=(i32::MAX,i32::MAX,0);
+    for (px,py,shade) in plates {
+        let dx = terrain_wrap(x,px);
+        let dy = terrain_wrap(y,py);
+        let distance = 3*dx*dx + 3*dy*dy + dx*dy;
+        if distance < closest { next=closest; closest=distance; tone=shade; }
+        else if distance < next { next=distance; }
+    }
+    let seam = next-closest;
+    match seam {
+        0..=8 => blend([191,64,28],[255,198,92],130+glare/3),
+        9..=23 => blend([95,39,42],[211,91,43],(23-seam)*9+glare/4),
+        24..=43 => blend([53,31,39],[111,48,45],(43-seam)*5+grit/5),
+        _ => blend([28,24,34],[81,49,49],tone+grit/4),
+    }
+}
+
 fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
     let seed = terrain as u32 + 17;
     let grain = i32::from(hash(x, y, seed));
     let soft = field(x, y, 8, seed + 29);
     let fine = field(x, y, 4, seed + 71);
-    let m = (soft * 3 + fine * 2 + grain) / 6;
     match terrain {
         Terrain::DeepWater => coastal_deep(x,y,grain),
         Terrain::Shallows => coastal_shallow(x,y,grain),
@@ -320,27 +381,9 @@ fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
             forest_color(x,y,depth,grain,&FOREST_CROWNS[0])
         }
         Terrain::Hills => rolling_hills(x,y,seed,grain),
-        Terrain::Mountain => {
-            let fault = (x + y * 3 + (soft as usize / 26)) % 12;
-            let facet = if fault < 3 { 60 } else if fault >= 10 { -43 } else { 0 };
-            blend([48, 47, 64], [156, 156, 172], m + facet)
-        }
-        Terrain::Snow => {
-            let shade = if soft < 98 { -30 } else if grain > 234 { 38 } else { 0 };
-            blend([149, 178, 200], [238, 246, 244], 84 + m / 2 + shade)
-        }
-        Terrain::Lava => {
-            // Volcanic charcoal pockets remain readable beneath brightly lit seams.
-            let cell = field(x, y, 6, seed + 117);
-            let seam = (cell - 125).abs();
-            if seam < 33 {
-                blend([183, 49, 21], [255, 193, 59], 249 - seam * 4 + grain / 8)
-            } else if seam < 63 {
-                blend([81, 34, 38], [186, 58, 25], 244 - (seam - 33) * 6)
-            } else {
-                blend([51, 29, 38], [112, 51, 43], m)
-            }
-        }
+        Terrain::Mountain => slate_ridge(x,y),
+        Terrain::Snow => wind_snow(x,y),
+        Terrain::Lava => ember_plates(x,y),
     }
 }
 
