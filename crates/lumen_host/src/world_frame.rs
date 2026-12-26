@@ -553,34 +553,12 @@ impl WorldView {
         }
         if dirty {
             self.terrain[..count].copy_from_slice(&self.base_terrain[..count]);
-            if let Some(surface) = &self.surface {
-                for (i, slot) in self.terrain[..count].iter_mut().enumerate() {
-                    let x = key.x + (i % usize::from(key.cols)) as u16;
-                    let y = key.y + (i / usize::from(key.cols)) as u16;
-                    if let (Some(base), Some(now)) = (surface.baseline_tile(x,y), surface.tile(x,y))
-                        && let Some(id) = crate::surface_overlay::visible_tile(base, now)
-                    {
-                        *slot = id;
-                    }
-                }
-            }
-            // Read the same post-Lab material when a shore neighbour is just
-            // outside the viewport; pan/zoom boundaries must not change style.
-            let terrain_state = &self.terrain_state;
             let surface = self.surface.as_ref();
-            crate::shoreline_atlas::decorate(terrain_state.seed(),key.x,key.y,key.cols,key.rows,
-                &mut self.terrain[..count], |x,y| {
-                    if let Some(region)=surface {
-                        if let (Some(base),Some(now))=(region.baseline_tile(x,y),region.tile(x,y)) {
-                            if let Some(id)=crate::surface_overlay::visible_tile(base,now) {
-                                return Some(id);
-                            }
-                        }
-                    }
-                    terrain_state.biome_at(x,y).map(climate_view::atlas_id)
-                });
-            crate::terrain_atlas::apply_terrain_display_variants(
-                self.terrain_state.seed(), key.x, key.y, key.cols, &mut self.terrain[..count],
+            crate::surface_overlay::decorate_viewport(
+                &self.terrain_state, viewport, &mut self.terrain[..count], |x, y| {
+                    let surface = surface?;
+                    crate::surface_overlay::visible_tile(surface.baseline_tile(x, y)?, surface.tile(x, y)?)
+                },
             );
             self.composited_surface_revision = self.surface_revision;
             self.data_revision = next_revision;

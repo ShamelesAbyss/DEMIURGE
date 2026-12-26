@@ -65,6 +65,26 @@ fn exposed_ground(x: usize, y: usize, grain: u8, ash: bool) -> [u8; 4] {
     [color[0], color[1], color[2], 255]
 }
 
+/// One native display path for direct material IDs, neighbouring shore cells
+/// outside the viewport, and the subsequent per-cell art variants.
+pub(crate) fn decorate_viewport(
+    terrain: &demiurge_core::terrain_edits::TerrainEdits,
+    viewport: crate::world_camera::WorldViewport,
+    tiles: &mut [i16],
+    overlay: impl Fn(u16, u16) -> Option<i16>,
+) {
+    let (x, y, cols, rows) = (viewport.offset_x, viewport.offset_y, viewport.cols, viewport.rows);
+    for (i, slot) in tiles.iter_mut().enumerate() {
+        let tx = x + (i % usize::from(cols)) as u16;
+        let ty = y + (i / usize::from(cols)) as u16;
+        if let Some(id) = overlay(tx, ty) { *slot = id; }
+    }
+    crate::shoreline_atlas::decorate(terrain.seed(), x, y, cols, rows, tiles, |tx, ty| {
+        overlay(tx, ty).or_else(|| terrain.biome_at(tx, ty).map(atlas_id))
+    });
+    crate::terrain_atlas::apply_terrain_display_variants(terrain.seed(), x, y, cols, tiles);
+}
+
 /// Patterned opaque texture cells for burning, ash and cooled lava. The
 /// normal biome painter's footprints and all other atlas space are untouched.
 pub fn compose(rgba: &mut [u8]) -> bool {

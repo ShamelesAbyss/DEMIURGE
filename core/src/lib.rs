@@ -11,6 +11,8 @@ pub mod sim_clock;
 pub mod terrain_edits;
 pub mod surface_dynamics;
 pub mod surface_region;
+#[cfg(feature = "regional-pilot")]
+pub mod surface_registry;
 pub mod wildlife_grid;
 mod snapshot;
 pub use snapshot::SnapshotError;
