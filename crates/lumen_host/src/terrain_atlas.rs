@@ -222,6 +222,10 @@ fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
     }
 }
 
+pub(crate) fn sand_pixel(x: usize, y: usize) -> [u8;3] {
+    pixel(Terrain::Sand,x,y)
+}
+
 /// Composes the nine semantic terrain cells (32–40) and forest display variants (44–46).
 /// Each footprint is a 24×24 tile plus two pixels of nearest-edge extrusion.
 /// The caller supplies the packed RGBA 448×420 buffer; all other atlas

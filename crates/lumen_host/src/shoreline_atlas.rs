@@ -1,0 +1,155 @@
+//! Native presentation-only wet sand on a real sand–shallow boundary.
+//! Hydraulic water tiles themselves remain exactly IDs 32 and 33.
+
+use crate::{ATLAS_BYTES, ATLAS_HEIGHT, ATLAS_WIDTH, PADDING, STRIDE, TILE, terrain_atlas};
+
+pub(crate) const SAND_ID: i16 = 34;
+pub(crate) const SHALLOW_ID: i16 = 33;
+pub const SHORE_ATLAS_FIRST_ID: i16 = 62;
+pub const SHORE_ATLAS_LAST_ID: i16 = 69;
+pub const fn is_shore(id: i16) -> bool { id >= SHORE_ATLAS_FIRST_ID && id <= SHORE_ATLAS_LAST_ID }
+
+const DIRS: [(i16,i16);4] = [(0,-1),(1,0),(0,1),(-1,0)];
+const SHEETS: [([usize; 7], [usize; 7]); 2] = [
+    ([1,2,6,9,15,17,20],[2,3,4,3,2,3,2]),
+    ([0,5,7,12,14,18,22],[3,2,3,4,4,3,2]),
+];
+
+fn shade(x: usize, y: usize, direction: usize, profile: usize) -> [u8;3] {
+    let (along, d)=match direction {
+        0=>(x,y), 1=>(y,TILE-1-x), 2=>(TILE-1-x,TILE-1-y), _=>(TILE-1-y,x)
+    };
+    let base=terrain_atlas::sand_pixel(x,y);
+    // A shallow cold-reflected boundary, then a darker damp band softening
+    // into the original sand. Resolve the material curve at native pixel steps.
+    let span=5+(along/6+profile)%3;
+    if d>=span { return base; }
+    let dark=terrain_atlas::blend(base,[54,75,61],((span-d)*162/span) as i32);
+    let (flecks,steps)=SHEETS[profile];
+    if d==0 {
+        // Narrow contact tint, broken every few pixels rather than outlining
+        // the entire shoreline with a solid white line.
+        terrain_atlas::blend(dark,[142,158,123],if (along+profile)%7<=3 { 105 } else { 66 })
+    } else if flecks.into_iter().zip(steps).any(|(p,q)| p==along && q==d) {
+        terrain_atlas::blend(dark,[203,201,151],112)
+    } else {
+        dark
+    }
+}
+
+pub(crate) fn compose(rgba: &mut [u8]) -> bool {
+    if rgba.len()!=ATLAS_BYTES { return false; }
+    let cols=ATLAS_WIDTH/STRIDE;
+    debug_assert!((SHORE_ATLAS_LAST_ID as usize/cols+1)*STRIDE<=ATLAS_HEIGHT);
+    for id in SHORE_ATLAS_FIRST_ID..=SHORE_ATLAS_LAST_ID {
+        let n=(id-SHORE_ATLAS_FIRST_ID) as usize;
+        let x0=id as usize%cols*STRIDE;
+        let y0=id as usize/cols*STRIDE;
+        for ay in 0..STRIDE {
+            for ax in 0..STRIDE {
+                let x=ax.saturating_sub(PADDING).min(TILE-1);
+                let y=ay.saturating_sub(PADDING).min(TILE-1);
+                let [r,g,b]=shade(x,y,n/2,n%2);
+                let offset=((y0+ay)*ATLAS_WIDTH+x0+ax)*4;
+                rgba[offset..offset+4].copy_from_slice(&[r,g,b,255]);
+            }
+        }
+    }
+    true
+}
+
+fn profile_seed(seed: u64,x: u16,y: u16) -> u64 {
+    let mut n=(seed ^ u64::from(x).wrapping_mul(0xd6e8_feb8_6659_fd93)
+        ^ u64::from(y).wrapping_mul(0xa076_1d64_78bd_642f)).wrapping_add(0xe703_7ed1_a0b4_28db);
+    n=(n^(n>>32)).wrapping_mul(0xe703_7ed1_a0b4_28db);
+    n^(n>>31)
+}
+
+/// The main slice contains final authoritative atlas IDs before presentation.
+/// Replace only sand that has an adjacent shallow tile. At viewport edges,
+/// `outside` must retrieve the same authoritative state as the main packet.
+/// Variants are written in place; neither they nor sand can satisfy SHALLOW_ID.
+pub(crate) fn decorate(
+    seed: u64,x0: u16,y0: u16,cols: u16,rows: u16,ids: &mut [i16],
+    mut outside: impl FnMut(u16,u16)->Option<i16>,
+) {
+    let w=usize::from(cols);
+    let h=usize::from(rows);
+    debug_assert!(w>0 && h>0 && ids.len()==w*h);
+    for i in 0..ids.len() {
+        if ids[i]!=SAND_ID { continue; }
+        let a=(i%w) as i16;
+        let b=(i/w) as i16;
+        let x=x0+a as u16;
+        let y=y0+b as u16;
+        let n=profile_seed(seed,x,y);
+        let start=(n>>62) as usize;
+        let profile=((n>>61)&1) as i16;
+        for offset in 0..4 {
+            let d=(start+offset)%4;
+            let (dx,dy)=DIRS[d];
+            let (col,row)=(a+dx,b+dy);
+            let neighbour=if col>=0 && row>=0 && (col as usize)<w && (row as usize)<h {
+                Some(ids[row as usize*w+col as usize])
+            } else {
+                x.checked_add_signed(dx).zip(y.checked_add_signed(dy))
+                    .and_then(|(nx,ny)|outside(nx,ny))
+            };
+            if neighbour==Some(SHALLOW_ID) {
+                ids[i]=SHORE_ATLAS_FIRST_ID+d as i16*2+profile;
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_slots_62_through_69_written_opaque_and_with_extruded_gutters() {
+        let mut a=vec![128;ATLAS_BYTES];
+        let cols=ATLAS_WIDTH/STRIDE;
+        assert!(compose(&mut a));
+        for y in 0..ATLAS_HEIGHT {
+            for x in 0..ATLAS_WIDTH {
+                let o=(y*ATLAS_WIDTH+x)*4;
+                let k=(y/STRIDE*cols+x/STRIDE) as i16;
+                if is_shore(k) {
+                    let tx=x/STRIDE*STRIDE + (x%STRIDE).clamp(PADDING,PADDING+TILE-1);
+                    let ty=y/STRIDE*STRIDE + (y%STRIDE).clamp(PADDING,PADDING+TILE-1);
+                    let p=(ty*ATLAS_WIDTH+tx)*4;
+                    assert_eq!(&a[o..o+4],&a[p..p+4]);
+                    assert_eq!(a[o+3],255);
+                } else {
+                    assert_eq!(&a[o..o+4],&[128;4]);
+                }
+            }
+        }
+        let b=a.clone();
+        assert!(compose(&mut a));
+        assert_eq!(a,b);
+        assert!(!compose(&mut a[1..]));
+        assert_eq!(a,b);
+    }
+
+    #[test]
+    fn coastline_only_decorates_sand_directly_touching_shallow_and_keeps_water_ids() {
+        let x=36;
+        let y=24;
+        for d in 0..4 {
+            let (dx,dy)=DIRS[d];
+            let mut a=[SAND_ID];
+            decorate(5,x,y,1,1,&mut a,|nx,ny| {
+                (nx==x.checked_add_signed(dx).unwrap() && ny==y.checked_add_signed(dy).unwrap())
+                    .then_some(SHALLOW_ID)
+            });
+            assert_eq!((a[0]-SHORE_ATLAS_FIRST_ID)/2,d as i16);
+        }
+        let mut a=[32,34,40,34,33,36,41];
+        decorate(5,6,8,7,1,&mut a,|_,_|None);
+        assert_eq!([a[0],a[1],a[2],a[4],a[5],a[6]],[32,34,40,33,36,41]);
+        assert!(is_shore(a[3]));
+    }
+}
