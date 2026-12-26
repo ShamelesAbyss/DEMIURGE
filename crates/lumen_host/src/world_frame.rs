@@ -77,7 +77,10 @@ pub struct PreparedRestore {
 impl PreparedRestore {
     pub(crate) fn decode(snapshot: &[u8]) -> Option<Self> {
         let restored = settlement_snapshot::restore(snapshot).ok()?;
-        let validated = restored.lab;
+        Self::from_lab(restored.lab, restored.camp)
+    }
+
+    pub(crate) fn from_lab(validated: lab_snapshot::RestoredLab, camp: Option<Settlement>) -> Option<Self> {
         let (surface, wildlife, camera) = match validated.experiment {
             Some((region, grid)) => {
                 let wildlife = crate::region_wildlife::RegionWildlife::restore(grid, &region)?;
@@ -87,7 +90,7 @@ impl PreparedRestore {
             }
             None => (None, None, None),
         };
-        Some(Self { terrain: validated.terrain, surface, wildlife, camp: restored.camp, camera })
+        Some(Self { terrain: validated.terrain, surface, wildlife, camp, camera })
     }
 }
 
@@ -205,6 +208,17 @@ impl WorldView {
             return None;
         }
         Some(world_codec::encode_resident_seed(self.terrain_state.seed()))
+    }
+
+    pub(crate) fn snapshot_unoccupied_resident_world(&self) -> Option<Vec<u8>> {
+        if !self.resident_trial || self.camp.is_some() { return None; }
+        let exact = match (&self.surface, &self.wildlife) {
+            (None,None) => self.terrain_state.snapshot(),
+            (Some(region),Some(wildlife)) =>
+                lab_snapshot::snapshot(&self.terrain_state, region, wildlife.grid()).ok()?,
+            _ => return None,
+        };
+        world_codec::encode_unoccupied_resident_world(&exact).ok()
     }
 
     pub fn snapshot_resident_trial(&self) -> Option<Vec<u8>> {

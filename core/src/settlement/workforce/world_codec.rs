@@ -1,6 +1,7 @@
 //! Detached whole-world workforce saves; never read by the live Android host.
 use super::{Workforce, WorkforceBytesError, MAX_WORKFORCE_BYTES};
 use crate::{
+    lab_snapshot::{self, LabSnapshotError, RestoredLab, MAX_LAB_SNAPSHOT_BYTES},
     settlement_snapshot::{self, WorldSnapshotError, MAX_WORLD_SNAPSHOT_BYTES},
     surface_region::SurfaceRegion,
     terrain_edits::{TerrainEdits, terrain_edit_snapshot::crc32},
@@ -32,6 +33,51 @@ pub fn decode_resident_seed(bytes: &[u8]) -> Option<u64> {
     let expected = u32::from_le_bytes(bytes[12..].try_into().ok()?);
     if crc32(&bytes[..12]) != expected { return None; }
     Some(u64::from_le_bytes(bytes[4..12].try_into().ok()?))
+}
+
+const UNOCCUPIED_MAGIC: &[u8; 4] = b"DRU1";
+const UNOCCUPIED_HEADER: usize = 8;
+pub const MAX_UNOCCUPIED_RESIDENT_BYTES: usize = UNOCCUPIED_HEADER + MAX_LAB_SNAPSHOT_BYTES + CRC;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnoccupiedResidentBytesError {
+    Envelope,
+    Integrity,
+    Lab(LabSnapshotError),
+}
+
+fn unoccupied_lab(bytes: &[u8]) -> Result<RestoredLab, UnoccupiedResidentBytesError> {
+    use UnoccupiedResidentBytesError as E;
+    if !matches!(bytes.get(..4), Some(b"DME1" | b"DME2")) {
+        return Err(E::Envelope);
+    }
+    lab_snapshot::restore(bytes).map_err(E::Lab)
+}
+
+/// Preserve exact, already-supported camp-absent checkpoint bytes.
+pub fn encode_unoccupied_resident_world(bytes: &[u8]) -> Result<Vec<u8>, UnoccupiedResidentBytesError> {
+    if bytes.len() > MAX_LAB_SNAPSHOT_BYTES { return Err(UnoccupiedResidentBytesError::Envelope); }
+    unoccupied_lab(bytes)?;
+    let mut out = Vec::with_capacity(UNOCCUPIED_HEADER + bytes.len() + CRC);
+    out.extend_from_slice(UNOCCUPIED_MAGIC);
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out.extend_from_slice(&crc32(&out).to_le_bytes());
+    Ok(out)
+}
+
+pub fn decode_unoccupied_resident_world(bytes: &[u8]) -> Result<RestoredLab, UnoccupiedResidentBytesError> {
+    use UnoccupiedResidentBytesError as E;
+    if !(UNOCCUPIED_HEADER + 4 + CRC..=MAX_UNOCCUPIED_RESIDENT_BYTES).contains(&bytes.len())
+        || !bytes.starts_with(UNOCCUPIED_MAGIC)
+    {
+        return Err(E::Envelope);
+    }
+    let end = bytes.len() - CRC;
+    let payload_len = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    if payload_len != end - UNOCCUPIED_HEADER { return Err(E::Envelope); }
+    if crc32(&bytes[..end]) != u32::from_le_bytes(bytes[end..].try_into().unwrap()) { return Err(E::Integrity); }
+    unoccupied_lab(&bytes[UNOCCUPIED_HEADER..end])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
