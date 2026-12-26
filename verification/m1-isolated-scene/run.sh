@@ -64,11 +64,13 @@ final class LumenClient {
     static int starts;
     final IBinder binder = new IBinder() {};
     private final Listener listener;
-    private long s, t;
+    long s, t;
+    SurfaceView parent;
+    int width,height;
     int stopCount, startedWidth, startedHeight;
     LumenClient(Context c, RendererFrameMailbox m, Listener listener) { this.listener = listener; }
     boolean start(SurfaceView v, int w, int h, long session, long ticket) {
-        starts++; newest = this; s = session; t = ticket;
+        starts++; newest = this; s = session; t = ticket; parent=v;
         startedWidth = w; startedHeight = h;
         return true;
     }

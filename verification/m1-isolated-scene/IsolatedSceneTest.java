@@ -17,6 +17,12 @@ public final class IsolatedSceneTest {
         @Override public void failed(String why) { failure = why; }
     }
 
+    static final class Hold implements IsolatedScene.RestoreHold {
+        int ready, timedOut;
+        @Override public void ready() { ready++; }
+        @Override public void timedOut() { timedOut++; }
+    }
+
     private static IsolatedScene start(Observer observer) {
         IsolatedScene s = new IsolatedScene(new Context(), new SurfaceView(), observer);
         s.surfaceSize(700, 850);
@@ -121,6 +127,77 @@ public final class IsolatedSceneTest {
         assert !afterDeath.offer(FRAME); // No proof on the replacement yet.
         afterDeath.close();
         LumenClient.newest.event(DEATH, 0, 0, 0);
+        // Exercise the production restore gate with the same parent view.
+        Observer restoration = new Observer();
+        IsolatedScene restore = start(restoration);
+        LumenClient prior = LumenClient.newest;
+        prior.event(ATTACHED, 6, 0, 30);
+        assert restore.offer(FRAME);
+        prior.event(PRESENT, 6, 1, 31);
+        int oldStarts = LumenClient.starts;
+        Hold held = new Hold();
+        assert restore.beginRestoreHold(held);
+        assert !restore.beginRestoreHold(new Hold());
+        assert prior.stopCount == 1 && held.ready == 0 && !restore.offer(FRAME);
+        restore.releaseRestoreHold(); // Can't release before the worker dies.
+        restore.activityState(false, true);
+        restore.activityState(true, true);
+        restore.surfaceSize(900, 750);
+        prior.event(PRESENT, 6, 1, 32);
+        prior.asBinder(new android.os.IBinder() {}, DEATH, 0, 0, 0);
+        assert held.ready == 0 && LumenClient.starts == oldStarts && restoration.presented == 1;
+        prior.event(DEATH, 0, 0, 0);
+        assert held.ready == 1 && !restore.offer(FRAME);
+        assert LumenClient.starts == oldStarts;
+        restore.surfaceSize(950, 800); // Later geometry while a disk transaction holds rebind.
+        Handler.drain();
+        assert held.timedOut == 0 && LumenClient.starts == oldStarts;
+        restore.releaseRestoreHold();
+        LumenClient next = LumenClient.newest;
+        assert LumenClient.starts == oldStarts + 1 && next.parent == prior.parent
+            && next.startedWidth == 950 && next.startedHeight == 800;
+        assert next.s != prior.s && next.t != prior.t;
+        prior.event(ATTACHED, 8, 0, 50);
+        assert !restore.offer(FRAME);
+        next.event(ATTACHED, 1, 0, 0);
+        assert restore.offer(FRAME);
+        prior.event(PRESENT, 6, 1, 60);
+        assert restoration.presented == 1;
+        next.event(PRESENT, 1, 1, 1);
+        assert restoration.presented == 2;
+        // Delayed readiness from the retired worker must not disarm
+        // the now-live replacement or satisfy its next outstanding draw.
+        final int newArmed = restoration.armed;
+        assert restore.offer(FRAME);
+        prior.event(ATTACHED, 6, 0, 500);
+        prior.event(REARMED, 6, 0, 501);
+        prior.event(PRESENT, 6, 1, 502);
+        assert restoration.armed == newArmed && restoration.presented == 2
+            && !restore.offer(FRAME);
+        next.event(PRESENT, 1, 1, 2);
+        assert restoration.presented == 3 && restore.offer(FRAME);
+        restore.close();
+        next.event(DEATH, 0, 0, 0);
+
+        Observer timeout = new Observer();
+        IsolatedScene aborted = start(timeout);
+        LumenClient late = LumenClient.newest;
+        late.event(ATTACHED, 11, 0, 0);
+        final int beforeTimeout = LumenClient.starts;
+        Hold timed = new Hold();
+        assert aborted.beginRestoreHold(timed);
+        Handler.drain();
+        assert timed.timedOut == 1 && timed.ready == 0 && timeout.failure == null;
+        assert !aborted.beginRestoreHold(new Hold());
+        assert LumenClient.starts == beforeTimeout && !aborted.offer(FRAME);
+        aborted.surfaceSize(1200, 800);
+        late.event(FAILED, 0, 0, 0);
+        late.event(DEATH, 0, 0, 0);
+        assert timed.ready == 0 && LumenClient.starts == beforeTimeout + 1;
+        assert LumenClient.newest.parent == late.parent && LumenClient.newest.startedWidth == 1200;
+        aborted.close();
+        LumenClient.newest.event(DEATH, 0, 0, 0);
+
         System.out.println("IsolatedScene: foreground gates, stale proof, coalesced resize, exact death, recovery budget and lease passed.");
     }
 }
