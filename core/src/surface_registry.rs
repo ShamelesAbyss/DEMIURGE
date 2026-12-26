@@ -12,6 +12,10 @@ use crate::{
 /// Hard limit: 16 × 32 × 32 physical cells; no camera dependency, eviction,
 /// retries that allocate, or full-world dense backing.
 pub const MAX_ACTIVE_SURFACE_REGIONS: usize = 16;
+/// Separate, hard-capped frozen page budget. Sparse by region, not per cell.
+pub const MAX_DORMANT_SURFACE_REGIONS: usize = 32;
+mod dormant;
+pub use dormant::DORMANT_SURFACE_PAGE_BYTES;
 type Point = (u16, u16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +23,8 @@ pub enum RegistryError {
     OutOfWorld,
     SeedMismatch,
     Capacity,
+    DormantCapacity,
+    DormantRequiresReload,
     TickExhausted,
     InvalidCheckpoint,
 }
@@ -40,6 +46,9 @@ pub struct SurfaceRegistryState {
     pub epoch: u64,
     /// Strict row-major origin order (top then left).
     pub regions: Vec<SurfaceRegionState>,
+    /// Bounded OMDP pages, also in strict row-major origin order. The typed
+    /// envelope is not wired to the active game's DME save format.
+    pub dormant_pages: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +57,7 @@ pub struct SurfaceRegistry {
     epoch: u64,
     // Keys are (top, left), so lexicographic order is row-major.
     active: BTreeMap<Point, SurfaceRegion>,
+    dormant: BTreeMap<Point, Vec<u8>>,
 }
 
 fn owner(x: u16, y: u16) -> Point {
@@ -56,7 +66,7 @@ fn owner(x: u16, y: u16) -> Point {
 
 impl SurfaceRegistry {
     pub fn new(seed: u64) -> Self {
-        Self { seed, epoch: 0, active: BTreeMap::new() }
+        Self { seed, epoch: 0, active: BTreeMap::new(), dormant: BTreeMap::new() }
     }
 
     /// Explicit activation only. Duplicate activation is idempotent and
@@ -72,10 +82,46 @@ impl SurfaceRegistry {
         if self.active.contains_key(&k) {
             return Ok(false);
         }
+        if self.dormant.contains_key(&k) {
+            return Err(RegistryError::DormantRequiresReload);
+        }
         if self.active.len() == MAX_ACTIVE_SURFACE_REGIONS {
             return Err(RegistryError::Capacity);
         }
         let region = SurfaceRegion::new(terrain, x, y).ok_or(RegistryError::OutOfWorld)?;
+        self.active.insert(k, region);
+        Ok(true)
+    }
+
+    /// Move a live patch into a single, bounded frozen page. A frozen patch
+    /// has no live grid, does not tick and cannot accept ordinary edits.
+    pub fn unload(&mut self, x: u16, y: u16) -> Result<bool, RegistryError> {
+        if x > MAX_COORD || y > MAX_COORD { return Err(RegistryError::OutOfWorld); }
+        let k = owner(x, y);
+        let Some(region) = self.active.get(&k) else { return Ok(false) };
+        if self.dormant.len() == MAX_DORMANT_SURFACE_REGIONS {
+            return Err(RegistryError::DormantCapacity);
+        }
+        let page = dormant::encode(self.seed, self.epoch, &region.checkpoint());
+        self.active.remove(&k);
+        self.dormant.insert(k, page);
+        Ok(true)
+    }
+
+    /// Reopen original painted baseline and frozen cells, without simulating
+    /// elapsed dormant ticks or re-sampling current terrain paint.
+    pub fn reload(&mut self, x: u16, y: u16) -> Result<bool, RegistryError> {
+        if x > MAX_COORD || y > MAX_COORD { return Err(RegistryError::OutOfWorld); }
+        let k = owner(x, y);
+        let Some(page) = self.dormant.get(&k) else { return Ok(false) };
+        if self.active.len() == MAX_ACTIVE_SURFACE_REGIONS {
+            return Err(RegistryError::Capacity);
+        }
+        let region = dormant::decode(page, self.seed, self.epoch)?;
+        if owner(region.origin().0, region.origin().1) != k || self.active.contains_key(&k) {
+            return Err(RegistryError::InvalidCheckpoint);
+        }
+        self.dormant.remove(&k);
         self.active.insert(k, region);
         Ok(true)
     }
@@ -93,6 +139,7 @@ impl SurfaceRegistry {
             seed: self.seed,
             epoch: self.epoch,
             regions: self.active.values().map(SurfaceRegion::checkpoint).collect(),
+            dormant_pages: self.dormant.values().cloned().collect(),
         }
     }
 
@@ -102,6 +149,9 @@ impl SurfaceRegistry {
     pub fn from_checkpoint(saved: &SurfaceRegistryState) -> Result<Self, RegistryError> {
         if saved.regions.len() > MAX_ACTIVE_SURFACE_REGIONS {
             return Err(RegistryError::Capacity);
+        }
+        if saved.dormant_pages.len() > MAX_DORMANT_SURFACE_REGIONS {
+            return Err(RegistryError::DormantCapacity);
         }
         let mut attempt = Self::new(saved.seed);
         attempt.epoch = saved.epoch;
@@ -115,6 +165,17 @@ impl SurfaceRegistry {
             let region = SurfaceRegion::from_checkpoint(saved.seed, state)
                 .ok_or(RegistryError::InvalidCheckpoint)?;
             attempt.active.insert(key, region);
+        }
+        let mut prior = None;
+        for page in &saved.dormant_pages {
+            let region = dormant::decode(page, saved.seed, saved.epoch)?;
+            let (x, y) = region.origin();
+            let key = owner(x, y);
+            if prior.is_some_and(|p| p >= key) || attempt.active.contains_key(&key) {
+                return Err(RegistryError::InvalidCheckpoint);
+            }
+            prior = Some(key);
+            attempt.dormant.insert(key, page.clone());
         }
         Ok(attempt)
     }
@@ -313,5 +374,119 @@ mod tests {
         let before=restored.clone();
         assert_eq!(restored.step(Weather::default()),Err(RegistryError::TickExhausted));
         assert_eq!(restored,before);
+    }
+}
+
+#[cfg(test)]
+mod dormant_tests {
+    use super::*;
+    use crate::{biome_field::Biome, terrain_edits::terrain_edit_snapshot::crc32};
+
+    #[test]
+    fn unloaded_neighbor_freezes_and_rejoins_shared_hydrology() {
+        let mut t = TerrainEdits::new(1);
+        // Actual seeded terrain: choose a seam point whose unique downhill
+        // minimum is across the seam, never synthetic native/app state.
+        for y in 0..32 { t.paint((0..64).map(|x| (x, y)), Biome::Sand).unwrap(); }
+        let mut r = SurfaceRegistry::new(1);
+        r.activate(&t, 0, 0).unwrap();
+        r.activate(&t, 32, 0).unwrap();
+        let ((sx, sy), (dx, dy)) = (1..31u16).find_map(|y| {
+            [((31, y), (32, y)), ((32, y), (31, y))].into_iter().find(|&((sx,sy),(dx,dy))| {
+                let dst = r.tile(dx,dy).unwrap().elevation;
+                r.tile(sx,sy).unwrap().elevation > dst && [(sx-1,sy),(sx+1,sy),(sx,sy-1),(sx,sy+1)].into_iter()
+                    .filter(|&p| p != (dx,dy)).all(|(x,y)|r.tile(x,y).unwrap().elevation > dst)
+            })
+        }).expect("fixed seeded seam");
+        let frozen = *r.tile(dx, dy).unwrap();
+        r.inject(sx, sy, SurfaceInput::Water, 64).unwrap();
+        assert_eq!(r.unload(dx, dy), Ok(true));
+        assert_eq!(r.unload(dx, dy), Ok(false));
+        assert_eq!(r.inject(dx, dy, SurfaceInput::Water, 23), None);
+        // Paint after freeze is not a replacement baseline.
+        t.paint([(dx, dy)], Biome::Forest).unwrap();
+        assert_eq!(r.activate(&t, dx, dy), Err(RegistryError::DormantRequiresReload));
+        for _ in 0..4 {
+            let tick = r.step(Weather::default()).unwrap();
+            assert_eq!((tick.regions_stepped, tick.cross_region_water), (1, 0));
+            assert_eq!(tick.total.water_before, tick.total.water_after);
+            assert_eq!(r.tile(dx, dy), None);
+        }
+        let saved = r.checkpoint();
+        assert_eq!(saved.dormant_pages.len(), 1);
+        assert_eq!(saved.dormant_pages[0].len(), DORMANT_SURFACE_PAGE_BYTES);
+        let mut restored=SurfaceRegistry::from_checkpoint(&saved).unwrap();
+        assert_eq!(restored.checkpoint(), saved);
+        for lane in [&mut r, &mut restored] {
+            assert_eq!(lane.reload(dx, dy), Ok(true));
+            assert_eq!(lane.reload(dx, dy), Ok(false));
+            assert_eq!(lane.tile(dx, dy), Some(&frozen));
+            assert_eq!(lane.active[&owner(dx, dy)].tick_count(), 0);
+            lane.inject(sx, sy, SurfaceInput::Water, 32).unwrap();
+        }
+        let tick = r.step(Weather::default()).unwrap();
+        assert_eq!((tick.regions_stepped, tick.cross_region_water), (2, 32));
+        assert_eq!(tick.total.water_before, tick.total.water_after);
+        assert_eq!(r.tile(dx, dy).unwrap().water, 32);
+        assert_eq!(restored.step(Weather::default()), Ok(tick));
+        assert_eq!(restored, r);
+    }
+
+    fn repaired_crc(bytes:&mut [u8]){
+        let end = bytes.len()-4;
+        let replacement = crc32(&bytes[..end]).to_le_bytes();
+        bytes[end..].copy_from_slice(&replacement);
+    }
+
+    #[test]
+    fn malformed_dormant_pages_and_conflicting_ownership_are_rejected() {
+        let t=TerrainEdits::new(42);
+        let mut r=SurfaceRegistry::new(42);
+        for x in [0,32,64] { r.activate(&t,x,0).unwrap(); }
+        let initial=r.checkpoint();
+        r.unload(32,0).unwrap();
+        r.unload(64,0).unwrap();
+        let good=r.checkpoint();
+        for n in [0,1,35,36,1023,DORMANT_SURFACE_PAGE_BYTES-1] {
+            let mut bad=good.clone();
+            bad.dormant_pages[0].truncate(n);
+            assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        }
+        for (off,new) in [(4,2),(6,1),(8,43),(16,31),(17,2),(20,1),(28,1),(36,255),(45,2)] {
+            let mut bad=good.clone();
+            bad.dormant_pages[0][off]=new;
+            repaired_crc(&mut bad.dormant_pages[0]);
+            assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint),"{off} {new}");
+        }
+        let mut bad=good.clone();
+        bad.dormant_pages[0][42]^=1;
+        assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        let mut bad=good.clone(); bad.dormant_pages.swap(0,1);
+        assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        let mut bad=good.clone(); bad.dormant_pages[1]=bad.dormant_pages[0].clone();
+        assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        let mut bad=good.clone(); bad.regions=initial.regions;
+        assert_eq!(SurfaceRegistry::from_checkpoint(&bad),Err(RegistryError::InvalidCheckpoint));
+        assert_eq!(r.checkpoint(),good);
+    }
+
+    #[test]
+    fn allocation_caps_and_failure_preserve_the_single_owner() {
+        let t=TerrainEdits::new(84);
+        let mut r=SurfaceRegistry::new(84);
+        for n in 0..MAX_DORMANT_SURFACE_REGIONS {
+            let (x,y)=((n%16) as u16*32,(n/16) as u16*32);
+            r.activate(&t,x,y).unwrap();
+            assert_eq!(r.unload(x,y),Ok(true));
+        }
+        for x in 0..16 { r.activate(&t,x*32,64).unwrap(); }
+        let old=r.checkpoint();
+        assert_eq!(r.reload(0,0),Err(RegistryError::Capacity));
+        assert_eq!(r.unload(0,64),Err(RegistryError::DormantCapacity));
+        assert_eq!(r.reload(512,64),Err(RegistryError::OutOfWorld));
+        assert_eq!(r.checkpoint(),old);
+        let t=r.step(Weather::default()).unwrap();
+        assert_eq!(t.regions_stepped,16);
+        assert_eq!(r.checkpoint().dormant_pages,old.dormant_pages);
     }
 }
