@@ -25,7 +25,7 @@ std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
 std::int32_t dm_world_tap(DmWorld*, std::int32_t, std::int32_t, float, float);
-std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t);
+std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
 std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
 std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
 std::int32_t dm_make_world_atlas(std::uint8_t*, std::int32_t);
@@ -35,7 +35,7 @@ namespace {
 constexpr std::int32_t kAtlasWidth = 448;
 constexpr std::int32_t kAtlasHeight = 420;
 constexpr std::int32_t kAtlasBytes = 4 * kAtlasWidth * kAtlasHeight;
-constexpr std::int32_t kHudBudget = 512;
+constexpr std::int32_t kHudBudget = 1024;
 constexpr std::int32_t kMaxSnapshot = 81952;
 constexpr jint kSkyTop = -15592166; // opaque #12151a
 constexpr jint kSkyHorizon = -14934225; // opaque #1c1f2f
@@ -152,7 +152,7 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_draw(JNIEnv*, jclass, jlong ha
     const bool dirty = packet.revision != host->submitted_revision;
     host->submitted_revision = packet.revision;
     const auto count_hud = dm_world_toolbar(host->world, host->width, host->height,
-                                            host->hud.data(), kHudBudget);
+                                            host->hud.data(), host->hud_flags.data(), kHudBudget);
     // LUMEN copies the tile and light into its cache only when invalid. It owns
     // the worker, swapchain and presentation evidence; this is not proof that
     // the specific frame just enqueued has been presented.

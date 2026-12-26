@@ -1,0 +1,169 @@
+//! Living occupants of the opt-in Surface Lab, using its real finite state.
+use crate::{
+    fauna_atlas::{FaunaPose, FaunaSprite},
+    fauna_quad::{projected, FaunaPlacement, FAUNA_QUAD_FLAG},
+    world_camera::WorldViewport,
+};
+use demiurge_core::{
+    biome_field::Biome,
+    surface_region::{REGION_SIDE, SurfaceRegion},
+    wildlife_grid::{AnimalId, Species, WildlifeGrid, WildlifeTick, MAX_ANIMALS},
+};
+
+#[derive(Clone, Copy)]
+struct Visual {
+    id: AnimalId,
+    pose: FaunaPlacement,
+}
+
+/// The experimental patch can be uninhabitable and contain no animals.
+pub struct RegionWildlife {
+    grid: WildlifeGrid,
+    origin: (u16, u16),
+    display: Vec<Visual>,
+    previous: Vec<Visual>,
+}
+
+impl RegionWildlife {
+    pub fn new(seed: u64, region: &SurfaceRegion) -> Option<Self> {
+        let origin = region.origin();
+        let mut forage = Vec::with_capacity(usize::from(REGION_SIDE).pow(2));
+        for y in 0..REGION_SIDE {
+            for x in 0..REGION_SIDE {
+                let count = match region.baseline_biome(origin.0 + x, origin.1 + y)? {
+                    Biome::Forest => 50,
+                    Biome::Grass => 28,
+                    Biome::Hills => 6,
+                    _ => 0,
+                };
+                forage.push(count);
+            }
+        }
+        let mut grid = WildlifeGrid::new(seed, REGION_SIDE, REGION_SIDE, forage)?;
+        let area = u32::from(REGION_SIDE).pow(2);
+        let start = ((seed % u64::from(area)) as u32) % area;
+        let mut grazers = 0;
+        // Walk all cells in a seed-based permutation (odd stride, power-of-two area).
+        for i in 0..area {
+            let index = (start + i * 73) % area;
+            let x = (index % u32::from(REGION_SIDE)) as u16;
+            let y = (index / u32::from(REGION_SIDE)) as u16;
+            if grid.forage()[index as usize] > 0
+                && grid.spawn(Species::Grazer, x, y, 32, |x,y| passable(origin,region,x,y)).is_ok()
+            { grazers += 1; }
+            if grazers >= 4 { break; }
+        }
+        if grazers != 0 {
+            for i in 0..area {
+                let index = (start + area/2 + i * 109) % area;
+                let x = (index % u32::from(REGION_SIDE)) as u16;
+                let y = (index / u32::from(REGION_SIDE)) as u16;
+                if grid.animals().iter().all(|a| a.x.abs_diff(x) + a.y.abs_diff(y) >= 5)
+                    && grid.spawn(Species::Predator, x, y, 46, |x,y| passable(origin,region,x,y)).is_ok()
+                { break; }
+            }
+        }
+        let mut result = Self {
+            grid, origin, display: Vec::with_capacity(MAX_ANIMALS), previous: Vec::with_capacity(MAX_ANIMALS),
+        };
+        result.update_display();
+        Some(result)
+    }
+
+    pub fn step(&mut self, region: &SurfaceRegion) -> Option<WildlifeTick> {
+        if region.origin() != self.origin { return None; }
+        let origin = self.origin;
+        let result = self.grid.step(|x,y| passable(origin,region,x,y))?;
+        self.update_display();
+        Some(result)
+    }
+
+    fn update_display(&mut self) {
+        core::mem::swap(&mut self.display, &mut self.previous);
+        self.display.clear();
+        for a in self.grid.animals() {
+            let (x, y) = (self.origin.0 + a.x, self.origin.1 + a.y);
+            let old = self.previous.binary_search_by_key(&a.id, |v| v.id).ok().map(|i| self.previous[i]);
+            let moved = old.is_some_and(|v| (v.pose.x, v.pose.y) != (x, y));
+            let west = old.is_some_and(|v| if v.pose.x != x { x < v.pose.x } else { v.pose.west });
+            self.display.push(Visual { id: a.id, pose: FaunaPlacement {
+                x, y, west,
+                kind: match a.species { Species::Grazer => FaunaSprite::Grazer, Species::Predator => FaunaSprite::Prowler },
+                pose: if moved { FaunaPose::Walk(((self.grid.tick_count().wrapping_add(a.id.0)) % 4) as u8) } else { FaunaPose::Idle },
+            }});
+        }
+    }
+
+    pub fn emit(
+        &self, viewport: &WorldViewport, width: i32, height: i32,
+        quads: &mut [[f32;16]], flags: &mut [i32],
+    ) -> usize {
+        let cap = quads.len().min(flags.len());
+        let mut written = 0;
+        for actor in &self.display {
+            if written == cap { break; }
+            if let Some(quad) = projected(viewport, width, height, actor.pose) {
+                quads[written] = quad;
+                flags[written] = FAUNA_QUAD_FLAG;
+                written += 1;
+            }
+        }
+        written
+    }
+}
+
+fn passable(origin: (u16,u16), region: &SurfaceRegion, x: u16, y: u16) -> bool {
+    region.tile(origin.0+x,origin.1+y).is_some_and(|c| c.water <= 4 && c.lava == 0 && !c.burning)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use demiurge_core::{terrain_edits::TerrainEdits, surface_region::SurfaceInput};
+
+    #[test]
+    fn closed_habitat_spawns_deterministically_and_emits_textured_fauna() {
+        let center = (256,256);
+        let mut land = TerrainEdits::new(7);
+        for y in center.1..center.1+32 {
+            land.paint((center.0..center.0+32).map(|x|(x,y)), Biome::Forest).unwrap();
+        }
+        let mut region = SurfaceRegion::new(&land, center.0, center.1).unwrap();
+        let mut a = RegionWildlife::new(4507, &region).unwrap();
+        let mut b = RegionWildlife::new(4507, &region).unwrap();
+        assert_eq!(a.grid.animals().len(), 5);
+        assert_eq!(a.grid, b.grid);
+        let initial = a.grid.animals()[0];
+        region.inject(center.0+initial.x, center.1+initial.y, SurfaceInput::Water, 64).unwrap();
+        for _ in 0..4 {
+            assert_eq!(a.step(&region), b.step(&region));
+            assert_eq!(a.grid, b.grid);
+        }
+        let viewport = WorldViewport { offset_x: center.0, offset_y: center.1, cols: 32, rows: 32,
+                                       origin_x: 0.0, origin_y: 0.0, tile_pitch: 20. };
+        let mut quads = [[0.0;16];10];
+        let mut flags = [0;10];
+        let n = a.emit(&viewport, 640, 640, &mut quads, &mut flags);
+        assert!(n > 0);
+        assert!(flags[..n].iter().all(|flag| *flag == FAUNA_QUAD_FLAG));
+        assert!(quads[..n].iter().all(|q| q[4] != q[6]));
+    }
+
+    #[test]
+    fn default_camera_experiment_is_inhabited_on_the_real_seed() {
+        let land = TerrainEdits::new(4507);
+        let region = SurfaceRegion::new(&land, 256, 256).unwrap();
+        let wildlife = RegionWildlife::new(4507, &region).unwrap();
+        assert!(wildlife.grid.animals().iter().any(|a| a.species == Species::Grazer));
+        assert!(wildlife.grid.animals().iter().any(|a| a.species == Species::Predator));
+    }
+
+    #[test]
+    fn completely_flooded_patch_does_not_spawn_land_fauna() {
+        let mut land = TerrainEdits::new(7);
+        for y in 0..32 { land.paint((0..32).map(|x|(x,y)), Biome::DeepOcean).unwrap(); }
+        let region = SurfaceRegion::new(&land, 0, 0).unwrap();
+        let state = RegionWildlife::new(4507, &region).unwrap();
+        assert!(state.grid.animals().is_empty());
+    }
+}

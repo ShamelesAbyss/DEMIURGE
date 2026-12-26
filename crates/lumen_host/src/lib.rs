@@ -2,6 +2,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod climate_view;
+pub mod fauna_atlas;
+pub mod fauna_quad;
+pub mod region_wildlife;
 pub mod terrain_atlas;
 pub mod terrain_toolbar;
 pub mod surface_overlay;

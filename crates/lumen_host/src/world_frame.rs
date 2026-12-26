@@ -67,6 +67,7 @@ pub struct WorldView {
     terrain_state: TerrainEdits,
     composited_edit_revision: u64,
     surface: Option<SurfaceRegion>,
+    wildlife: Option<crate::region_wildlife::RegionWildlife>,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
@@ -90,6 +91,7 @@ impl WorldView {
             terrain_state: TerrainEdits::new(seed),
             composited_edit_revision: 0,
             surface: None,
+            wildlife: None,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
@@ -124,6 +126,7 @@ impl WorldView {
         let Ok(validated) = TerrainEdits::from_snapshot(snapshot) else { return false; };
         self.terrain_state = validated;
         self.surface = None;
+        self.wildlife = None;
         self.surface_revision = 0;
         self.window = None; // even equivalent revision numbers can describe different cells
         true
@@ -131,6 +134,15 @@ impl WorldView {
 
     pub(crate) fn region_origin(&self) -> Option<(u16, u16)> {
         self.surface.as_ref().map(SurfaceRegion::origin)
+    }
+
+    pub(crate) fn emit_wildlife(
+        &self, width: i32, height: i32, quads: &mut [[f32;16]], flags: &mut [i32],
+    ) -> usize {
+        match (&self.wildlife, self.viewport(width, height)) {
+            (Some(wildlife), Some(viewport)) => wildlife.emit(&viewport, width, height, quads, flags),
+            _ => 0,
+        }
     }
 
     pub(crate) fn viewport(&self, width: i32, height: i32) -> Option<WorldViewport> {
@@ -150,11 +162,14 @@ impl WorldView {
     pub(crate) fn step_surface(&mut self, x: u16, y: u16) -> Option<()> {
         let revision = self.surface_revision.checked_add(1)?;
         if self.surface.is_none() {
-            self.surface = Some(SurfaceRegion::new(&self.terrain_state, x, y)?);
+            let region = SurfaceRegion::new(&self.terrain_state, x, y)?;
+            self.wildlife = crate::region_wildlife::RegionWildlife::new(self.terrain_state.seed(), &region);
+            self.surface = Some(region);
         }
         let surface = self.surface.as_mut()?;
         if !surface.contains(x, y) { return None; }
         surface.step(Weather::default())?;
+        if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
         self.surface_revision = revision;
         Some(())
     }

@@ -30,3 +30,7 @@ releases; never commit signing keys or credentials.
 The latest source also builds a [Surface Lab](docs/M3_SURFACE_LAB.md): step a
 bounded water/lava/fire experiment directly on the terrain. It is a separate
 untested package, not the frozen terrain-tools device test.
+
+The newest source adds [wildlife](docs/M4_WILDLIFE.md) to that experiment.
+STEP advances actual forage, motion, and hunting; the renderer uses original
+code-generated grazer and prowler poses.

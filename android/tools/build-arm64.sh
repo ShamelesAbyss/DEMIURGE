@@ -90,7 +90,7 @@ need_file "$STAGE/dex/classes.dex"
 
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 4 --version-name 0.1.3-surface \
+    --version-code 5 --version-name 0.1.4-wildlife \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
@@ -99,9 +99,9 @@ printf 'EIDOLITH INFINITUM v0.3.0\nCommit: %s\nSource: https://github.com/Shamel
 touch -t 198001010000 "$STAGE/pkg/classes.dex" "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so" \
     "$STAGE/pkg/META-INF/"*.txt
 (cd "$STAGE/pkg" && zip -q -X -0 "$STAGE/base.apk" classes.dex lib/arm64-v8a/libdemiurge.so META-INF/*.txt)
-"$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/base.apk" "$STAGE/Demiurge-surface-lab-arm64-unsigned.apk"
-"$BUILD_TOOLS/zipalign" -c -P 16 4 "$STAGE/Demiurge-surface-lab-arm64-unsigned.apk"
-unzip -tq "$STAGE/Demiurge-surface-lab-arm64-unsigned.apk"
-mv "$STAGE/Demiurge-surface-lab-arm64-unsigned.apk" "$OUT/"
-printf 'Unsigned candidate: %s\n' "$OUT/Demiurge-surface-lab-arm64-unsigned.apk"
-sha256sum "$OUT/Demiurge-surface-lab-arm64-unsigned.apk"
+"$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/base.apk" "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
+"$BUILD_TOOLS/zipalign" -c -P 16 4 "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
+unzip -tq "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
+mv "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$OUT/"
+printf 'Unsigned candidate: %s\n' "$OUT/Demiurge-wildlife-arm64-unsigned.apk"
+sha256sum "$OUT/Demiurge-wildlife-arm64-unsigned.apk"

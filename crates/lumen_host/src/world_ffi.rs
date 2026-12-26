@@ -80,7 +80,7 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
     if out.is_null() || len != ATLAS_BYTES as i32 { return 0; }
     let bytes = unsafe { core::slice::from_raw_parts_mut(out, ATLAS_BYTES) };
     bytes.fill(0);
-    i32::from(compose_terrain_atlas(bytes) && crate::surface_overlay::compose(bytes))
+    i32::from(compose_terrain_atlas(bytes) && crate::surface_overlay::compose(bytes) && crate::fauna_atlas::compose_fauna_atlas(bytes))
 }
 
 /// Returns 1 for a saved biome edit, 2 for tool selection, 3 for an
@@ -121,17 +121,22 @@ pub unsafe extern "C" fn dm_world_tap(
 
 /// # Safety
 /// Non-null view must be a live readable pointer from create. Output must
-/// be initialized writable storage of quads * 16 floats, disjoint from view.
+/// be initialized writable storage of quads * 16 floats, and flags must
+/// be initialized storage of quads i32s. Both must be disjoint from view
+/// and each other.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_world_toolbar(
-    view: *const WorldView, width: i32, height: i32, out: *mut f32, quads: i32,
+    view: *const WorldView, width: i32, height: i32, out: *mut f32, flags: *mut i32, quads: i32,
 ) -> i32 {
-    if out.is_null() || !(1..=512).contains(&quads) { return 0; }
+    if out.is_null() || flags.is_null() || !(1..=1024).contains(&quads) { return 0; }
     let Some(world) = (unsafe { view.as_ref() }) else { return 0; };
     let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32;16]>(), quads as usize) };
-    // Draw the physical patch border behind the toolbar.
-    let mut used = 0;
-    if quads.len() >= 4
+    let flags = unsafe { core::slice::from_raw_parts_mut(flags, quads.len()) };
+    flags.fill(0);
+    let fauna_cap = quads.len().saturating_sub(516);
+    let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
+    // Draw the physical patch border behind the toolbar and in front of fauna.
+    if quads.len() - used >= 4
         && let Some((x, y)) = world.region_origin()
         && let Some(v) = world.viewport(width, height)
     {

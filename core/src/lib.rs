@@ -6,6 +6,7 @@ pub mod brush_mask;
 pub mod terrain_edits;
 pub mod surface_dynamics;
 pub mod surface_region;
+pub mod wildlife_grid;
 mod snapshot;
 pub use snapshot::SnapshotError;
 
