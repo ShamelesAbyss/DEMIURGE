@@ -1,7 +1,10 @@
 //! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
 
 pub const TOOLBAR_MAX_QUADS: usize = 824;
-use demiurge_core::sim_clock::SimRate;
+use demiurge_core::{biome_field::Biome, sim_clock::SimRate};
+
+/// Rendering-only sentinel: the terrain palette owns the active brush.
+pub(crate) const NO_QUICK_TOOL: u8 = u8::MAX;
 
 pub const TOOL_COUNT: u8 = 14;
 pub const ACTION_TIME: u8 = 7;
@@ -166,7 +169,7 @@ impl Writer<'_> {
 fn letter(c:u8)->[u16;7] {
     match c {
         b'A'=>[14,17,17,31,17,17,17], b'B'=>[30,17,17,30,17,17,30], b'C'=>[14,17,16,16,16,17,14], b'D'=>[30,17,17,17,17,17,30], b'E'=>[31,16,16,30,16,16,31],
-        b'F'=>[31,16,16,30,16,16,16], b'K'=>[17,18,20,24,20,18,17], b'L'=>[16,16,16,16,16,16,31],
+        b'F'=>[31,16,16,30,16,16,16], b'H'=>[17,17,17,31,17,17,17], b'K'=>[17,18,20,24,20,18,17], b'L'=>[16,16,16,16,16,16,31],
         b'N'=>[17,25,25,21,19,19,17], b'O'=>[14,17,17,17,17,17,14],
         b'P'=>[30,17,17,30,16,16,16], b'R'=>[30,17,17,30,20,18,17],
         b'S'=>[15,16,16,14,1,1,30], b'T'=>[31,4,4,4,4,4,4],
@@ -227,7 +230,7 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
 
 // The added Paint chip never splits, shifts, or overlaps an existing button.
 fn paint_chip(width: i32, height: i32, selected: u8) -> Option<Rect> {
-    if !(1..=3).contains(&selected) || width < 220 || height < 220 { return None; }
+    if (!(1..=3).contains(&selected) && selected != NO_QUICK_TOOL) || width < 220 || height < 220 { return None; }
     let l = layout(width, height)?;
     let right_power = l.buttons[usize::from(TOOL_METEOR)];
     let (x0, y0, bw, bh) = if right_power.y1 <= l.buttons[0].y0 {
@@ -245,41 +248,53 @@ pub(crate) fn hit_paint_chip(width: i32, height: i32, selected: u8, x: f32, y: f
     paint_chip(width, height, selected).is_some_and(|b| b.contains(x, y))
 }
 
-fn emit_paint_chip(b: Rect, radius: u8, writer: &mut Writer<'_>) {
+fn emit_paint_chip(b: Rect, radius: u8, biome: Option<Biome>, writer: &mut Writer<'_>) {
     writer.solid(b, AMBER);
     writer.solid(b.inset(1), BUTTON);
     let bw = b.x1 - b.x0;
     let bh = b.y1 - b.y0;
-    let upper = b"PAINT";
+    let upper: &[u8] = match biome {
+        None => b"PAINT",
+        Some(Biome::DeepOcean) => b"DEEP",
+        Some(Biome::Shallows) => b"SHOAL",
+        Some(Biome::Sand) => b"SAND",
+        Some(Biome::Grass) => b"GRASS",
+        Some(Biome::Forest) => b"FOREST",
+        Some(Biome::Hills) => b"HILLS",
+        Some(Biome::Mountain) => b"MOUNT",
+        Some(Biome::Snow) => b"SNOW",
+        Some(Biome::Lava) => b"LAVA",
+    };
+    let upper_width = upper.len() as i32 * 6 - 1;
     let label = [b'R', b'0' + radius];
     let top = b.y0 + (bh - 25) / 2;
     for (i, &ch) in upper.iter().enumerate() {
-        writer.pattern(b.x0 + (bw - 29) / 2 + i as i32 * 6, top, 1, 5, &letter(ch), LABEL);
+        writer.pattern(b.x0 + (bw - upper_width) / 2 + i as i32 * 6, top, 1, 5, &letter(ch), LABEL);
     }
     for (i, &ch) in label.iter().enumerate() {
         writer.pattern(b.x0 + (bw - 22) / 2 + i as i32 * 12, top + 11, 2, 5, &letter(ch), AMBER);
     }
 }
 
-pub(crate) fn paint_chip_quads(width: i32, height: i32, selected: u8, radius: u8) -> usize {
+pub(crate) fn paint_chip_quads(width: i32, height: i32, selected: u8, radius: u8, biome: Option<Biome>) -> usize {
     let Some(b) = paint_chip(width, height, selected) else { return 0; };
     let mut writer = Writer { out: None, count: 0 };
-    emit_paint_chip(b, radius, &mut writer);
+    emit_paint_chip(b, radius, biome, &mut writer);
     writer.count
 }
 
-pub(crate) fn compose_paint_chip(width: i32, height: i32, selected: u8, radius: u8,
+pub(crate) fn compose_paint_chip(width: i32, height: i32, selected: u8, radius: u8, biome: Option<Biome>,
     out: &mut [[f32;16]]) -> usize {
     let Some(b) = paint_chip(width, height, selected) else { return 0; };
-    if out.len() < paint_chip_quads(width, height, selected, radius) { return 0; }
+    if out.len() < paint_chip_quads(width, height, selected, radius, biome) { return 0; }
     let mut writer = Writer { out: Some(out), count: 0 };
-    emit_paint_chip(b, radius, &mut writer);
+    emit_paint_chip(b, radius, biome, &mut writer);
     writer.count
 }
 
 pub(crate) fn quad_count(width:i32,height:i32,selected:u8,rate:Option<SimRate>)->usize {
     let Some(l)=layout(width,height) else {return 0};
-    if !is_selectable(selected) {return 0;}
+    if !is_selectable(selected) && selected != NO_QUICK_TOOL {return 0;}
     let mut size=Writer {out:None,count:0};
     emit(&l,selected,rate,&mut size);
     if size.count>TOOLBAR_MAX_QUADS {0} else {size.count}
@@ -288,7 +303,7 @@ pub(crate) fn quad_count(width:i32,height:i32,selected:u8,rate:Option<SimRate>)-
 /// Returns zero and leaves the destination untouched on invalid or short input.
 pub fn compose(width:i32,height:i32,selected:u8,rate:Option<SimRate>,out:&mut [[f32;16]])->usize {
     let Some(l)=layout(width,height) else {return 0};
-    if !is_selectable(selected) {return 0;}
+    if !is_selectable(selected) && selected != NO_QUICK_TOOL {return 0;}
     let mut size=Writer {out:None,count:0};
     emit(&l,selected,rate,&mut size);
     if size.count>TOOLBAR_MAX_QUADS || out.len()<size.count {return 0;}
@@ -317,10 +332,10 @@ mod tests {
             }
             let mut a = [[0.;16];100];
             let mut b = a;
-            let n = compose_paint_chip(w,h,1,1,&mut a);
-            assert_eq!(n, paint_chip_quads(w,h,1,1));
+            let n = compose_paint_chip(w,h,1,1,None,&mut a);
+            assert_eq!(n, paint_chip_quads(w,h,1,1,None));
             assert!(n > 10);
-            let m = compose_paint_chip(w,h,1,2,&mut b);
+            let m = compose_paint_chip(w,h,1,2,None,&mut b);
             assert_ne!(&a[..n],&b[..m]);
             assert!(a[..n].iter().all(|q| q[0]>=0. && q[1]>=0. && q[2]<=w as f32 && q[3]<=h as f32));
         }
