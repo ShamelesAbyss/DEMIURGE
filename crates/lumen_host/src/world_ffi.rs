@@ -80,14 +80,15 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
     if out.is_null() || len != ATLAS_BYTES as i32 { return 0; }
     let bytes = unsafe { core::slice::from_raw_parts_mut(out, ATLAS_BYTES) };
     bytes.fill(0);
-    i32::from(compose_terrain_atlas(bytes) && crate::surface_overlay::compose(bytes) && crate::fauna_atlas::compose_fauna_atlas(bytes))
+    i32::from(compose_terrain_atlas(bytes) && crate::surface_overlay::compose(bytes) && crate::fauna_atlas::compose_fauna_atlas(bytes)
+        && crate::settlement_atlas::compose_settlement_atlas(bytes))
 }
 
 /// Returns 1 for a biome edit, 2 for tool selection, 3 for an
 /// experiment edit/step/spawn, 4 for a time-mode change, -1 when stepping
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
 /// changing time without an active patch, -4 for an out-of-lab weather
-/// tap, or 0 for no change.
+/// tap, -5 when a camp cannot be founded, or 0 for no change.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -113,6 +114,9 @@ pub unsafe extern "C" fn dm_world_tap(
     if matches!(tool, terrain_toolbar::TOOL_GRAZER | terrain_toolbar::TOOL_PROWLER) {
         let species = if tool == terrain_toolbar::TOOL_GRAZER { Species::Grazer } else { Species::Predator };
         return if world.spawn_wildlife(x, y, species).is_ok() { 3 } else { -2 };
+    }
+    if tool == terrain_toolbar::TOOL_CAMP {
+        return if world.found_camp(x, y).is_some() { 3 } else { -5 };
     }
     let weather_change = match tool {
         terrain_toolbar::TOOL_RAIN => Some(world.rain_surface(x, y)),
@@ -155,8 +159,12 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32;16]>(), quads as usize) };
     let flags = unsafe { core::slice::from_raw_parts_mut(flags, quads.len()) };
     flags.fill(0);
-    let fauna_cap = quads.len().saturating_sub(terrain_toolbar::TOOLBAR_MAX_QUADS + 4);
+    let fauna_cap = quads.len().saturating_sub(terrain_toolbar::TOOLBAR_MAX_QUADS + 8);
     let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
+    let camp_end = (used + 4).min(quads.len().saturating_sub(terrain_toolbar::TOOLBAR_MAX_QUADS + 4));
+    if camp_end > used {
+        used += world.emit_camp(width, height, &mut quads[used..camp_end], &mut flags[used..camp_end]);
+    }
     // Draw the physical patch border behind the toolbar and in front of fauna.
     if quads.len() - used >= 4
         && let Some((x, y)) = world.region_origin()
@@ -239,7 +247,7 @@ pub unsafe extern "C" fn dm_world_snapshot(
 pub unsafe extern "C" fn dm_world_restore(
     view: *mut WorldView, bytes: *const u8, len: i32,
 ) -> i32 {
-    const MAX: usize = demiurge_core::lab_snapshot::MAX_LAB_SNAPSHOT_BYTES;
+    const MAX: usize = demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
     if bytes.is_null() || len <= 0 || len as usize > MAX { return 0; }
     let Some(view) = (unsafe { view.as_mut() }) else { return 0; };
     i32::from(view.restore_edits(unsafe { core::slice::from_raw_parts(bytes, len as usize) }))
@@ -291,6 +299,78 @@ mod tests {
             bytes[0] ^= 1;
             assert_eq!(dm_world_restore(restored, bytes.as_ptr(), len), 0);
             dm_world_destroy(restored);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn camp_rain_step_and_reopen_use_the_phone_tool_and_snapshot_abi() {
+        use demiurge_core::settlement_snapshot::{restore, MAX_WORLD_SNAPSHOT_BYTES};
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        assert_eq!(MAX_WORLD_SNAPSHOT_BYTES, 98_116);
+        unsafe {
+            let view = dm_world_create();
+            let at = (W as f32 / 2.0, H as f32 / 2.0);
+            let tap = |v| dm_world_tap(v, W, H, at.0, at.1);
+            let choose = |v, id| {
+                let (x, y) = (0..H).rev().step_by(4).find_map(|y|
+                    (0..W).step_by(4).find_map(|x|
+                        (terrain_toolbar::hit(W, H, x as f32, y as f32) == Some(Some(id)))
+                            .then_some((x as f32, y as f32)))).unwrap();
+                assert_eq!(dm_world_tap(v, W, H, x, y), 2);
+            };
+            let save = |v| {
+                let mut bytes = vec![0; MAX_WORLD_SNAPSHOT_BYTES];
+                let size = dm_world_snapshot(v, bytes.as_mut_ptr(), bytes.len() as i32);
+                assert!(size > 0);
+                bytes.truncate(size as usize);
+                bytes
+            };
+            choose(view, terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(view), 3);
+            choose(view, terrain_toolbar::TOOL_CAMP);
+            assert_eq!(tap(view), 3);
+            assert_eq!(tap(view), -5);
+            choose(view, terrain_toolbar::TOOL_STEP);
+            for _ in 0..3 { assert_eq!(tap(view), 3); }
+            let dry = save(view);
+            assert!(dry.starts_with(b"DME3"));
+            let dry_camp = restore(&dry).unwrap().camp.unwrap();
+            assert_eq!(dry_camp.site(), (256, 256));
+            assert_eq!(dry_camp.ledger().food.stored, 12);
+            let mut quads = vec![0.; 16 * 1024];
+            let mut flags = vec![0; 1024];
+            assert!(dm_world_toolbar(view, W, H, quads.as_mut_ptr(), flags.as_mut_ptr(), 1024) > 0);
+            for sprite in [crate::settlement_atlas::SettlementSprite::Camp,
+                crate::settlement_atlas::SettlementSprite::TimberShelter] {
+                assert!(quads.chunks_exact(16).zip(&flags)
+                    .any(|(q, f)| *f == 1 && q[4..8] == crate::settlement_atlas::texturing_uv(sprite)));
+            }
+            choose(view, terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(view), 3);
+            let rained = save(view);
+            assert_eq!(restore(&rained).unwrap().camp.unwrap(), dry_camp);
+            choose(view, terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(view), 3);
+            let wet = save(view);
+            let wet_camp = restore(&wet).unwrap().camp.unwrap();
+            assert_eq!(wet_camp.population(), 3);
+            assert_eq!(wet_camp.ledger().food.harvested, dry_camp.ledger().food.harvested);
+            assert_eq!(wet_camp.ledger().food.stored, 9);
+            let reopened = dm_world_create();
+            assert_eq!(dm_world_restore(reopened, wet.as_ptr(), wet.len() as i32), 1);
+            assert_eq!(save(reopened), wet);
+            let mut invalid = wet.clone();
+            let n = invalid.len();
+            invalid[n - 5] ^= 1;
+            assert_eq!(dm_world_restore(reopened, invalid.as_ptr(), invalid.len() as i32), 0);
+            assert_eq!(save(reopened), wet);
+            assert_eq!(dm_world_restore(reopened, dry.as_ptr(), dry.len() as i32), 1);
+            choose(reopened, terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(reopened), 3);
+            assert_eq!(restore(&save(reopened)).unwrap().camp.unwrap().ledger().food.stored, 18);
+            dm_world_destroy(reopened);
             dm_world_destroy(view);
         }
     }

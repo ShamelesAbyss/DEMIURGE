@@ -1,5 +1,5 @@
 //! First camp economy for the closed Surface Lab. This is a headless
-//! simulation, not a settlement renderer, save format, or pathfinder for units.
+//! simulation, not a settlement renderer or pathfinder for individual units.
 //! Crop/wood stocks are finite economy resources derived from the lab's fuel
 //! field, not physical fuel units. Harvest depletes their own ledger; terrain
 //! fire loss reduces remaining economic stock. The camp never writes tiles.
@@ -10,6 +10,9 @@ use crate::{
     surface_dynamics::SurfaceTile,
     surface_region::SurfaceRegion,
 };
+
+mod checkpoint;
+pub use checkpoint::{SETTLEMENT_CHECKPOINT_BYTES, SettlementCheckpointError};
 
 const RADIUS: u16 = 3;
 const SIDE: usize = (2 * RADIUS + 1) as usize;
@@ -134,6 +137,12 @@ impl Settlement {
             return Err(SettlementError::Impassable);
         }
 
+        let mut camp = Self::from_baseline(region, x, y);
+        camp.observe_terrain(region);
+        Ok(camp)
+    }
+
+    fn from_baseline(region: &SurfaceRegion, x: u16, y: u16) -> Self {
         let cells = std::array::from_fn(|i| {
             let dx = (i % SIDE) as i16 - RADIUS as i16;
             let dy = (i / SIDE) as i16 - RADIUS as i16;
@@ -151,12 +160,10 @@ impl Settlement {
                 wood: Stock { initial: wood, ..Stock::default() },
             })
         });
-        let mut camp = Self {
+        Self {
             site: (x, y), origin: region.origin(), tick: region.tick_count(),
             cells, population: FOUNDER_POP, houses: 0, food_used: 0,
-        };
-        camp.observe_terrain(region);
-        Ok(camp)
+        }
     }
 
     pub fn site(&self) -> (u16, u16) { self.site }
@@ -287,8 +294,11 @@ impl Settlement {
                 bounded(cell.food) && bounded(cell.wood)
             })
             && {
-                let ledger = self.ledger();
-                ledger.food.balanced() && ledger.wood.balanced()
+                let (food, wood) = self.cells.iter().flatten().fold((0u32, 0u32), |(food, wood), cell| {
+                    (food + u32::from(cell.food.gathered), wood + u32::from(cell.wood.gathered))
+                });
+                u32::from(self.food_used) <= food
+                    && u32::from(self.houses) * u32::from(WOOD_PER_HOUSE) <= wood
             }
     }
 }
@@ -388,6 +398,72 @@ mod tests {
         assert_eq!(reach.into_iter().filter(|&visible| visible).count(), 1);
         assert!(camp.step(&lab).unwrap().site_safe);
         assert!(camp.validate());
+    }
+
+    #[test]
+    fn checkpoint_restores_spent_stocks_and_flooded_camp_in_exact_replay() {
+        for seed in [0, 14, 4507, u64::MAX] {
+            let mut lab = painted(seed, (X, Y), Biome::Forest);
+            let mut camp = Settlement::found(&lab, X, Y).unwrap();
+            for i in 0..12 {
+                if i == 10 {
+                    lab.inject(X + 1, Y, SurfaceInput::Ignite, 1).unwrap();
+                }
+                lab.step(Weather::default()).unwrap();
+                camp.step(&lab).unwrap();
+            }
+            assert!(camp.houses() > 0);
+            assert!(camp.ledger().food.used > 0);
+            assert!(camp.ledger().wood.lost_to_terrain > 0);
+            lab.rain(X,Y,40).unwrap();
+            assert!(!passable(lab.tile(X,Y).unwrap()));
+            let mut reopened = SurfaceRegion::from_checkpoint(seed, &lab.checkpoint()).unwrap();
+            let bytes = camp.checkpoint_bytes();
+            let mut restored = Settlement::from_checkpoint_bytes(&reopened, &bytes).unwrap();
+            assert_eq!(camp, restored);
+            assert_eq!(bytes, restored.checkpoint_bytes());
+            for _ in 0..30 {
+                let dry = Weather { rain_per_tile: 0, evaporation_per_tile: 4 };
+                lab.step(dry).unwrap();
+                reopened.step(dry).unwrap();
+                assert_eq!(camp.step(&lab).unwrap(), restored.step(&reopened).unwrap());
+                assert_eq!(camp, restored);
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_rejects_noncanonical_lengths_labs_and_impossible_ledgers() {
+        use SettlementCheckpointError::{InvalidFormat, InvalidStocks, WrongLab};
+        let lab = painted(42, (0, 0), Biome::Forest);
+        let camp = Settlement::found(&lab, 0, 0).unwrap();
+        let bytes = camp.checkpoint_bytes();
+        assert_eq!(Settlement::from_checkpoint_bytes(&lab, &bytes).unwrap(), camp);
+        for i in 0..bytes.len() {
+            assert_eq!(Settlement::from_checkpoint_bytes(&lab, &bytes[..i]), Err(InvalidFormat));
+        }
+        let mut extra = bytes.to_vec();
+        extra.push(0);
+        assert_eq!(Settlement::from_checkpoint_bytes(&lab, &extra), Err(InvalidFormat));
+        for (offset, replacement, expected) in [
+            (0, 0, InvalidFormat), // version signature
+            (8, 32, WrongLab),    // region origin
+            (12, 1, WrongLab),    // region tick
+            (20, 3, InvalidStocks), // too many people for current shelter count
+            (21, 4, InvalidStocks), // more shelters than allowed
+            (21, 1, InvalidStocks), // shelter not paid by harvested wood
+            (22, 1, InvalidStocks), // food used but none harvested
+            (24, 1, InvalidFormat), // slot missing at clipped edge
+            (24 + 20 * CENTER, 1, WrongLab), // mismatched biome baseline
+            (24 + 20 * CENTER + 12, 1, InvalidStocks), // fictitious lost food
+            (24 + 20 * CENTER + 15, 255, InvalidStocks), // harvest beyond stock
+        ] {
+            let mut bad = bytes;
+            bad[offset] = replacement;
+            assert_eq!(Settlement::from_checkpoint_bytes(&lab, &bad), Err(expected), "offset {offset}");
+        }
+        let other = painted(42, (0, 0), Biome::Grass);
+        assert_eq!(Settlement::from_checkpoint_bytes(&other, &bytes), Err(WrongLab));
     }
 
     #[test]

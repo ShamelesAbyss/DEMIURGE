@@ -217,13 +217,19 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         if (result == -3) {
                             Toast.makeText(DemiurgeActivity.this,
-                                    "Start a Surface Lab with Step, Grazer or Prowler first.",
+                                    "Start a Surface Lab with Step, Camp, Grazer or Prowler first.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
                         if (result == -4) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "Rain and Ignite work inside the amber Surface Lab boundary.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == -5) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "One camp per Surface Lab. Found it on dry, safe ground.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }

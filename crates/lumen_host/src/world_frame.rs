@@ -9,7 +9,8 @@ use crate::{
 
 use demiurge_core::{
     biome_field::Biome,
-    lab_snapshot,
+    lab_snapshot, settlement_snapshot,
+    settlement::Settlement,
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
     sim_clock::{SimClock, SimRate},
@@ -71,6 +72,7 @@ pub struct WorldView {
     composited_edit_revision: u64,
     surface: Option<SurfaceRegion>,
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
+    camp: Option<Settlement>,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
@@ -96,6 +98,7 @@ impl WorldView {
             composited_edit_revision: 0,
             surface: None,
             wildlife: None,
+            camp: None,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
@@ -126,9 +129,11 @@ impl WorldView {
     }
 
     pub(crate) fn snapshot_edits(&self) -> Option<Vec<u8>> {
-        match (&self.surface, &self.wildlife) {
-            (None, None) => Some(self.terrain_state.snapshot()),
-            (Some(surface), Some(wildlife)) => {
+        match (&self.surface, &self.wildlife, &self.camp) {
+            (None, None, None) => Some(self.terrain_state.snapshot()),
+            (Some(surface), Some(wildlife), Some(camp)) =>
+                settlement_snapshot::snapshot(&self.terrain_state, surface, wildlife.grid(), camp).ok(),
+            (Some(surface), Some(wildlife), None) => {
                 lab_snapshot::snapshot(&self.terrain_state, surface, wildlife.grid()).ok()
             }
             _ => None,
@@ -136,7 +141,8 @@ impl WorldView {
     }
 
     pub(crate) fn restore_edits(&mut self, snapshot: &[u8]) -> bool {
-        let Ok(validated) = lab_snapshot::restore(snapshot) else { return false; };
+        let Ok(restored) = settlement_snapshot::restore(snapshot) else { return false; };
+        let validated = restored.lab;
         let (surface, wildlife, camera) = match validated.experiment {
             Some((region, grid)) => {
                 let Some(wildlife) = crate::region_wildlife::RegionWildlife::restore(grid, &region)
@@ -151,6 +157,7 @@ impl WorldView {
         self.terrain_state = validated.terrain;
         self.surface = surface;
         self.wildlife = wildlife;
+        self.camp = restored.camp;
         self.camera = camera;
         self.surface_revision = 0;
         self.clock = SimClock::default();
@@ -169,6 +176,58 @@ impl WorldView {
             (Some(wildlife), Some(viewport)) => wildlife.emit(&viewport, width, height, quads, flags),
             _ => 0,
         }
+    }
+
+    pub(crate) fn found_camp(&mut self, x: u16, y: u16) -> Option<()> {
+        if self.camp.is_some() { return None; }
+        if let Some(region) = &self.surface {
+            self.camp = Some(Settlement::found(region, x, y).ok()?);
+        } else {
+            let revision = self.surface_revision.checked_add(1)?;
+            let region = SurfaceRegion::new(&self.terrain_state, x, y)?;
+            let camp = Settlement::found(&region, x, y).ok()?;
+            let wildlife = crate::region_wildlife::RegionWildlife::new(self.terrain_state.seed(), &region)?;
+            self.surface = Some(region);
+            self.wildlife = Some(wildlife);
+            self.camp = Some(camp);
+            self.surface_revision = revision;
+        }
+        Some(())
+    }
+
+    pub(crate) fn emit_camp(
+        &self, width: i32, height: i32, quads: &mut [[f32; 16]], flags: &mut [i32],
+    ) -> usize {
+        use crate::settlement_atlas::{SettlementSprite, texturing_uv};
+        let (Some(camp), Some(v)) = (&self.camp, self.viewport(width, height)) else { return 0; };
+        let (x, y) = camp.site();
+        // All buildings are a single camp cluster. These offsets are decorative
+        // and do not claim ownership of any additional simulation tile.
+        let foot_x = ((i32::from(x) - i32::from(v.offset_x)) as f32 + 0.5)
+            .mul_add(v.tile_pitch, v.origin_x);
+        let foot_y = ((i32::from(y) - i32::from(v.offset_y)) as f32 + 0.85)
+            .mul_add(v.tile_pitch, v.origin_y);
+        let mut count = 0;
+        for i in (0..=camp.houses()).rev() {
+            if count == quads.len().min(flags.len()) { break; }
+            let (dx, dy, size, kind): (f32, f32, f32, SettlementSprite) = match i {
+                0 => (0.0, 0.0, 1.4, SettlementSprite::Camp),
+                1 => (-0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
+                2 => (0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
+                _ => (0.0, -1.0, 1.2, SettlementSprite::TimberShelter),
+            };
+            let edge = (v.tile_pitch * size).floor().max(1.0);
+            let left = (dx.mul_add(v.tile_pitch, foot_x) - edge / 2.0).floor();
+            let bottom = dy.mul_add(v.tile_pitch, foot_y).floor();
+            if left + edge <= 0.0 || left >= width as f32 || bottom <= 0.0
+                || bottom - edge >= height as f32 { continue; }
+            let [u0, v0, u1, v1] = texturing_uv(kind);
+            quads[count] = [left, bottom-edge, left+edge, bottom, u0, v0, u1, v1,
+                1.,1.,1.,1.,1.,1.,1.,1.];
+            flags[count] = 1;
+            count += 1;
+        }
+        count
     }
 
     pub(crate) fn viewport(&self, width: i32, height: i32) -> Option<WorldViewport> {
@@ -237,6 +296,7 @@ impl WorldView {
         let surface = self.surface.as_mut()?;
         surface.step(Weather::default())?;
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
+        if let Some(camp) = &mut self.camp { camp.step(surface).ok()?; }
         self.surface_revision = revision;
         Some(())
     }

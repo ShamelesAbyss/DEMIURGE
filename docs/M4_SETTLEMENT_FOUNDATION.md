@@ -32,3 +32,34 @@ cargo run --locked --offline -p demiurge-core --example settlement_trace -- 4507
 
 The witness prints actual Rust state (population, shelters, harvest and stores)
 and checks the ledger at every step. It is not a performance benchmark.
+
+## Playable-host integration preview
+
+The CAMP tool now calls the same Rust settlement model through the normal
+tap dispatch. Founding on safe ground starts a Surface Lab if none is
+active; in an existing lab it places one camp without advancing the clock.
+Step and Time advance the camp with surface dynamics and wildlife. A
+code-generated tent and up to three shelters use the existing EIDOLITH
+Vulkan atlas and foreground draw path. Their arrangement depicts the camp
+cluster, not individually accessible structure tiles.
+
+A camp turns the existing save into DME3: a checked DME2 lab payload and a
+bounded DMC1 record of the camp, remaining stocks and resource usage.
+Old DME1 and DME2 remain readable and are still written without a camp.
+A prior app release cannot read DME3. An invalid camp or lab does not
+replace the current state. This is local autosave, not cloud sync.
+
+### Real tool sequence vs. the stress fixture
+
+At the default seed and fresh camera, select **STEP**, tap the center
+tile (256,256), select **CAMP**, tap the same tile, then use **STEP** there
+three more times. The camp has three residents, one shelter and 12 stored
+food. Use **RAIN** once on that tile and **STEP** again: it feeds all three
+from stores (12 → 9) instead of gathering. Leaving the camp dry reaches
+18 food on the same tick. The automated host ABI test also restores the
+same wet save bytes and rejects a corrupt checkpoint without replacing it.
+
+The existing example's 300-unit Rain is a separate stress fixture, not a
+phone input. Tool dispatch, Vulkan-bound quad data and native save/restore
+are exercised in host tests. This branch by itself does not establish
+Android presentation, Home-return, or physical foldable behavior.

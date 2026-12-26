@@ -5,6 +5,7 @@ pub mod biome_field;
 pub mod brush_mask;
 pub mod lab_snapshot;
 pub mod settlement;
+pub mod settlement_snapshot;
 pub mod sim_clock;
 pub mod terrain_edits;
 pub mod surface_dynamics;
