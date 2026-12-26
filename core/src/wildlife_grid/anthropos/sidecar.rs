@@ -329,4 +329,126 @@ mod tests {
         assert_eq!((plans[2].decision.intent, plans[2].accepted), (Intent::Forage, (6,5)));
         assert_eq!(outcomes[2], outcomes[3]);
     }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct BirthReceipt {
+        tick: u64,
+        parent: crate::wildlife_grid::AnimalId,
+        child: crate::wildlife_grid::AnimalId,
+        parent_cell: (u16,u16),
+        child_cell: (u16,u16),
+        transferred: u16,
+    }
+
+    /// Test-only transaction after the regular movement, feeding and mortality
+    /// phases. Children cannot act in their birth tick. Legacy runtime doesn't
+    /// call this and the experimental receipt is not a new save field.
+    fn birth_trial_tick(
+        region: &SurfaceRegion,
+        trial: &mut Trial,
+        lineage: &mut Option<BirthReceipt>,
+    ) -> super::super::TrialResult {
+        use crate::wildlife_grid::VACANT;
+        const RESERVE: u16 = 44;
+        const TRANSFER: u16 = 24;
+        let outcome = trial.step(region).unwrap();
+        if lineage.is_some() || outcome.forage_eaten == 0 { return outcome; }
+        let Ok(parent) = trial.grazer() else { return outcome; };
+        if parent.energy < RESERVE + TRANSFER { return outcome; }
+        let target = trial.grid.neighbors(parent.x,parent.y).into_iter().flatten()
+            .filter(|&i| {
+                let (x,y) = trial.grid.coords(i);
+                trial.grid.occupancy[i] == VACANT && safe(region, trial.origin, x, y)
+            }).min(); // stable row-major selection
+        let Some(target) = target else { return outcome; };
+        let (x,y) = trial.grid.coords(target);
+        let Ok(child) = trial.grid.spawn(Species::Grazer,x,y,TRANSFER,
+            |x,y| safe(region, trial.origin, x, y))
+        else { return outcome; };
+        let donor = trial.grid.animals.iter_mut().find(|a| a.id == parent.id)
+            .expect("existing parent remains after successful checked spawn");
+        donor.energy -= TRANSFER;
+        *lineage = Some(BirthReceipt {
+            tick: outcome.ledger.tick, parent: parent.id, child,
+            parent_cell:(parent.x,parent.y), child_cell:(x,y), transferred:TRANSFER,
+        });
+        outcome
+    }
+
+    #[test]
+    fn seeded_parent_pays_for_a_real_child_before_its_first_later_decision() {
+        use crate::wildlife_grid::AnimalId;
+        let (terrain, mut region, mut trial) = start();
+        let mut lineage = None;
+        for _ in 0..3 {
+            region.step(Weather::default()).unwrap();
+            let receipt = birth_trial_tick(&region, &mut trial, &mut lineage);
+            assert_eq!(receipt.forage_eaten,4);
+            assert_eq!(lineage,None);
+            assert_eq!(trial.grid.animals().len(),1);
+        }
+        let (dme,side)=save(&terrain,&region,&trial).unwrap();
+        let disk=TempPair::new();
+        let dme_path=disk.0.join("birth-before.dme");
+        let side_path=disk.0.join("birth-before.dng1");
+        fs::write(&dme_path,&dme).unwrap();
+        fs::write(&side_path,side).unwrap();
+        let mut reopened=load(&fs::read(dme_path).unwrap(),&fs::read(side_path).unwrap()).unwrap();
+        let mut reopened_lineage=None;
+        for hab in [&mut region,&mut reopened.region] {
+            hab.step(Weather::default()).unwrap();
+            // Make the highest-ranked child cell unavailable through a real
+            // water brush; another cardinal neighbor is still safe and empty.
+            assert_eq!(hab.inject(262,260,SurfaceInput::Water,40).unwrap().accepted,40);
+        }
+
+        let tick4=birth_trial_tick(&region,&mut trial,&mut lineage);
+        let copy=birth_trial_tick(&reopened.region,&mut reopened.trial,&mut reopened_lineage);
+        assert_eq!(tick4,copy);
+        assert_eq!(lineage,reopened_lineage);
+        let birth=lineage.expect("well-fed grazer spawned a real child");
+        assert_eq!(birth,BirthReceipt {
+            tick:4, parent:AnimalId(1), child:AnimalId(2),
+            parent_cell:(6,5), child_cell:(5,5), transferred:24
+        });
+        assert_eq!(tick4.ledger.animals_after,1);
+        assert_eq!(tick4.energy_after,Some(72)); // only natural grazing, before transfer
+        assert_eq!(trial.grid.animals().len(),2);
+        assert_eq!(trial.grazer().unwrap().energy,48);
+        let child=trial.grid.animals().iter().find(|a| a.id==birth.child).unwrap();
+        assert_eq!((child.x,child.y,child.energy),(5,5,24));
+        assert!(safe(&region,trial.origin,child.x,child.y));
+        assert_eq!(trial.grid.animals().iter().map(|a|u64::from(a.energy)).sum::<u64>(),
+            tick4.ledger.energy_after);
+        assert_eq!(trial.grid.checkpoint().next_id,3);
+        assert_eq!(save(&terrain,&region,&trial).unwrap(),
+            save(&reopened.terrain,&reopened.region,&reopened.trial).unwrap());
+
+        // A separate, fresh zero-weight controller makes its first decision
+        // as this child on tick five. No inheritance and no birth-tick action.
+        let mut child_trial=Trial::new(trial.grid,&region,birth.child,true).unwrap();
+        assert_eq!(child_trial.controller.decisions(),0);
+        assert_eq!(child_trial.controller.learned_delta(),[[0;5];3]);
+        assert_eq!(child_trial.grid.tick_count(),birth.tick);
+        let (dme,side)=save(&terrain,&region,&child_trial).unwrap();
+        let mut child_copy=load(&dme,&side).unwrap();
+        assert_eq!(save(&child_copy.terrain,&child_copy.region,&child_copy.trial).unwrap(),(dme,side));
+        for steps in 1..=4 {
+            region.step(Weather::default()).unwrap();
+            child_copy.region.step(Weather::default()).unwrap();
+            let exact=child_trial.step(&region).unwrap();
+            assert_eq!(exact,child_copy.trial.step(&child_copy.region).unwrap());
+            if steps==1 {
+                let plan=exact.plan.expect("child can make a real accepted decision");
+                let animal=child_trial.grazer().unwrap();
+                assert_eq!((animal.id,animal.x,animal.y),(birth.child,plan.accepted.0,plan.accepted.1));
+                assert_eq!(exact.ledger.tick,birth.tick+1);
+                assert_eq!(child_trial.controller.decisions(),1);
+                println!("birth {:?}; parent energy 72 -> 48, child energy 24; first child intent {:?} at tick {}",
+                    birth,plan.decision.intent,exact.ledger.tick);
+            }
+            assert_eq!(save(&terrain,&region,&child_trial).unwrap(),
+                save(&child_copy.terrain,&child_copy.region,&child_copy.trial).unwrap());
+        }
+    }
 }
