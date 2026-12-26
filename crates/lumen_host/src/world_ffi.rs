@@ -167,11 +167,18 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let rate = world.clock_state();
     let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate);
     let inspector_budget = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS } else { 0 };
-    let fauna_cap = quads.len().saturating_sub(toolbar_budget + inspector_budget + 8);
+    let world_budget = quads.len().saturating_sub(toolbar_budget + inspector_budget + 8);
+    let route_budget = if world.camp_inspector_open() && world_budget >= crate::camp_routes::MAX_QUADS {
+        crate::camp_routes::MAX_QUADS
+    } else { 0 };
+    let fauna_cap = world_budget - route_budget;
     let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
-    let camp_end = (used + 4).min(quads.len().saturating_sub(toolbar_budget + inspector_budget + 4));
+    let camp_end = (used + 4).min(quads.len().saturating_sub(toolbar_budget + inspector_budget + 4 + route_budget));
     if camp_end > used {
         used += world.emit_camp(width, height, &mut quads[used..camp_end], &mut flags[used..camp_end]);
+    }
+    if route_budget > 0 {
+        used += world.emit_camp_routes(width,height,&mut quads[used..used+route_budget]);
     }
     // Draw the physical patch border behind the toolbar and in front of fauna.
     if quads.len() - used >= 4

@@ -236,8 +236,15 @@ impl WorldView {
             CampCondition::Unavailable => return 0,
         };
         let ledger = camp.ledger();
-        crate::camp_panel::compose(width, height, camp.population(), camp.houses(),
-            ledger.food.stored, ledger.wood.stored, status, out)
+        crate::camp_panel::compose_supply(width, height, camp.population(), camp.houses(),
+            ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), out)
+    }
+
+    pub(crate) fn emit_camp_routes(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
+        if out.is_empty() || !self.camp_inspector_open { return 0; }
+        let (Some(camp), Some(region), Some(viewport)) = (&self.camp, &self.surface, self.viewport(width,height))
+            else { return 0; };
+        crate::camp_routes::emit(&viewport, width, height, camp.supply_traces(region), out)
     }
 
     /// Render-only static glints for visible cells that are wetter than activation.
@@ -503,6 +510,40 @@ mod tests {
             origin_y: oy,
             tile_pitch: 12.0,
         }
+    }
+
+    #[test]
+    fn camp_route_quads_follow_world_tiles_and_disappear_on_live_cut_or_close() {
+        let mut world = WorldView::default();
+        let (x,y) = (264,264);
+        world.terrain_state.paint((y-4..=y+4).flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))), Biome::Sand).unwrap();
+        world.terrain_state.paint([(x+2,y)],Biome::Forest).unwrap();
+        assert_eq!(world.found_camp(x,y),Some(()));
+        let saved = world.snapshot_edits();
+        let mut before = [[0.;16]; crate::camp_routes::MAX_QUADS];
+        let n = world.emit_camp_routes(800, 800, &mut before);
+        assert_eq!(n, 8); // 2 steps and a two-quad endpoint for each resource
+        assert!(before[..n].iter().any(|q| q[8..12] == crate::camp_routes::FOOD));
+        assert!(before[..n].iter().any(|q| q[8..12] == crate::camp_routes::WOOD));
+        assert!(before[..n].iter().all(|q| q[4..8] == [0.;4]));
+        assert_ne!(before[0][1],before[4][1]); // Both suppliers exist in the same tile, lanes differ.
+        let mut next = [[0.;16]; crate::camp_routes::MAX_QUADS];
+        world.pan(-10., 6., 800, 800).unwrap();
+        assert_eq!(world.emit_camp_routes(800,800,&mut next),n);
+        for i in 0..n {
+            assert!((next[i][0] - before[i][0] + 10.).abs() < 0.01);
+            assert!((next[i][1] - before[i][1] - 6.).abs() < 0.01);
+        }
+        assert!(world.toggle_camp_inspector_at_tile(x,y));
+        assert_eq!(world.emit_camp_routes(800,800,&mut next),0);
+        assert!(world.toggle_camp_inspector_at_tile(x,y));
+        assert_eq!(world.snapshot_edits(), saved);
+        let region = world.surface.as_mut().unwrap();
+        for (xx,yy) in [(x-1,y),(x+1,y),(x,y-1),(x,y+1)] {
+            region.inject(xx,yy,SurfaceInput::Water,40).unwrap();
+        }
+        assert_eq!(world.emit_camp_routes(800,800,&mut next),0);
+        assert_eq!(world.surface.as_ref().unwrap().tick_count(),0);
     }
 
     #[test]

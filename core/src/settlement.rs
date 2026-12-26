@@ -47,6 +47,41 @@ pub enum CampCondition {
     Unavailable,
 }
 
+/// A diagnostic path to the first supplier selected by the camp's actual
+/// row-major gathering order. Includes camp site and supplier. No unit moves
+/// along it, and no claim is made about all suppliers used in a tick.
+pub const MAX_CAMP_ROUTE_CELLS: usize = 1 + (2 * RADIUS * (RADIUS + 1)) as usize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CampRoute {
+    points: [(u16, u16); MAX_CAMP_ROUTE_CELLS],
+    len: u8,
+}
+
+impl CampRoute {
+    pub fn points(&self) -> &[(u16, u16)] { &self.points[..usize::from(self.len)] }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CampSupply {
+    Open(CampRoute),
+    NoStock,
+    /// Some stock is reachable if only the water-depth constraint is removed.
+    FloodCut,
+    /// No path even if the water-depth constraint is removed.
+    RouteCut,
+    ShelterCap,
+    SiteUnsafe,
+    NoResidents,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CampSupplyTraces {
+    pub food: CampSupply,
+    pub wood: CampSupply,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResourceLedger {
     pub initial: u16,
@@ -229,6 +264,59 @@ impl Settlement {
         if any_stock { RouteCut } else { NoStocks }
     }
 
+    /// Describe paused/live route access without advancing the camp or
+    /// mutating the economy. Uses the same traversal and row-major priority
+    /// as gathering; endpoint capacities account for fire losses immediately.
+    pub fn supply_traces(&self, region: &SurfaceRegion) -> CampSupplyTraces {
+        use CampSupply::*;
+        let both = |state| CampSupplyTraces { food: state, wood: state };
+        if !self.lab_matches(region) || self.tick != region.tick_count() {
+            return both(Unavailable);
+        }
+        let Some(site) = region.tile(self.site.0, self.site.1) else { return both(Unavailable); };
+        if !passable(site) { return both(SiteUnsafe); }
+        if self.population == 0 { return both(NoResidents); }
+
+        let live = self.cells.map(|cell| cell.and_then(|cell| region.tile(cell.x, cell.y)));
+        let routes = Self::gathering_parents(live.map(|tile| tile.is_some_and(passable)));
+        let no_water_limits = Self::gathering_parents(live.map(|tile|
+            tile.is_some_and(|tile| tile.lava == 0 && !tile.burning)));
+        let available = core::array::from_fn::<_, CELLS, _>(|i| {
+            let (Some(cell), Some(tile)) = (self.cells[i], live[i]) else { return (false, false); };
+            let (food, wood) = capacity(cell.biome, tile);
+            (cell.food.available_at(food) > 0, cell.wood.available_at(wood) > 0)
+        });
+        let trace = |wood: bool| {
+            let mut has_stock = false;
+            let mut water_can_explain_cut = false;
+            for (i, &(food, timber)) in available.iter().enumerate() {
+                if !(if wood { timber } else { food }) { continue; }
+                has_stock = true;
+                if routes[i].is_some() { return Open(self.route_points(&routes, i)); }
+                water_can_explain_cut |= no_water_limits[i].is_some();
+            }
+            if !has_stock { NoStock } else if water_can_explain_cut { FloodCut } else { RouteCut }
+        };
+        CampSupplyTraces {
+            food: trace(false),
+            wood: if self.houses == MAX_HOUSES { ShelterCap } else { trace(true) },
+        }
+    }
+
+    fn route_points(&self, parents: &[Option<usize>; CELLS], mut index: usize) -> CampRoute {
+        let mut points = [(0, 0); MAX_CAMP_ROUTE_CELLS];
+        let mut len = 0;
+        loop {
+            let cell = self.cells[index].expect("reachable cells are in camp");
+            points[len] = (cell.x, cell.y);
+            len += 1;
+            if index == CENTER { break; }
+            index = parents[index].expect("route must reach camp");
+        }
+        points[..len].reverse();
+        CampRoute { points, len: len as u8 }
+    }
+
     fn lab_matches(&self, region: &SurfaceRegion) -> bool {
         region.origin() == self.origin && self.cells.iter().flatten().all(|cell| {
             region.baseline_biome(cell.x, cell.y) == Some(cell.biome)
@@ -305,12 +393,16 @@ impl Settlement {
     }
 
     fn gathering_routes(eligible: [bool; CELLS]) -> [bool; CELLS] {
-        let mut seen = [false; CELLS];
+        Self::gathering_parents(eligible).map(|parent| parent.is_some())
+    }
+
+    fn gathering_parents(eligible: [bool; CELLS]) -> [Option<usize>; CELLS] {
+        let mut seen = [None; CELLS];
         if !eligible[CENTER] { return seen; }
         let mut queue = [0; CELLS];
         let (mut head, mut tail) = (0, 1);
         queue[0] = CENTER;
-        seen[CENTER] = true;
+        seen[CENTER] = Some(CENTER);
         while head < tail {
             let i = queue[head];
             head += 1;
@@ -321,8 +413,8 @@ impl Settlement {
                 (i < CELLS - SIDE).then(|| i + SIDE),
             ];
             for next in neighbors.into_iter().flatten() {
-                if eligible[next] && !seen[next] {
-                    seen[next] = true;
+                if eligible[next] && seen[next].is_none() {
+                    seen[next] = Some(i);
                     queue[tail] = next;
                     tail += 1;
                 }
@@ -440,6 +532,53 @@ mod tests {
         assert_eq!(camp.condition(&lab), RouteCut);
         assert_eq!(camp.tick_count(), 0);
         assert_eq!(camp.ledger().wood.harvested, 0);
+    }
+
+    #[test]
+    fn supply_trace_follows_first_row_major_stock_even_when_nearer_food_exists() {
+        use CampSupply::*;
+        let mut terrain = TerrainEdits::new(77);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
+        terrain.paint([(X,Y-2),(X,Y)], Biome::Grass).unwrap();
+        terrain.paint([(X+2,Y)], Biome::Forest).unwrap();
+        let mut lab = SurfaceRegion::new(&terrain, X, Y).unwrap();
+        let mut camp = Settlement::found(&lab, X, Y).unwrap();
+        let pristine = camp.checkpoint_bytes();
+        let traces = camp.supply_traces(&lab);
+        let Open(food) = traces.food else { panic!("missing food trace"); };
+        let Open(wood) = traces.wood else { panic!("missing wood trace"); };
+        assert_eq!(food.points(), &[(X,Y),(X,Y-1),(X,Y-2)]);
+        assert_eq!(wood.points(), &[(X,Y),(X+1,Y),(X+2,Y)]);
+        assert_eq!(traces,camp.supply_traces(&lab));
+        assert_eq!(camp.checkpoint_bytes(), pristine);
+        lab.step(Weather::default()).unwrap();
+        assert_eq!(camp.supply_traces(&lab).food, Unavailable);
+        let first_food = camp.cells[CENTER-2*SIDE].unwrap().food.gathered;
+        let next_food = camp.cells[CENTER].unwrap().food.gathered;
+        let report = camp.step(&lab).unwrap();
+        assert_eq!(camp.cells[CENTER-2*SIDE].unwrap().food.gathered - first_food, report.gathered_food);
+        assert_eq!(camp.cells[CENTER].unwrap().food.gathered,next_food);
+    }
+
+    #[test]
+    fn supply_trace_distinguishes_water_and_hazard_cuts_from_absent_stock() {
+        use CampSupply::*;
+        let mut terrain = TerrainEdits::new(77);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
+        let barren = SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let camp = Settlement::found(&barren,X,Y).unwrap();
+        assert_eq!(camp.supply_traces(&barren),CampSupplyTraces {food:NoStock,wood:NoStock});
+        terrain.paint([(X+2,Y)], Biome::Forest).unwrap();
+        let mut wet = SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let mut hot = wet.clone();
+        let camp = Settlement::found(&wet,X,Y).unwrap();
+        for (x,y) in [(X-1,Y),(X+1,Y),(X,Y-1),(X,Y+1)] {
+            wet.inject(x,y,SurfaceInput::Water,40).unwrap();
+            hot.inject(x,y,SurfaceInput::Lava,40).unwrap();
+        }
+        assert_eq!(camp.supply_traces(&wet),CampSupplyTraces {food:FloodCut,wood:FloodCut});
+        assert_eq!(camp.supply_traces(&hot),CampSupplyTraces {food:RouteCut,wood:RouteCut});
+        assert_eq!(camp.ledger().wood.harvested,0);
     }
 
     #[test]

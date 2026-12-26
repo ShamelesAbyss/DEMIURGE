@@ -2,6 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod camp_panel;
+mod camp_routes;
 pub mod climate_view;
 pub mod fauna_atlas;
 pub mod fauna_quad;
