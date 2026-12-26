@@ -42,12 +42,17 @@ The goal is a world that keeps changing when you look away, with a visual identi
 | **Titanheart · Deeper LEVIATHAN integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
 | **Divinity · Interface and worlds** | A coherent game UI, more legible controls, safe confirmed restore, and eventually multiple worlds without silently overwriting a save. |
 
-### Development previews, not part of the download above
+### Development previews, not in First Life
 
-- [Drain · PR #10](https://github.com/ShamelesAbyss/DEMIURGE/pull/10) adds a native Lab tool that clears local water. Host tests show a flooded camp can recover and resume gathering.
-- [Forest, ash, and cooled stone · PR #11](https://github.com/ShamelesAbyss/DEMIURGE/pull/11) refreshes three procedural atlas tiles while preserving neighboring terrain, alpha, and hazard colors.
-- [Camp supply traces · PR #12](https://github.com/ShamelesAbyss/DEMIURGE/pull/12) marks the camp’s first reachable food and wood sources and distinguishes flooding from other cuts and depleted stock.
-- [Quench Chamber · PR #6](https://github.com/ShamelesAbyss/DEMIURGE/pull/6) is a terminal Living Terrain experiment. It demonstrates water and lava yielding stone or obsidian and steam. It is **not** an Android game mode.
+The signed download above is still **v0.0.1 First Life**. These checkpoints
+show what has been tested in development, not what is in the public APK.
+
+| Checkpoint | What changed |
+| :--- | :--- |
+| [Hearth Routes](https://github.com/ShamelesAbyss/DEMIURGE/pull/55) | Camps feed residents before committing work to timber or shelters. In a seeded replay, Drain reopened a food route and work resumed. Standing grazers lower their heads after actually eating. |
+| [World Signs](https://github.com/ShamelesAbyss/DEMIURGE/pull/60) | **FOOD FIRST** explains why a timber route is idle. **Active world info** shows the current seed, Lab and camp without writing a save. Quenched lava leaves fractured stone, with no change to the simulation. 181 Rust tests passed, and a separate First Life save replay matched byte-for-byte. |
+| [World Signs Android build 36](https://github.com/ShamelesAbyss/DEMIURGE/pull/61) | Includes the [Recovery shortcut](https://github.com/ShamelesAbyss/DEMIURGE/pull/57) to inspect the previous-world copy without restoring it. The internal ARM64 package passed static Vulkan checks. It is unsigned and was not installed on Android. The [upgrade preflight](https://github.com/ShamelesAbyss/DEMIURGE/pull/59) checks identity, version and signer; it does not install the game. |
+| [Omnisphere pilot](https://github.com/ShamelesAbyss/DEMIURGE/pull/58) | An opt-in host experiment admits two explicitly selected neighboring regions. Panning does not activate or freeze anything, and frozen terrain does not tick. This is not an Android mode or disk-save feature. |
 
 ## Build and verify
 
