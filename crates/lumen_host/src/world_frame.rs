@@ -240,6 +240,48 @@ impl WorldView {
             ledger.food.stored, ledger.wood.stored, status, out)
     }
 
+    /// Render-only static glints for visible cells that are wetter than activation.
+    /// No persistent state, new timing source, or per-frame heap allocation.
+    pub(crate) fn emit_wet_glints(
+        &self, width: i32, height: i32, quads: &mut [[f32; 16]], flags: &mut [i32],
+    ) -> usize {
+        const FLAG_PARTICLE: i32 = 1 << 12; // DMR1 untextured particle only
+        const MAX_GLINTS: usize = 6;
+        let cap = quads.len().min(flags.len()).min(MAX_GLINTS);
+        if cap == 0 { return 0; }
+        let (Some(region), Some(v)) = (&self.surface, self.viewport(width, height)) else { return 0; };
+        if v.tile_pitch < 12. { return 0; } // Avoid distant subpixel speckle.
+        let (sx, sy) = region.origin();
+        let top = sy.max(v.offset_y);
+        let left = sx.max(v.offset_x);
+        let bottom = (sy + REGION_SIDE).min(v.offset_y + v.rows);
+        let right = (sx + REGION_SIDE).min(v.offset_x + v.cols);
+        let mut used = 0;
+        for y in top..bottom {
+            for x in left..right {
+                let (Some(tile), Some(before)) = (region.tile(x, y), region.baseline_tile(x, y)) else { continue; };
+                if tile.water.saturating_sub(before.water) < 12 { continue; }
+                let pattern = (u32::from(x) * 13 + u32::from(y) * 7) % 3;
+                let px = ((x - v.offset_x) as f32 + 0.26 + pattern as f32 * 0.21)
+                    .mul_add(v.tile_pitch, v.origin_x);
+                let py = ((y - v.offset_y) as f32 + 0.56)
+                    .mul_add(v.tile_pitch, v.origin_y);
+                let r = (v.tile_pitch * 0.10).clamp(1.5, 5.0);
+                let bounds = (px-r, py-r*1.25, px+r, py+r*1.25);
+                // Skip marginal/offscreen glints instead of distorting their UVs.
+                if bounds.0 < 0. || bounds.1 < 0. || bounds.2 > width as f32 || bounds.3 > height as f32 {
+                    continue;
+                }
+                quads[used] = [bounds.0,bounds.1,bounds.2,bounds.3,0.,0.,1.,1.,
+                    0.54,0.96,1.,0.85,0.23,0.66,0.86,0.64];
+                flags[used] = FLAG_PARTICLE;
+                used += 1;
+                if used == cap { return used; }
+            }
+        }
+        used
+    }
+
     pub(crate) fn emit_camp(
         &self, width: i32, height: i32, quads: &mut [[f32; 16]], flags: &mut [i32],
     ) -> usize {
