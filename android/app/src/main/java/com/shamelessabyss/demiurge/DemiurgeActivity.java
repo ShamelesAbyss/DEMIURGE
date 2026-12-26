@@ -1,6 +1,7 @@
 package com.shamelessabyss.demiurge;
 
 import android.app.Activity;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,6 +28,7 @@ import org.json.JSONObject;
 /** UI-thread host only. EIDOLITH owns the Vulkan worker; Rust owns the camera. */
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
+    private static final String EXPERIMENTAL_RENDERER = "demiurge.experimental_isolated_renderer";
     private static final String WORLD_DESCRIPTION =
             "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite.";
     private static final int RETRY_DELAY_MS = 125;
@@ -63,6 +65,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native String backendStatus(long host);
 
     private SurfaceView view;
+    private boolean isolated;
+    private IsolatedScene isolatedScene;
     private TextView recoveryStatus;
     private boolean retirementBlocked;
     // UI-looper only; retain a compact history even when the timeout log is the
@@ -142,13 +146,58 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         choreographer = Choreographer.getInstance();
+        isolated = Build.VERSION.SDK_INT >= 30 && getIntent() != null
+                && (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                && getIntent().getBooleanExtra(EXPERIMENTAL_RENDERER, false);
         view = new SurfaceView(this);
         if (Build.VERSION.SDK_INT >= 34) {
             // Keep the same Android surface through visibility-only Home/return.
             view.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
         }
         describeRenderer(WORLD_DESCRIPTION);
-        host = create();
+        if (isolated) {
+            isolatedScene = new IsolatedScene(this, view, new IsolatedScene.Observer() {
+                @Override public void armed(long epoch, long base) {
+                    if (!foreground()) return;
+                    attachedWidth = width;
+                    attachedHeight = height;
+                    attached = true;
+                    traceSurface("isolated armed epoch=" + epoch + " baseline=" + base);
+                    requestDraw();
+                }
+                @Override public void presented(long epoch, long generation, long count) {
+                    if (!drawable() || !proofPending || submitNeeded) return;
+                    proofPending = false;
+                    simulationDrawPending = false;
+                    tapSceneReady = true;
+                    describeRenderer(WORLD_DESCRIPTION + " Isolated EIDOLITH Vulkan present accepted.");
+                    if (reportedEpoch != epoch || reportedGeneration != generation) {
+                        traceSurface("isolated present epoch=" + epoch + " gen=" + generation);
+                        reportedEpoch = epoch;
+                        reportedGeneration = generation;
+                        Log.i(TAG, "Isolated EIDOLITH Vulkan present accepted: epoch=" + epoch
+                                + " generation=" + generation + " count=" + count
+                                + " (not panel timing or pixel proof)");
+                    }
+                    scheduleSimulationPump();
+                }
+                @Override public void blocked() {
+                    cancelFrames();
+                    attached = false;
+                    attachedWidth = attachedHeight = 0;
+                    reportedEpoch = reportedGeneration = -1;
+                }
+                @Override public void failed(String reason) {
+                    flushWorldSave();
+                    retirementBlocked = true;
+                    describeRenderer("DEMIURGE: experimental graphics restart required");
+                    recoveryStatus.setVisibility(View.VISIBLE);
+                    traceSurface("isolated stopped");
+                    Log.w(TAG, "Isolated renderer stopped: " + reason + "; " + surfaceTraceSummary());
+                }
+            });
+        }
+        host = isolated ? IsolatedNative.createWorld() : create();
         if (host == 0) {
             describeRenderer("DEMIURGE: native renderer unavailable");
             Log.e(TAG, "Native host creation failed; no renderer fallback");
@@ -162,10 +211,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override
                     public boolean onScale(ScaleGestureDetector detector) {
-                        if (!drawable()) return false;
-                        zoom(host, detector.getScaleFactor(),
-                                detector.getFocusX() * surfaceScaleX(),
-                                detector.getFocusY() * surfaceScaleY());
+                        if (!drawable() || (isolated && !tapSceneReady)) return false;
+                        float x = detector.getFocusX() * surfaceScaleX();
+                        float y = detector.getFocusY() * surfaceScaleY();
+                        if (isolated) IsolatedNative.worldZoom(host, detector.getScaleFactor(), x, y, width, height);
+                        else zoom(host, detector.getScaleFactor(), x, y);
                         requestDraw();
                         return true;
                     }
@@ -183,11 +233,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     public boolean onScroll(MotionEvent start, MotionEvent current,
                                             float distanceX, float distanceY) {
                         touchPanned = true;
-                        if (!drawable() || blockedTouchStream || scale.isInProgress()
+                        if (!drawable() || (isolated && !tapSceneReady) || blockedTouchStream || scale.isInProgress()
                                 || current.getPointerCount() != 1) {
                             return false;
                         }
-                        pan(host, -distanceX * surfaceScaleX(), -distanceY * surfaceScaleY());
+                        float dx = -distanceX * surfaceScaleX(), dy = -distanceY * surfaceScaleY();
+                        if (isolated) IsolatedNative.worldPan(host, dx, dy, width, height);
+                        else pan(host, dx, dy);
                         requestDraw();
                         return true;
                     }
@@ -201,8 +253,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                 || event.getPointerCount() != 1) {
                             return false;
                         }
-                        int result = tapWorld(host, event.getX() * surfaceScaleX(),
-                                event.getY() * surfaceScaleY());
+                        float x = event.getX() * surfaceScaleX(), y = event.getY() * surfaceScaleY();
+                        int result = isolated ? IsolatedNative.worldTap(host, width, height, x, y)
+                                : tapWorld(host, x, y);
                         if (result == -1) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "Tap inside the amber experiment boundary to advance it.",
@@ -228,7 +281,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return true;
                         }
                         if (result == 4) {
-                            simulationSpeed = simulationRate(host);
+                            simulationSpeed = isolated ? IsolatedNative.worldRate(host) : simulationRate(host);
                             if (simulationSpeed == 0) {
                                 stopSimulationPump();
                                 flushWorldSave();
@@ -318,7 +371,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 Log.i(TAG, "No terrain save found; starting a new world");
                 break;
             case LOADED:
-                if (restoreEdits(host, result.bytes)) {
+                if (isolated ? IsolatedNative.worldRestore(host, result.bytes) : restoreEdits(host, result.bytes)) {
                     autosaveEnabled = true;
                     Log.i(TAG, result.bytes.length >= 4 && result.bytes[3] == '2'
                             ? "Terrain and Surface Lab restored (paused)" : "Terrain edits restored");
@@ -348,7 +401,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void flushWorldSave() {
         if (!saveDirty || host == 0 || !terrainReady || !autosaveEnabled
                 || terrainStore == null || !terrainStore.isCurrent(saveSession)) return;
-        byte[] state = snapshotEdits(host);
+        byte[] state = isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host);
         if (!terrainStore.save(saveSession, state, terrainWriteError)) {
             disableAutosave("World snapshot could not be saved. Autosave is off for this session.");
             return;
@@ -428,6 +481,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void updateActivityGate() {
         // On the pinned renderer, native unpause regenerates the swapchain even when
         // Android kept its existing surface. Just stop posting frames while inactive.
+        if (isolated) {
+            isolatedScene.activityState(foreground(), resumed);
+            return;
+        }
         if (host == 0 || !terrainReady || retirementBlocked) return;
         if (!foreground()) {
             cancelFrames();
@@ -506,6 +563,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         flushWorldSave();
         resumed = false;
         traceSurface("pause");
+        if (isolated) isolatedScene.logMetrics();
         // A retained surface can prove a new present without changing generation.
         reportedEpoch = -1;
         reportedGeneration = -1;
@@ -519,11 +577,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         traceSurface("destroy");
         cancelFrames();
         if (view != null) view.getHolder().removeCallback(this);
+        if (isolated) isolatedScene.close();
         if (host != 0) {
             long oldHost = host;
             attached = false;
             host = 0;
-            destroy(oldHost);
+            if (isolated) IsolatedNative.destroyWorld(oldHost);
+            else destroy(oldHost);
         }
         super.onDestroy();
     }
@@ -539,6 +599,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         width = w;
         height = h;
         traceSurface("surface changed");
+        if (isolated) {
+            isolatedScene.surfaceSize(w, h);
+            return;
+        }
         if (width <= 0 || height <= 0) {
             cancelFrames();
             return;
@@ -550,6 +614,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     public void surfaceDestroyed(SurfaceHolder holder) {
         traceSurface("surface destroyed");
         cancelFrames();
+        if (isolated) {
+            width = height = 0;
+            isolatedScene.surfaceSize(0, 0);
+            return;
+        }
         if (host != 0 && attached) {
             traceSurface("detach begin");
             detach(host);
@@ -570,6 +639,16 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     private void requestDraw(boolean simulationOnly) {
         if (!drawable()) return;
+        if (isolated) {
+            if (proofPending) return;
+            tapSceneReady = false;
+            touchBeganReady = false;
+            submitNeeded = true;
+            proofPending = true;
+            deadlineMs = SystemClock.uptimeMillis() + REQUEST_TIMEOUT_MS;
+            postFrame();
+            return;
+        }
         simulationDrawPending = simulationOnly;
         // Time changes material/actors, never the projection. An in-flight
         // time-only frame may not lock out the controls used to stop time.
@@ -604,14 +683,19 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void stopSimulationPump() {
         if (simulationPosted) simulationHandler.removeCallbacks(simulationPump);
         simulationPosted = false;
-        if (host != 0 && simulationSpeed > 0) resetSimulationElapsed(host);
+        if (host != 0 && simulationSpeed > 0) {
+            if (isolated) IsolatedNative.worldResetElapsed(host);
+            else resetSimulationElapsed(host);
+        }
     }
 
     private void onSimulationPump() {
         simulationPosted = false;
         if (simulationSpeed == 0 || worldTouchActive || !drawable()) return;
-        if (!tapSceneReady && !proofPending) return; // fail-closed presentation timeout
-        if (pumpSimulation(host, System.nanoTime()) > 0) {
+        if (!tapSceneReady && (isolated || !proofPending)) return; // fail-closed presentation timeout
+        long nowNanos = System.nanoTime();
+        if ((isolated ? IsolatedNative.worldPump(host, nowNanos)
+                : pumpSimulation(host, nowNanos)) > 0) {
             simulationDirty = true;
             saveDirty = true;
             if (SystemClock.uptimeMillis() - lastSaveQueuedMs >= LAB_SAVE_INTERVAL_MS) {
@@ -644,6 +728,26 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         posted = false;
         if (!foreground()) return;
         long now = SystemClock.uptimeMillis();
+        if (isolated) {
+            if (!drawable() || !proofPending) return;
+            if (now >= deadlineMs) {
+                proofPending = false;
+                tapSceneReady = false;
+                stopSimulationPump();
+                flushWorldSave();
+                isolatedScene.drawTimedOut();
+                return;
+            }
+            if (submitNeeded) {
+                submitNeeded = false;
+                if (!isolatedScene.offer(IsolatedNative.worldFrame(host, width, height))) {
+                    isolatedScene.frameRejected();
+                    return;
+                }
+            }
+            postFrame();
+            return;
+        }
         if (surfaceSyncPending) {
             if (now >= surfaceSyncDeadlineMs) {
                 surfaceSyncPending = false;
