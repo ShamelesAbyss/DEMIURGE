@@ -394,4 +394,47 @@ mod tests {
         assert_eq!(pair.registry.checkpoint().epoch,0);
     }
 
+
+    #[test]
+    fn camera_motion_never_ticks_loads_or_diverges_from_an_unobserved_pair() {
+        use ResidenceAction::{Activate, Freeze, Reload};
+        let seed = 911;
+        let mut terrain = TerrainEdits::new(seed);
+        for y in 23..41 { terrain.paint((23..45).map(|x| (x,y)), Biome::Sand).unwrap(); }
+        let mut watched = PilotPair::new(seed,(0,0),(32,0)).unwrap();
+        let mut unobserved = PilotPair::new(seed,(32,0),(0,0)).unwrap();
+        watched.change_residence(&terrain,(31,31),Activate).unwrap();
+        watched.change_residence(&terrain,(32,31),Activate).unwrap();
+        unobserved.change_residence(&terrain,(32,31),Activate).unwrap();
+        unobserved.change_residence(&terrain,(31,31),Activate).unwrap();
+
+        for turn in 0..12 {
+            let checkpoint = watched.registry.checkpoint();
+            let sizes = [(320,320),(588,1174),(1076,1635),(2076,2152)];
+            for ((x,y),(w,h)) in [(31,31),(300,230),(33,31),(481,481)].into_iter().zip(sizes) {
+                let mut camera = WorldCamera::centered_on(x,y).unwrap();
+                camera.zoom_at(8., w as f32 / 2., h as f32 / 2., w,h).unwrap();
+                let (_, ids) = watched.project(&camera,w,h,&terrain).unwrap();
+                assert!(!ids.is_empty());
+            }
+            assert_eq!(watched.change_residence(&terrain,(64,32),Activate),Err(PairError::OutsidePair));
+            assert_eq!(watched.registry.checkpoint(),checkpoint);
+            let action = if turn == 3 { Some(Freeze) } else if turn == 8 { Some(Reload) } else { None };
+            if let Some(action) = action {
+                assert_eq!(watched.change_residence(&terrain,(32,31),action),Ok(true));
+                assert_eq!(unobserved.change_residence(&terrain,(32,31),action),Ok(true));
+            }
+            assert_eq!(watched.rain((31,31),40),unobserved.rain((31,31),40));
+            if turn % 3 == 0 {
+                assert_eq!(watched.drain_local((30,31)),unobserved.drain_local((30,31)));
+            }
+            assert_eq!(watched.step(Weather::default()),unobserved.step(Weather::default()));
+            assert_eq!(watched.registry.checkpoint(),unobserved.registry.checkpoint());
+        }
+
+        let camera = WorldCamera::centered_on(32,31).unwrap();
+        assert_eq!(watched.project(&camera,320,320,&terrain),unobserved.project(&camera,320,320,&terrain));
+        assert_eq!(watched.residency(),unobserved.residency());
+    }
+
 }

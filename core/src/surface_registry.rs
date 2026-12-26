@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::{
     biome_field::MAX_COORD,
     brush_mask::{Brush, BrushMode, Tile},
-    surface_dynamics::{SurfaceTick, SurfaceTile, Weather, step_topology},
+    surface_dynamics::{SurfaceTick, SurfaceTile, Weather, step_topology_with_deltas},
     surface_region::{DrainReceipt, InjectionReceipt, REGION_SIDE, REGION_TILES, SurfaceInput, SurfaceRegion, SurfaceRegionState},
     terrain_edits::TerrainEdits,
 };
@@ -100,6 +100,7 @@ pub struct RegistryWorkspace {
     cells: Vec<TopologyCell>,
     neighbors: Vec<[Option<usize>; 4]>,
     tiles: Vec<SurfaceTile>,
+    deltas: Vec<i32>,
     #[cfg(test)]
     rebuilds: usize,
 }
@@ -346,9 +347,9 @@ impl SurfaceRegistry {
             return Err(RegistryError::TickExhausted);
         }
         workspace.refresh(&self.active);
-        let RegistryWorkspace { cells, neighbors, tiles, .. } = workspace;
+        let RegistryWorkspace { cells, neighbors, tiles, deltas, .. } = workspace;
         let (total, cross_region_water, cross_region_lava) =
-            step_topology(tiles, weather, |i| neighbors[i], |a, b| cells[a].owner != cells[b].owner);
+            step_topology_with_deltas(tiles, weather, |i| neighbors[i], |a, b| cells[a].owner != cells[b].owner, deltas);
         for (cell, &tile) in cells.iter().zip(tiles.iter()) {
             self.active.get_mut(&cell.owner).expect("previously owned tile")
                 .replace_tick_tile(cell.local_index, tile);

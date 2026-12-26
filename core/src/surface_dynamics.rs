@@ -157,6 +157,18 @@ pub(crate) fn step_topology(
     neighbors_of: impl Fn(usize) -> [Option<usize>; 4],
     crosses: impl Fn(usize, usize) -> bool,
 ) -> (SurfaceTick, u64, u64) {
+    step_topology_with_deltas(tiles, weather, neighbors_of, crosses, &mut Vec::new())
+}
+
+/// Reuse transfer accounting without changing proposal, allocation or fire
+/// ordering. The per-lane accounting is always reset before use.
+pub(crate) fn step_topology_with_deltas(
+    tiles: &mut [SurfaceTile],
+    weather: Weather,
+    neighbors_of: impl Fn(usize) -> [Option<usize>; 4],
+    crosses: impl Fn(usize, usize) -> bool,
+    deltas: &mut Vec<i32>,
+) -> (SurfaceTick, u64, u64) {
     let mut report = SurfaceTick {
         water_before: fluid_total(tiles, Fluid::Water),
         lava_before: fluid_total(tiles, Fluid::Lava),
@@ -178,8 +190,8 @@ pub(crate) fn step_topology(
 
     // The two independent flow channels inspect only elevations and their
     // own liquid. Applying one never changes the other's proposals.
-    let (water_moved, seam_water) = flow(tiles, &neighbors_of, &crosses, Fluid::Water);
-    let (lava_moved, seam_lava) = flow(tiles, &neighbors_of, &crosses, Fluid::Lava);
+    let (water_moved, seam_water) = flow(tiles, &neighbors_of, &crosses, Fluid::Water, deltas);
+    let (lava_moved, seam_lava) = flow(tiles, &neighbors_of, &crosses, Fluid::Lava, deltas);
     report.water_moved = water_moved;
     report.lava_moved = lava_moved;
 
@@ -268,7 +280,7 @@ struct Proposal {
 }
 
 fn flow(cells: &mut [SurfaceTile], neighbors_of: &impl Fn(usize) -> [Option<usize>; 4],
-        crosses: &impl Fn(usize, usize) -> bool, fluid: Fluid) -> (u64, u64) {
+        crosses: &impl Fn(usize, usize) -> bool, fluid: Fluid, deltas: &mut Vec<i32>) -> (u64, u64) {
     let mut offers = vec![None; cells.len()];
     let mut incoming = vec![0u32; cells.len()];
     for (i, source) in cells.iter().enumerate() {
@@ -289,7 +301,8 @@ fn flow(cells: &mut [SurfaceTile], neighbors_of: &impl Fn(usize) -> [Option<usiz
             incoming[dst] += u32::from(amount);
         }
     }
-    let mut deltas = vec![0i32; cells.len()];
+    deltas.resize(cells.len(), 0);
+    deltas.fill(0);
     let mut moved = 0;
     let mut cross_moved = 0;
     for (dst, &total) in incoming.iter().enumerate() {
@@ -323,7 +336,7 @@ fn flow(cells: &mut [SurfaceTile], neighbors_of: &impl Fn(usize) -> [Option<usiz
         }
         debug_assert_eq!(remainder, 0);
     }
-    for (tile, delta) in cells.iter_mut().zip(deltas) {
+    for (tile, delta) in cells.iter_mut().zip(deltas.iter().copied()) {
         let amount = i32::from(fluid.amount(tile)) + delta;
         debug_assert!((0..=i32::from(FLUID_CAPACITY)).contains(&amount));
         fluid.set(tile, amount as u16);
@@ -500,4 +513,34 @@ mod tests {
         assert!(SurfaceGrid::new(2, 1, vec![at(0, 0, 0)]).is_none());
         assert!(SurfaceGrid::new(1, 1, vec![at(0, FLUID_CAPACITY + 1, 0)]).is_none());
     }
+
+    #[test]
+    fn reused_flow_deltas_reset_for_each_lane_and_after_resize() {
+        let mut buffer = vec![887; 6];
+        let capacity = buffer.capacity();
+        // Fresh versus deliberately dirty scratch, then shrink and regrow.
+        for n in [6, 2, 6] {
+            let tiles: Vec<_> = (0..n)
+                .map(|i| SurfaceTile {
+                    elevation: 30 - i as i16 * 2,
+                    water: if i == 0 { 80 } else { 0 },
+                    lava: if n == 6 && i == 3 { 24 } else { 0 },
+                    ..SurfaceTile::default()
+                })
+                .collect();
+            let mut cold = tiles.clone();
+            let mut warm = tiles;
+            buffer.fill(-49);
+            let a = step_topology(&mut cold, Weather::default(), |i| neighbors(i,n,1), |_,_| false);
+            let b = step_topology_with_deltas(&mut warm, Weather::default(), |i| neighbors(i,n,1), |_,_| false, &mut buffer);
+            assert_eq!((a, cold), (b, warm));
+            assert_eq!(buffer.capacity(),capacity);
+            if n == 2 {
+                // Water really moved, but the last (lava) lane must be clear.
+                assert_eq!((b.0.water_moved,b.0.lava_moved),(32,0));
+                assert!(buffer.iter().all(|&x| x == 0));
+            }
+        }
+    }
+
 }
