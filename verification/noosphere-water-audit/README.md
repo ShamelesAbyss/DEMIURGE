@@ -25,3 +25,21 @@ effects a second time. Tests include cap saturation and exact Drain receipts.
 No game and save change, device/Android test, or production inspector is
 included. The resulting readout is a consumer proof, not a diagnosis of any
 unexplained discrepancy outside the verified receipt semantics.
+
+## Optional live-inspector build proof
+
+`verification/noosphere-water-audit/run-live.sh /path/to/eidolith-v0.5.0`
+verifies both the existing native player ingress and a separate, scoped
+temporary build lane. This lane adds a **Water Audit · NOOSPHERE** readout to
+Active World Info for combined and process-isolated renderer hosts. It reads
+only the latest successful native Lab tick. No retained receipt (including
+after restore or world change) displays an explicit absent message. Normal
+builds do not expose this trailing section or its JNI symbol.
+
+This test compiles a baseline and optional Rust host; executes real
+Step, Camp, Rain, 5× clock, and world restore/switch ingress; checks exact
+save parity; and verifies the Java formatter. For additional Android SDK35
+and AArch64 component compilation, set `DEMIURGE_AUDIT_ANDROID_JAR` and
+`DEMIURGE_AUDIT_NDK_BIN` to local toolchain paths; the Rust ARM64 target must
+already be installed. No APK, signing, publication, device run, or online
+dependency resolution is performed. The temporary overlay is removed.
