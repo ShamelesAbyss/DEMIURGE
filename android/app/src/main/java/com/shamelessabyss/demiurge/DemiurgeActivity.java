@@ -1,7 +1,9 @@
 package com.shamelessabyss.demiurge;
 
 import android.app.Activity;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -142,13 +144,23 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         }
     };
 
+    private boolean isolatedTestLauncher() {
+        try {
+            ActivityInfo info = getPackageManager().getActivityInfo(
+                    getComponentName(), PackageManager.GET_META_DATA);
+            return info.metaData != null && info.metaData.getBoolean(EXPERIMENTAL_RENDERER, false);
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         choreographer = Choreographer.getInstance();
         isolated = Build.VERSION.SDK_INT >= 30 && getIntent() != null
                 && (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
-                && getIntent().getBooleanExtra(EXPERIMENTAL_RENDERER, false);
+                && (getIntent().getBooleanExtra(EXPERIMENTAL_RENDERER, false) || isolatedTestLauncher());
         view = new SurfaceView(this);
         if (Build.VERSION.SDK_INT >= 34) {
             // Keep the same Android surface through visibility-only Home/return.

@@ -11,6 +11,12 @@ am start -n com.shamelessabyss.demiurge/.DemiurgeActivity \
     --ez demiurge.experimental_isolated_renderer true
 ```
 
+A device runner that can launch only by package can use
+`DEMIURGE_TEST_DEBUGGABLE=1 DEMIURGE_TEST_ISOLATED_LAUNCHER=1` at build time.
+This explicitly opts its normal launcher into isolation on API 30+. The
+flag is rejected without the debug build switch; ordinary APKs contain no
+trial metadata. Use this exact test variant for both legs of Home/return.
+
 Keep the exact candidate and test signer outside the repo. Do not upload this
 test APK as an owner release. Do not use a clean install, clear data, or restart
 the game process as evidence of correct foreground recovery.

@@ -94,6 +94,33 @@ case "${DEMIURGE_TEST_DEBUGGABLE:-0}" in
     1) debug_args+=(--debug-mode) ;;
     *) fail 'DEMIURGE_TEST_DEBUGGABLE must be 0 or 1' ;;
 esac
+case "${DEMIURGE_TEST_ISOLATED_LAUNCHER:-0}" in
+    0) ;;
+    1)
+        [[ "${DEMIURGE_TEST_DEBUGGABLE:-0}" == 1 ]] ||
+            fail 'isolated test launcher requires the debuggable test build'
+        python3 - "$MANIFEST" "$STAGE/TestManifest.xml" <<'PYXML'
+import sys
+from xml.etree import ElementTree as ET
+ns = 'http://schemas.android.com/apk/res/android'
+ET.register_namespace('android', ns)
+android = '{' + ns + '}'
+doc = ET.parse(sys.argv[1])
+for activity in doc.findall('./application/activity'):
+    if activity.get(android + 'name') == '.DemiurgeActivity':
+        ET.SubElement(activity, 'meta-data', {
+            android + 'name': 'demiurge.experimental_isolated_renderer',
+            android + 'value': 'true',
+        })
+        break
+else:
+    raise SystemExit('DemiurgeActivity missing from test manifest')
+doc.write(sys.argv[2], encoding='utf-8', xml_declaration=True)
+PYXML
+        MANIFEST="$STAGE/TestManifest.xml"
+        ;;
+    *) fail 'DEMIURGE_TEST_ISOLATED_LAUNCHER must be 0 or 1' ;;
+esac
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
     --version-code 13 --version-name 0.1.12-isolated-trial \
