@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Authoritative deterministic terrain. Independent of Android UI and frame cadence.
 
+pub mod backup_inspection;
 pub mod biome_field;
 pub mod brush_mask;
 pub mod lab_snapshot;

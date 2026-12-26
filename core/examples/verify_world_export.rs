@@ -1,5 +1,5 @@
 //! Read-only validator for raw bytes produced by the Android world export.
-use demiurge_core::settlement_snapshot::{self, MAX_WORLD_SNAPSHOT_BYTES, RestoredWorld};
+use demiurge_core::{backup_inspection::describe, settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES};
 use std::{
     env,
     fs::{self, File},
@@ -42,31 +42,6 @@ fn read_world(path: &Path) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 
-fn describe(bytes: &[u8]) -> Result<String, &'static str> {
-    let format = match bytes.get(..4) {
-        Some(b"DME1") => "DME1",
-        Some(b"DME2") => "DME2",
-        Some(b"DME3") => "DME3",
-        _ => return Err("expected a raw DME1, DME2 or DME3 world export"),
-    };
-    let RestoredWorld { lab, camp } = settlement_snapshot::restore(bytes)
-        .map_err(|_| "world export failed the engine's save validation")?;
-    let mut summary = format!("Format: {format}\nSeed: {}\n", lab.terrain.seed());
-    match lab.experiment {
-        Some((region, _)) => summary.push_str(&format!("Lab tick: {}\n", region.tick_count())),
-        None => summary.push_str("Lab: absent\n"),
-    }
-    match camp {
-        Some(camp) => {
-            let ledger = camp.ledger();
-            summary.push_str(&format!("Camp: {} people, {} shelters, {} food, {} wood\n",
-                camp.population(), camp.houses(), ledger.food.stored, ledger.wood.stored));
-        }
-        None => summary.push_str("Camp: absent\n"),
-    }
-    Ok(summary)
-}
-
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let Some(path) = args.next().filter(|_| args.next().is_none()) else {
@@ -89,7 +64,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use demiurge_core::{
-        biome_field::Biome, lab_snapshot, settlement::Settlement,
+        biome_field::Biome, lab_snapshot, settlement::Settlement, settlement_snapshot,
         surface_dynamics::Weather, surface_region::{REGION_SIDE, SurfaceRegion},
         terrain_edits::TerrainEdits, wildlife_grid::WildlifeGrid,
     };
@@ -100,7 +75,7 @@ mod tests {
         terrain.paint((75..=85).flat_map(|y| (75..=85).map(move |x| (x, y))), Biome::Forest).unwrap();
         let legacy = terrain.snapshot();
         assert_eq!(describe(&legacy).unwrap(),
-            "Format: DME1\nSeed: 4507\nLab: absent\nCamp: absent\n");
+            "Format: DME1\nSeed: 4507\nWorld: 512 x 512 tiles\nLab: absent\nCamp: absent\n");
 
         let mut region = SurfaceRegion::new(&terrain, 80, 80).unwrap();
         let mut wildlife = WildlifeGrid::new(terrain.seed(), REGION_SIDE, REGION_SIDE,
@@ -113,11 +88,11 @@ mod tests {
         }
         let lab = lab_snapshot::snapshot(&terrain, &region, &wildlife).unwrap();
         assert_eq!(describe(&lab).unwrap(),
-            "Format: DME2\nSeed: 4507\nLab tick: 10\nCamp: absent\n");
+            "Format: DME2\nSeed: 4507\nWorld: 512 x 512 tiles\nLab tick: 10\nCamp: absent\n");
         let world = settlement_snapshot::snapshot(&terrain, &region, &wildlife, &camp).unwrap();
         assert!(camp.houses() > 0);
         assert_eq!(describe(&world).unwrap(), format!(
-            "Format: DME3\nSeed: 4507\nLab tick: 10\nCamp: {} people, {} shelters, {} food, {} wood\n",
+            "Format: DME3\nSeed: 4507\nWorld: 512 x 512 tiles\nLab tick: 10\nCamp: {} people, {} shelters, {} food, {} wood\n",
             camp.population(), camp.houses(), camp.ledger().food.stored, camp.ledger().wood.stored));
 
         for mut bytes in [legacy, lab, world] {

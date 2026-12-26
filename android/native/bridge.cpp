@@ -32,6 +32,7 @@ std::int32_t dm_world_clock_rate(const DmWorld*);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
 std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
 std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
+std::int32_t dm_inspect_backup(const std::uint8_t*, std::int32_t, std::uint8_t*, std::int32_t);
 std::int32_t dm_make_world_atlas(std::uint8_t*, std::int32_t);
 }
 
@@ -367,6 +368,22 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_restoreEdits(
     if (!host || !host->world.restore(env, bytes)) return JNI_FALSE;
     host->graphics.invalidateTerrain();
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_inspectBackup(JNIEnv* env, jclass, jbyteArray bytes) {
+    if (!bytes || env->ExceptionCheck()) return nullptr;
+    const auto len = env->GetArrayLength(bytes);
+    if (len <= 0 || len > kMaxSnapshot) return nullptr;
+    // Worker's bounded, immutable copy. No world or renderer state is passed.
+    std::unique_ptr<std::uint8_t[]> input(new (std::nothrow) std::uint8_t[static_cast<std::size_t>(len)]);
+    if (!input) return nullptr;
+    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(input.get()));
+    if (env->ExceptionCheck()) return nullptr;
+    std::array<std::uint8_t, 256> result{};
+    const auto written = dm_inspect_backup(input.get(), len, result.data(),
+                                          static_cast<std::int32_t>(result.size()));
+    return written > 0 ? env->NewStringUTF(reinterpret_cast<const char*>(result.data())) : nullptr;
 }
 
 // The package-private Java wrapper must manage typed handles on the owning

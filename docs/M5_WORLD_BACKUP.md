@@ -25,3 +25,5 @@ dispatch, read-only world state, exact bytes, and provider write failures are
 covered by host tests. A separate device test must select a location in the
 real picker, reopen the exported file through the desktop validator, cancel a
 second export, and return to the same world.
+
+See also: [M8 read-only backup inspection](M8_BACKUP_INSPECTION.md).
