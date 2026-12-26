@@ -36,6 +36,8 @@ separately from installers. Installable APKs belong under [GitHub Releases](http
 
 **Internal Android candidate: [0.1.36 · Floodwatch](docs/FLOODWATCH_ANDROID.md), code 38.** Sheltered camps can ration food through shallow flooding, new players get contextual Lab help, and active fires use staggered flames. Unsigned and unreleased.
 
+**Internal Android candidate: [0.1.37 · Starfall](docs/STARFALL_ANDROID.md), code 39.** Meteor changes real lava and fire, World copies can generate fresh seeded terrain, and camps salvage food in the path of fire. Unsigned and unreleased.
+
 **Internal Android candidate: [0.1.28 · Living Shores](docs/LIVING_SHORES.md), code 30.** Camp site conditions now sit beside timber and route status; Prowler sprites and wet shoreline art are refined. Not a signed or published release.
 
 **Source preview: [Settlement Signals](docs/SETTLEMENT_SIGNALS.md).** Camps budget food for the household after a birth; native toolbar labels fit each tool without changing tap targets. No new APK or Android version.
