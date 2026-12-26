@@ -282,8 +282,7 @@ impl WorldView {
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if tool >= crate::terrain_toolbar::TOOL_COUNT
-            || tool == crate::terrain_toolbar::ACTION_TIME || self.selected_tool == tool {
+        if !crate::terrain_toolbar::is_selectable(tool) || self.selected_tool == tool {
             return false;
         }
         self.selected_tool = tool;

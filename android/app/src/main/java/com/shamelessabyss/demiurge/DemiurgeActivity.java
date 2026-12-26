@@ -1,6 +1,10 @@
 package com.shamelessabyss.demiurge;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +25,10 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -28,7 +36,10 @@ import org.json.JSONObject;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup.";
+    private static final int REQUEST_BACKUP = 1009;
+    private static final String BACKUP_SNAPSHOT = "demiurge.pending_backup";
+    private static final AtomicBoolean BACKUP_WRITING = new AtomicBoolean(false);
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
     private static final int SIMULATION_POLL_MS = 25;
@@ -92,6 +103,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean terrainReady;
     private boolean autosaveEnabled;
     private boolean saveDirty;
+    private byte[] pendingBackup;
     private long lastSaveQueuedMs;
     private String saveWarning;
     private String rendererDescription = WORLD_DESCRIPTION;
@@ -143,6 +155,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     @Override
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
+        if (savedState != null) {
+            byte[] pending = savedState.getByteArray(BACKUP_SNAPSHOT);
+            if (WorldBackup.isSnapshot(pending)) pendingBackup = pending;
+        }
         choreographer = Choreographer.getInstance();
         // SurfaceControlViewHost is supported from API 30. Older Android
         // keeps the existing in-process Vulkan renderer, never a substitute.
@@ -284,6 +300,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
+                        if (result == 5) {
+                            chooseBackupDestination();
+                            return true;
+                        }
                         if (result == 4) {
                             simulationSpeed = isolated ? IsolatedNative.worldRate(host) : simulationRate(host);
                             if (simulationSpeed == 0) {
@@ -404,6 +424,83 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     // Native capture runs on the host looper; TerrainStore owns disk serialization.
     // A queued write is not a durability acknowledgement.
+    private void chooseBackupDestination() {
+        if (pendingBackup != null || BACKUP_WRITING.get()) {
+            Toast.makeText(this, "A world backup is already open.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (host == 0 || !terrainReady) {
+            Toast.makeText(this, "Wait for the world to finish loading.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        byte[] snapshot = isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host);
+        if (!WorldBackup.isSnapshot(snapshot)) {
+            Toast.makeText(this, "Could not capture this world. Nothing was exported.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        // The bytes represent the moment the button was pressed, even after
+        // Activity recreation or a later simulation tick during the picker.
+        pendingBackup = snapshot;
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, "DEMIURGE-world.dme");
+        try {
+            startActivityForResult(picker, REQUEST_BACKUP);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            pendingBackup = null;
+            Toast.makeText(this, "No Android file picker is available. Nothing was exported.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        if (pendingBackup != null) state.putByteArray(BACKUP_SNAPSHOT, pendingBackup);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != REQUEST_BACKUP) return;
+        byte[] snapshot = pendingBackup;
+        pendingBackup = null;
+        if (result != RESULT_OK) return;
+        Uri destination = data == null ? null : data.getData();
+        if (!WorldBackup.isSnapshot(snapshot) || destination == null
+                || !"content".equals(destination.getScheme())
+                || !BACKUP_WRITING.compareAndSet(false, true)) {
+            Toast.makeText(this, "Backup was not written. Your world is unchanged.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Context app = getApplicationContext();
+        Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(new Runnable() {
+            @Override public void run() {
+                boolean success = false;
+                try {
+                    // No broad storage permission, persistent grant, implicit
+                    // upload, or read of anything outside the chosen document.
+                    try (OutputStream out = app.getContentResolver().openOutputStream(destination, "wt")) {
+                        WorldBackup.write(out, snapshot);
+                    }
+                    success = true; // includes closing the provider's stream
+                } catch (IOException | RuntimeException ignored) {
+                    // Don't log private provider URI, file contents or location.
+                } finally {
+                    BACKUP_WRITING.set(false);
+                }
+                final String status = success ? "World backup saved."
+                        : "Backup may be incomplete. Your world is unchanged.";
+                ui.post(new Runnable() {
+                    @Override public void run() { Toast.makeText(app, status, Toast.LENGTH_LONG).show(); }
+                });
+            }
+        }, "demiurge-backup").start();
+    }
+
     private void flushWorldSave() {
         if (!saveDirty || host == 0 || !terrainReady || !autosaveEnabled
                 || terrainStore == null || !terrainStore.isCurrent(saveSession)) return;
