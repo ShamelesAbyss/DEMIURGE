@@ -199,5 +199,22 @@ final class TestWorldCatalog {
         dispatch(); // catalog listing sees new stable ID
         dispatch(); // separate named read gives captured bytes, never applied
         dispatch(); // final slot of the bounded queue
+        check(disk.describeNamedWorld(current, 3, ACCEPT_FIXTURE, bytes -> {
+            check(bytes[5] == 6);
+            bytes[5] = 99; // inspection receives detached bytes, not serialized storage
+            return "Seed: 42";
+        }, (session, result) -> {
+            check(result.status == WorldCatalog.Status.OK && result.value.equals("Seed: 42"));
+        }));
+        dispatch();
+        check(disk.describeNamedWorld(current, 3, ACCEPT_FIXTURE, bytes -> {
+            check(bytes[5] == 6);
+            return null;
+        }, (session, result) -> check(result.status == WorldCatalog.Status.INVALID_WORLD && result.value == null)));
+        dispatch();
+        check(disk.describeNamedWorld(current, 8, ACCEPT_FIXTURE,
+                bytes -> { throw new AssertionError("missing slot inspected"); },
+                (session, result) -> check(result.status == WorldCatalog.Status.NOT_FOUND)));
+        dispatch();
     }
 }
