@@ -38,8 +38,8 @@ art, code, audio, branding, layouts or other distinctive expression.
 | `android/app/` | Java Activity, SurfaceView and gesture/lifecycle dispatch | Android SDK; no separate UI/graphics framework |
 | `android/tools/`, `verification/` | Reproducible package builds and bounded verification | Pinned tools with documented requirements |
 
-EIDOLITH v0.3.0 INFINITUM is pinned at
-[1d0e71641841c39c2efc0eaaed67ca17fe3d1433](https://github.com/ShamelesAbyss/EIDOLITH/tree/1d0e71641841c39c2efc0eaaed67ca17fe3d1433).
+EIDOLITH v0.4.0 LEVIATHAN is pinned at
+[df648a1e032a4903f7773ceb5f142f5d1baca695](https://github.com/ShamelesAbyss/EIDOLITH/tree/df648a1e032a4903f7773ceb5f142f5d1baca695).
 Keep engine source upstream and preserve license and attribution. Build with
 an explicit tested stable Rust version and record it in release evidence.
 Start with actual LUMEN instanced quads. Treat its 128×128 visible window as

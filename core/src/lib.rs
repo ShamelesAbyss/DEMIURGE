@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 //! Authoritative deterministic terrain. Independent of Android UI and frame cadence.
 
+pub mod backup_inspection;
 pub mod biome_field;
 pub mod brush_mask;
 pub mod lab_snapshot;
+pub mod settlement;
+pub mod settlement_snapshot;
 pub mod sim_clock;
 pub mod terrain_edits;
 pub mod surface_dynamics;
@@ -14,7 +17,7 @@ pub use snapshot::SnapshotError;
 
 pub const WADE_MAX: u8 = 4;
 pub const MAX_WATER: u8 = 120;
-pub const ENGINE_REVISION: &str = "1d0e71641841c39c2efc0eaaed67ca17fe3d1433";
+pub const ENGINE_REVISION: &str = "df648a1e032a4903f7773ceb5f142f5d1baca695";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {

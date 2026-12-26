@@ -59,8 +59,14 @@ inline void putf(std::uint8_t* out, float v) {
     std::memcpy(&bits, &v, sizeof(bits));
     put32(out, bits);
 }
+// Only the untextured particle mode is exposed through this packet. Critical
+// scheduling is renderer-owned; unknown selectors and all other FX stay invalid.
+inline constexpr std::uint32_t kParticleForeground = 1u << 12;
+inline constexpr bool valid_foreground_flag(std::uint32_t flag) {
+    return flag == 0u || flag == 1u || flag == kParticleForeground;
+}
 inline bool valid_quad(const float* q, std::uint32_t flag) {
-    if (flag > 1 || !(q[0] < q[2]) || !(q[1] < q[3])) return false;
+    if (!valid_foreground_flag(flag) || !(q[0] < q[2]) || !(q[1] < q[3])) return false;
     for (unsigned i = 0; i < kFloatLanes; ++i) {
         if (!std::isfinite(q[i])) return false;
         if (i < 4 ? std::fabs(q[i]) > 131072.f : (q[i] < 0.f || q[i] > 1.f)) return false;

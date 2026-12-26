@@ -1,0 +1,82 @@
+package com.shamelessabyss.demiurge;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+
+final class TestBackupInspector {
+    private static void require(boolean pass) {
+        if (!pass) throw new AssertionError();
+    }
+
+    private static byte[] payload(int len) {
+        byte[] out = new byte[len];
+        if (len >= 4) {
+            out[0] = 'D'; out[1] = 'M'; out[2] = 'E'; out[3] = '3';
+        }
+        return out;
+    }
+
+    public static void main(String[] args) throws IOException {
+        // Compact phone, cover display, expanded foldable, and landscape.
+        require(WorldBackupInspector.fileRowHeightPx(320, 568, 1f) == 56);
+        require(WorldBackupInspector.fileRowHeightPx(1080, 2100, 3f) == 168);
+        require(WorldBackupInspector.fileRowHeightPx(2076, 1900, 3f) == 168);
+        require(WorldBackupInspector.fileRowHeightPx(2100, 928, 3f) == 168);
+        // Unusually short/narrow split-screen falls back to full world surface.
+        require(WorldBackupInspector.fileRowHeightPx(2100, 887, 3f) == 0);
+        require(WorldBackupInspector.fileRowHeightPx(551, 1200, 3f) == 0);
+        require(WorldBackupInspector.fileRowHeightPx(320, 269, .875f) == 49);
+        require(WorldBackupInspector.fileRowHeightPx(320, 268, .875f) == 0);
+        WorldBackupInspector.Describe unexpected = bytes -> { throw new AssertionError("decoded unexpectedly"); };
+        require(WorldBackupInspector.inspect(null, unexpected) == null);
+        require(WorldBackupInspector.inspect(() -> null, unexpected).equals(WorldBackupInspector.UNREADABLE));
+        require(WorldBackupInspector.inspect(() -> { throw new IOException(); }, unexpected)
+                .equals(WorldBackupInspector.UNREADABLE));
+        require(WorldBackupInspector.inspect(() -> { throw new SecurityException(); }, unexpected)
+                .equals(WorldBackupInspector.UNREADABLE));
+        require(WorldBackupInspector.inspect(() -> new ByteArrayInputStream(payload(31)), unexpected)
+                .equals(WorldBackupInspector.INVALID));
+        require(WorldBackupInspector.inspect(() -> new ByteArrayInputStream(payload(32)), bytes -> null)
+                .equals(WorldBackupInspector.INVALID));
+        require(WorldBackupInspector.inspect(
+                () -> new ByteArrayInputStream(payload(TerrainStore.MAX_PAYLOAD_BYTES + 500)), unexpected)
+                .equals(WorldBackupInspector.TOO_LARGE));
+        require(WorldBackupInspector.inspect(() -> new InputStream() {
+            @Override public int read() { return 0; }
+            @Override public int read(byte[] b, int start, int len) { return 0; }
+        }, unexpected).equals(WorldBackupInspector.UNREADABLE));
+        require(WorldBackupInspector.inspect(() -> new ByteArrayInputStream(payload(32)) {
+            @Override public void close() throws IOException { throw new IOException(); }
+        }, unexpected).equals(WorldBackupInspector.UNREADABLE));
+        final int[] requested = {0};
+        require(WorldBackupInspector.inspect(() -> new InputStream() {
+            @Override public int read() { throw new AssertionError("unbounded read"); }
+            @Override public int read(byte[] b, int start, int len) {
+                requested[0] += len;
+                Arrays.fill(b, start, start + len, (byte) 0);
+                return len;
+            }
+        }, unexpected).equals(WorldBackupInspector.TOO_LARGE));
+        require(requested[0] == TerrainStore.MAX_PAYLOAD_BYTES + 1);
+
+        // Verify full-limit stream handling and no writes to the chosen file.
+        Path file = Files.createTempFile("demiurge-inspection-", ".dme");
+        try {
+            byte[] sample = payload(TerrainStore.MAX_PAYLOAD_BYTES);
+            Files.write(file, sample);
+            String result = WorldBackupInspector.inspect(() -> Files.newInputStream(file), bytes -> {
+                require(Arrays.equals(bytes, sample));
+                return "valid native summary";
+            });
+            require(result.equals("valid native summary"));
+            require(Arrays.equals(Files.readAllBytes(file), sample));
+        } finally {
+            Files.delete(file);
+        }
+        System.out.println("Bounded read-only backup inspection Java tests passed.");
+    }
+}

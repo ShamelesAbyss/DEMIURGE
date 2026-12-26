@@ -6,7 +6,25 @@ This is an offline signing step for an existing, reproducible, **16 KiB-aligned 
 
 Use the authorized update identity for the package. If no identity exists, stop and obtain explicit approval for a first-release identity rather than quietly using a debug, disposable, or newly generated key. Record the **public certificate SHA-256** from an independently trusted reference (for example, an already verified earlier release or a separately approved owner record). Do not extract it from an unknown keystore and treat that result as the allowlist.
 
-Keep a durable owner-controlled encrypted keystore backup and a separate password-manager record for credentials. Label the backup with package, alias, and public fingerprint, and periodically verify a recovery on a secure machine without modifying the original. Do not commit keystores, passwords, tokens, or secret-bearing logs to Git; do not send them in chat or add them to an APK. The public fingerprint and verified APK hashes are safe release metadata. Keep the APK and its checksum on the authorized private release once Android verification is complete.
+Keep a durable owner-controlled encrypted keystore backup and a separate password-manager record for credentials. Label the backup with package, alias, and public fingerprint, and periodically verify a recovery on a secure machine without modifying the original. Do not commit keystores, passwords, tokens, or secret-bearing logs to Git; do not send them in chat or add them to an APK. The public fingerprint and verified APK hashes are safe release metadata. After verifying the exact signed APK on Android, publish that APK and matching checksum on GitHub Releases. Keep release-signing inputs out of downloads and release assets.
+
+## First release only: create and back up the owner key
+
+Use this only after first-release identity creation is approved and you
+have confirmed that no release identity exists for this package. On the
+owner’s computer (Git Bash on Windows), run the helper with both existing,
+secure directory paths. The backup should be on separately controlled
+storage. The script refuses repository paths and existing key files.
+
+```bash
+bash android/tools/new-release-identity.sh /path/to/owner/keys /path/to/separate/backup
+```
+
+Keep the unique passphrase in your password manager; type it in the local
+prompt, not into chat, logs, or a command. Both PKCS12 copies are encrypted.
+The script verifies both byte-for-byte and reopens the backup, then prints
+only the public certificate SHA-256. This is the signer reference for the
+first release and subsequent updates. **Never rerun key creation for an update.**
 
 ## Use on a trusted build machine
 

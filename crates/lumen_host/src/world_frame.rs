@@ -9,7 +9,8 @@ use crate::{
 
 use demiurge_core::{
     biome_field::Biome,
-    lab_snapshot,
+    lab_snapshot, settlement_snapshot,
+    settlement::{CampCondition, Settlement},
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
     sim_clock::{SimClock, SimRate},
@@ -71,6 +72,8 @@ pub struct WorldView {
     composited_edit_revision: u64,
     surface: Option<SurfaceRegion>,
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
+    camp: Option<Settlement>,
+    camp_inspector_open: bool,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
@@ -96,6 +99,8 @@ impl WorldView {
             composited_edit_revision: 0,
             surface: None,
             wildlife: None,
+            camp: None,
+            camp_inspector_open: false,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
@@ -126,9 +131,11 @@ impl WorldView {
     }
 
     pub(crate) fn snapshot_edits(&self) -> Option<Vec<u8>> {
-        match (&self.surface, &self.wildlife) {
-            (None, None) => Some(self.terrain_state.snapshot()),
-            (Some(surface), Some(wildlife)) => {
+        match (&self.surface, &self.wildlife, &self.camp) {
+            (None, None, None) => Some(self.terrain_state.snapshot()),
+            (Some(surface), Some(wildlife), Some(camp)) =>
+                settlement_snapshot::snapshot(&self.terrain_state, surface, wildlife.grid(), camp).ok(),
+            (Some(surface), Some(wildlife), None) => {
                 lab_snapshot::snapshot(&self.terrain_state, surface, wildlife.grid()).ok()
             }
             _ => None,
@@ -136,7 +143,8 @@ impl WorldView {
     }
 
     pub(crate) fn restore_edits(&mut self, snapshot: &[u8]) -> bool {
-        let Ok(validated) = lab_snapshot::restore(snapshot) else { return false; };
+        let Ok(restored) = settlement_snapshot::restore(snapshot) else { return false; };
+        let validated = restored.lab;
         let (surface, wildlife, camera) = match validated.experiment {
             Some((region, grid)) => {
                 let Some(wildlife) = crate::region_wildlife::RegionWildlife::restore(grid, &region)
@@ -151,6 +159,8 @@ impl WorldView {
         self.terrain_state = validated.terrain;
         self.surface = surface;
         self.wildlife = wildlife;
+        self.camp = restored.camp;
+        self.camp_inspector_open = false;
         self.camera = camera;
         self.surface_revision = 0;
         self.clock = SimClock::default();
@@ -171,6 +181,142 @@ impl WorldView {
         }
     }
 
+    pub(crate) fn found_camp(&mut self, x: u16, y: u16) -> Option<()> {
+        if self.camp.is_some() { return None; }
+        if let Some(region) = &self.surface {
+            self.camp = Some(Settlement::found(region, x, y).ok()?);
+        } else {
+            let revision = self.surface_revision.checked_add(1)?;
+            let region = SurfaceRegion::new(&self.terrain_state, x, y)?;
+            let camp = Settlement::found(&region, x, y).ok()?;
+            let wildlife = crate::region_wildlife::RegionWildlife::new(self.terrain_state.seed(), &region)?;
+            self.surface = Some(region);
+            self.wildlife = Some(wildlife);
+            self.camp = Some(camp);
+            self.surface_revision = revision;
+        }
+        self.camp_inspector_open = true;
+        Some(())
+    }
+
+    pub(crate) fn toggle_camp_inspector_at_tile(&mut self, x: u16, y: u16) -> bool {
+        if self.camp.as_ref().is_some_and(|camp| camp.site() == (x, y)) {
+            self.camp_inspector_open = !self.camp_inspector_open;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn dismiss_camp_inspector_at_pixel(
+        &mut self, width: i32, height: i32, x: f32, y: f32,
+    ) -> bool {
+        if self.camp_inspector_open && crate::camp_panel::contains(width, height, x, y) {
+            self.camp_inspector_open = false;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }
+
+    pub(crate) fn emit_camp_inspector(
+        &self, width: i32, height: i32, out: &mut [[f32; 16]],
+    ) -> usize {
+        if !self.camp_inspector_open { return 0; }
+        let (Some(camp), Some(region)) = (&self.camp, &self.surface) else { return 0; };
+        let status: &[u8] = match camp.condition(region) {
+            CampCondition::Safe => b"CAMP SAFE",
+            CampCondition::Flooded => b"FLOODED",
+            CampCondition::Fire => b"FIRE",
+            CampCondition::Lava => b"LAVA",
+            CampCondition::StoresEmpty => b"FOOD EMPTY",
+            CampCondition::Empty => b"CAMP EMPTY",
+            CampCondition::NoStocks => b"NO STOCKS",
+            CampCondition::RouteCut => b"ROUTE CUT",
+            CampCondition::Unavailable => return 0,
+        };
+        let ledger = camp.ledger();
+        crate::camp_panel::compose(width, height, camp.population(), camp.houses(),
+            ledger.food.stored, ledger.wood.stored, status, out)
+    }
+
+    /// Render-only static glints for visible cells that are wetter than activation.
+    /// No persistent state, new timing source, or per-frame heap allocation.
+    pub(crate) fn emit_wet_glints(
+        &self, width: i32, height: i32, quads: &mut [[f32; 16]], flags: &mut [i32],
+    ) -> usize {
+        const FLAG_PARTICLE: i32 = 1 << 12; // DMR1 untextured particle only
+        const MAX_GLINTS: usize = 6;
+        let cap = quads.len().min(flags.len()).min(MAX_GLINTS);
+        if cap == 0 { return 0; }
+        let (Some(region), Some(v)) = (&self.surface, self.viewport(width, height)) else { return 0; };
+        if v.tile_pitch < 12. { return 0; } // Avoid distant subpixel speckle.
+        let (sx, sy) = region.origin();
+        let top = sy.max(v.offset_y);
+        let left = sx.max(v.offset_x);
+        let bottom = (sy + REGION_SIDE).min(v.offset_y + v.rows);
+        let right = (sx + REGION_SIDE).min(v.offset_x + v.cols);
+        let mut used = 0;
+        for y in top..bottom {
+            for x in left..right {
+                let (Some(tile), Some(before)) = (region.tile(x, y), region.baseline_tile(x, y)) else { continue; };
+                if tile.water.saturating_sub(before.water) < 12 { continue; }
+                let pattern = (u32::from(x) * 13 + u32::from(y) * 7) % 3;
+                let px = ((x - v.offset_x) as f32 + 0.26 + pattern as f32 * 0.21)
+                    .mul_add(v.tile_pitch, v.origin_x);
+                let py = ((y - v.offset_y) as f32 + 0.56)
+                    .mul_add(v.tile_pitch, v.origin_y);
+                let r = (v.tile_pitch * 0.10).clamp(1.5, 5.0);
+                let bounds = (px-r, py-r*1.25, px+r, py+r*1.25);
+                // Skip marginal/offscreen glints instead of distorting their UVs.
+                if bounds.0 < 0. || bounds.1 < 0. || bounds.2 > width as f32 || bounds.3 > height as f32 {
+                    continue;
+                }
+                quads[used] = [bounds.0,bounds.1,bounds.2,bounds.3,0.,0.,1.,1.,
+                    0.54,0.96,1.,0.85,0.23,0.66,0.86,0.64];
+                flags[used] = FLAG_PARTICLE;
+                used += 1;
+                if used == cap { return used; }
+            }
+        }
+        used
+    }
+
+    pub(crate) fn emit_camp(
+        &self, width: i32, height: i32, quads: &mut [[f32; 16]], flags: &mut [i32],
+    ) -> usize {
+        use crate::settlement_atlas::{SettlementSprite, texturing_uv};
+        let (Some(camp), Some(v)) = (&self.camp, self.viewport(width, height)) else { return 0; };
+        let (x, y) = camp.site();
+        // All buildings are a single camp cluster. These offsets are decorative
+        // and do not claim ownership of any additional simulation tile.
+        let foot_x = ((i32::from(x) - i32::from(v.offset_x)) as f32 + 0.5)
+            .mul_add(v.tile_pitch, v.origin_x);
+        let foot_y = ((i32::from(y) - i32::from(v.offset_y)) as f32 + 0.85)
+            .mul_add(v.tile_pitch, v.origin_y);
+        let mut count = 0;
+        for i in (0..=camp.houses()).rev() {
+            if count == quads.len().min(flags.len()) { break; }
+            let (dx, dy, size, kind): (f32, f32, f32, SettlementSprite) = match i {
+                0 => (0.0, 0.0, 1.4, SettlementSprite::Camp),
+                1 => (-0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
+                2 => (0.9, -0.4, 1.2, SettlementSprite::TimberShelter),
+                _ => (0.0, -1.0, 1.2, SettlementSprite::TimberShelter),
+            };
+            let edge = (v.tile_pitch * size).floor().max(1.0);
+            let left = (dx.mul_add(v.tile_pitch, foot_x) - edge / 2.0).floor();
+            let bottom = dy.mul_add(v.tile_pitch, foot_y).floor();
+            if left + edge <= 0.0 || left >= width as f32 || bottom <= 0.0
+                || bottom - edge >= height as f32 { continue; }
+            let [u0, v0, u1, v1] = texturing_uv(kind);
+            quads[count] = [left, bottom-edge, left+edge, bottom, u0, v0, u1, v1,
+                1.,1.,1.,1.,1.,1.,1.,1.];
+            flags[count] = 1;
+            count += 1;
+        }
+        count
+    }
+
     pub(crate) fn viewport(&self, width: i32, height: i32) -> Option<WorldViewport> {
         self.camera.viewport(width, height)
     }
@@ -178,8 +324,7 @@ impl WorldView {
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
-        if tool >= crate::terrain_toolbar::TOOL_COUNT
-            || tool == crate::terrain_toolbar::ACTION_TIME || self.selected_tool == tool {
+        if !crate::terrain_toolbar::is_selectable(tool) || self.selected_tool == tool {
             return false;
         }
         self.selected_tool = tool;
@@ -237,6 +382,7 @@ impl WorldView {
         let surface = self.surface.as_mut()?;
         surface.step(Weather::default())?;
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
+        if let Some(camp) = &mut self.camp { camp.step(surface).ok()?; }
         self.surface_revision = revision;
         Some(())
     }

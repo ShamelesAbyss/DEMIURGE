@@ -12,14 +12,14 @@ downloads credentials, or invokes a device.
 - Rust 1.100.1 and its `aarch64-linux-android` target. The Rust build is
   locked and offline once these programs and targets are installed.
 - A clean EIDOLITH checkout at
-  `1d0e71641841c39c2efc0eaaed67ca17fe3d1433`, sourced from
+  `df648a1e032a4903f7773ceb5f142f5d1baca695`, sourced from
   [ShamelesAbyss/EIDOLITH](https://github.com/ShamelesAbyss/EIDOLITH).
 
 From the DEMIURGE checkout:
 
 ```sh
 git clone https://github.com/ShamelesAbyss/EIDOLITH.git upstream
-git -C upstream checkout --detach 1d0e71641841c39c2efc0eaaed67ca17fe3d1433
+git -C upstream checkout --detach df648a1e032a4903f7773ceb5f142f5d1baca695
 rustup toolchain install 1.100.1 --profile minimal
 rustup target add --toolchain 1.100.1 aarch64-linux-android
 export RUSTUP_TOOLCHAIN=1.100.1
@@ -32,7 +32,7 @@ The optional environment variables `EIDOLITH_ROOT`, `ANDROID_NDK_ROOT`,
 `ANDROID_BUILD_TOOLS`, and `DEMIURGE_ANDROID_JAR` can select unpacked tools
 outside the default SDK. `DEMIURGE_ANDROID_OUT` chooses the output
 directory. The output is `Demiurge-wildlife-arm64-unsigned.apk`
-(version `0.1.4-wildlife`, code 5). An Eclipse compiler jar (`DEMIURGE_ECJ_JAR`) is an optional
+(version `0.1.17-leviathan`, code 18). An Eclipse compiler jar (`DEMIURGE_ECJ_JAR`) is an optional
 Java compiler substitute for a standalone JRE; standard builds use javac.
 
 The script checks the engine commit and clean state, compiles the Rust
@@ -40,7 +40,9 @@ static library, and links that with the platform JNI bridge and original
 EIDOLITH Direct Vulkan renderer. The renderer's checked-in SPIR-V headers
 are the compiled forms of its upstream GLSL 450 shaders; the build uses
 them directly at the pinned revision and does not compile shaders on the
-phone. No pre-made texture, image or font is packaged. The terrain atlas
+phone. The build checks that both exact upstream shader modules are
+embedded in the linked Android library before publishing its local output.
+No pre-made texture, image or font is packaged. The terrain atlas
 is synthesized in Rust at runtime. EIDOLITH's Apache 2.0 license and source
 revision are recorded as APK `META-INF` entries.
 

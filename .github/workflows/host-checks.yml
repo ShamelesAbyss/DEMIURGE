@@ -1,0 +1,46 @@
+name: Host checks
+
+on:
+  pull_request:
+    branches: [main, dev/first-world, dev/world-backup]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: Rust and renderer regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Run offline Rust tests
+        run: |
+          cargo +1.100.1 test --locked --offline --workspace
+          cargo +1.100.1 test --locked --offline -p demiurge-core --example verify_world_export
+      - name: Run JVM renderer regression tests
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          bash verification/m1-renderer-mailbox/run.sh
+          bash verification/m1-renderer-recovery/run.sh
+          bash verification/m1-isolated-scene/run.sh
+          bash verification/android-safe-area/run.sh
+          bash verification/m4-save/run.sh
+      - name: Verify the APK engine provenance gate
+        run: python3 -m unittest discover -s android/tools -p test_verify_engine_apk.py
+      - name: Round-trip the native render packet
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+        run: bash verification/m1-renderer-packet/run.sh

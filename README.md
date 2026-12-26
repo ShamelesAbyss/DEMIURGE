@@ -2,28 +2,25 @@
 
 An original god sandbox. Shape a world and watch its inhabitants respond.
 
-The new game is tracked here. The [development objective](docs/OBJECTIVE.md)
-sets the scope: Rust simulation, EIDOLITH Vulkan, code-generated visuals,
-and Android ARM64 first.
+**Latest release: [v0.0.1 · First Life](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1).**
+Download the signed Android ARM64 APK and matching checksum on GitHub Releases.
+The [tagged source notes](docs/releases/v0.0.1.md) describe this early sandbox and
+its build; the GitHub release records exact signed-artifact verification.
 
-**Current milestone: Surface Lab.** Pan a seeded 512×512 world, paint its
-terrain, and run a 32×32 water, lava, fire and wildlife experiment at
-[selectable speeds](docs/M4_LAB_TIME.md). Paint rain or start a fire with
-[the lab weather tools](docs/M4_LAB_WEATHER.md). Creatures and UI use original
-code-generated art. No production release yet.
+Pan and zoom a seeded 512×512 world. Paint terrain, rain, or fire, then step
+through a 32×32 [Surface Lab](docs/M3_SURFACE_LAB.md) with local water and lava
+simulation. Place grazers and prowlers, found a camp, and inspect its population
+and supplies. **Backup** exports the live world; **Inspect backup** validates a
+selected export without loading it. Only the active lab patch runs the local
+simulation; this is not a full-map civilization simulator.
 
-An [Android test of code 3](verification/m3-terrain/README.md) confirmed real
-Vulkan pixels, lava painting and persistent terrain paint after a cold reopen.
-Returning from Home still went black on the tested driver. The newer source
-adds [lifecycle diagnostics and a visible recovery notice](docs/M1_WSI_CAPABILITIES.md),
-not an automatic fix. Native world state and rendering now have separate
-owners, with a tested [recovery boundary](docs/M1_RENDERER_RECOVERY.md). The
-private renderer service compiles but is not connected to the Activity yet.
-Newer builds have not been device-tested.
-
-The Android host now queues [a full lab checkpoint](docs/M4_LAB_CHECKPOINTS.md):
-terrain, fluids, and wildlife. A loaded lab starts paused, and old terrain-only
-saves still load. Cold-reopen of a lab is not yet device-verified.
+First Life links [EIDOLITH v0.4.0 LEVIATHAN](docs/M6_LEVIATHAN.md) for the
+Android Vulkan renderer. The exact signed release passed a hosted Android 15
+SwiftShader smoke test: visible terrain, lava edits, Home return and cold
+reopen, backup export and read-only inspection, plus camp founding and rain
+wetting cells. This was not a physical Fold or a performance benchmark.
+Historical [code-3 smoke evidence](verification/m3-terrain/README.md) predates
+the current [isolated renderer recovery](docs/M1_RENDERER_RECOVERY.md).
 
 ## Follow development
 

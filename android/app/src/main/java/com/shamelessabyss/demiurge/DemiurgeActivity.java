@@ -1,6 +1,11 @@
 package com.shamelessabyss.demiurge;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,9 +22,15 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,7 +39,13 @@ import org.json.JSONObject;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup.";
+    private static final int REQUEST_BACKUP = 1009;
+    private static final int REQUEST_INSPECT_BACKUP = 1010;
+    private static final String INSPECT_PICKER_OPEN = "demiurge.inspect_picker_open";
+    private static final AtomicBoolean BACKUP_READING = new AtomicBoolean(false);
+    private static final String BACKUP_SNAPSHOT = "demiurge.pending_backup";
+    private static final AtomicBoolean BACKUP_WRITING = new AtomicBoolean(false);
     private static final int RETRY_DELAY_MS = 125;
     private static final int REQUEST_TIMEOUT_MS = 2500;
     private static final int SIMULATION_POLL_MS = 25;
@@ -52,17 +69,20 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native boolean draw(long host);
     private static native void pan(long host, float dx, float dy);
     private static native void zoom(long host, float factor, float anchorX, float anchorY);
-    // 1 saved terrain edit, 2 tool selection, 3 persistent lab change; not render evidence.
+    // 1 saved terrain edit, 2 tool or inspector selection, 3 persistent lab change; not render evidence.
     private static native int tapWorld(long host, float physicalX, float physicalY);
     private static native int pumpSimulation(long host, long nowNanos);
     private static native void resetSimulationElapsed(long host);
     private static native int simulationRate(long host);
     private static native byte[] snapshotEdits(long host);
     private static native boolean restoreEdits(long host, byte[] payload);
+    private static native String inspectBackup(byte[] payload);
     private static native long[] proof(long host);
     private static native String backendStatus(long host);
 
     private SurfaceView view;
+    private boolean isolated;
+    private IsolatedScene isolatedScene;
     private TextView recoveryStatus;
     private boolean retirementBlocked;
     // UI-looper only; retain a compact history even when the timeout log is the
@@ -90,6 +110,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean terrainReady;
     private boolean autosaveEnabled;
     private boolean saveDirty;
+    private byte[] pendingBackup;
+    private boolean inspectPickerOpen;
     private long lastSaveQueuedMs;
     private String saveWarning;
     private String rendererDescription = WORLD_DESCRIPTION;
@@ -141,14 +163,64 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     @Override
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
+        if (savedState != null) {
+            byte[] pending = savedState.getByteArray(BACKUP_SNAPSHOT);
+            if (WorldBackup.isSnapshot(pending)) pendingBackup = pending;
+            inspectPickerOpen = savedState.getBoolean(INSPECT_PICKER_OPEN);
+        }
         choreographer = Choreographer.getInstance();
+        // SurfaceControlViewHost is supported from API 30. Older Android
+        // keeps the existing in-process Vulkan renderer, never a substitute.
+        isolated = Build.VERSION.SDK_INT >= 30;
         view = new SurfaceView(this);
         if (Build.VERSION.SDK_INT >= 34) {
             // Keep the same Android surface through visibility-only Home/return.
             view.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
         }
         describeRenderer(WORLD_DESCRIPTION);
-        host = create();
+        if (isolated) {
+            isolatedScene = new IsolatedScene(this, view, new IsolatedScene.Observer() {
+                @Override public void armed(long epoch, long base) {
+                    if (!foreground()) return;
+                    attachedWidth = width;
+                    attachedHeight = height;
+                    attached = true;
+                    traceSurface("isolated armed epoch=" + epoch + " baseline=" + base);
+                    requestDraw();
+                }
+                @Override public void presented(long epoch, long generation, long count) {
+                    if (!drawable() || !proofPending || submitNeeded) return;
+                    proofPending = false;
+                    simulationDrawPending = false;
+                    tapSceneReady = true;
+                    describeRenderer(WORLD_DESCRIPTION + " Isolated EIDOLITH Vulkan present accepted.");
+                    if (reportedEpoch != epoch || reportedGeneration != generation) {
+                        traceSurface("isolated present epoch=" + epoch + " gen=" + generation);
+                        reportedEpoch = epoch;
+                        reportedGeneration = generation;
+                        Log.i(TAG, "Isolated EIDOLITH Vulkan present accepted: epoch=" + epoch
+                                + " generation=" + generation + " count=" + count
+                                + " (not panel timing or pixel proof)");
+                    }
+                    scheduleSimulationPump();
+                }
+                @Override public void blocked() {
+                    cancelFrames();
+                    attached = false;
+                    attachedWidth = attachedHeight = 0;
+                    reportedEpoch = reportedGeneration = -1;
+                }
+                @Override public void failed(String reason) {
+                    flushWorldSave();
+                    retirementBlocked = true;
+                    describeRenderer("DEMIURGE: experimental graphics restart required");
+                    recoveryStatus.setVisibility(View.VISIBLE);
+                    traceSurface("isolated stopped");
+                    Log.w(TAG, "Isolated renderer stopped: " + reason + "; " + surfaceTraceSummary());
+                }
+            });
+        }
+        host = isolated ? IsolatedNative.createWorld() : create();
         if (host == 0) {
             describeRenderer("DEMIURGE: native renderer unavailable");
             Log.e(TAG, "Native host creation failed; no renderer fallback");
@@ -162,10 +234,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override
                     public boolean onScale(ScaleGestureDetector detector) {
-                        if (!drawable()) return false;
-                        zoom(host, detector.getScaleFactor(),
-                                detector.getFocusX() * surfaceScaleX(),
-                                detector.getFocusY() * surfaceScaleY());
+                        if (!drawable() || (isolated && !tapSceneReady)) return false;
+                        float x = detector.getFocusX() * surfaceScaleX();
+                        float y = detector.getFocusY() * surfaceScaleY();
+                        if (isolated) IsolatedNative.worldZoom(host, detector.getScaleFactor(), x, y, width, height);
+                        else zoom(host, detector.getScaleFactor(), x, y);
                         requestDraw();
                         return true;
                     }
@@ -183,11 +256,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     public boolean onScroll(MotionEvent start, MotionEvent current,
                                             float distanceX, float distanceY) {
                         touchPanned = true;
-                        if (!drawable() || blockedTouchStream || scale.isInProgress()
+                        if (!drawable() || (isolated && !tapSceneReady) || blockedTouchStream || scale.isInProgress()
                                 || current.getPointerCount() != 1) {
                             return false;
                         }
-                        pan(host, -distanceX * surfaceScaleX(), -distanceY * surfaceScaleY());
+                        float dx = -distanceX * surfaceScaleX(), dy = -distanceY * surfaceScaleY();
+                        if (isolated) IsolatedNative.worldPan(host, dx, dy, width, height);
+                        else pan(host, dx, dy);
                         requestDraw();
                         return true;
                     }
@@ -201,8 +276,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                 || event.getPointerCount() != 1) {
                             return false;
                         }
-                        int result = tapWorld(host, event.getX() * surfaceScaleX(),
-                                event.getY() * surfaceScaleY());
+                        float x = event.getX() * surfaceScaleX(), y = event.getY() * surfaceScaleY();
+                        int result = isolated ? IsolatedNative.worldTap(host, width, height, x, y)
+                                : tapWorld(host, x, y);
                         if (result == -1) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "Tap inside the amber experiment boundary to advance it.",
@@ -217,7 +293,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         if (result == -3) {
                             Toast.makeText(DemiurgeActivity.this,
-                                    "Start a Surface Lab with Step, Grazer or Prowler first.",
+                                    "Start a Surface Lab with Step, Camp, Grazer or Prowler first.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
@@ -227,8 +303,18 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
+                        if (result == -5) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "One camp per Surface Lab. Found it on dry, safe ground.",
+                                    Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == 5) {
+                            chooseBackupDestination();
+                            return true;
+                        }
                         if (result == 4) {
-                            simulationSpeed = simulationRate(host);
+                            simulationSpeed = isolated ? IsolatedNative.worldRate(host) : simulationRate(host);
                             if (simulationSpeed == 0) {
                                 stopSimulationPump();
                                 flushWorldSave();
@@ -275,8 +361,39 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         });
         view.getHolder().addCallback(this);
         FrameLayout content = new FrameLayout(this);
-        content.addView(view, new FrameLayout.LayoutParams(
+        WorldSafeArea.manage(getWindow(), content);
+        // Keep platform file controls in their own row, never over the
+        // camp inspector, Vulkan surface or gesture coordinates.
+        final FrameLayout fileControls = new FrameLayout(this);
+        fileControls.setBackgroundColor(0xff171c23);
+        LinearLayout column = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int fileRow = WorldBackupInspector.fileRowHeightPx(
+                        MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec),
+                        getResources().getDisplayMetrics().density);
+                fileControls.getLayoutParams().height = fileRow;
+                fileControls.setVisibility(fileRow > 0 ? View.VISIBLE : View.GONE);
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        column.setOrientation(LinearLayout.VERTICAL);
+        content.addView(column, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        column.addView(fileControls, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0));
+        Button inspect = new Button(this);
+        inspect.setText("Inspect backup");
+        inspect.setContentDescription("Inspect a world backup without replacing the current world");
+        inspect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View ignored) { chooseBackupToInspect(); }
+        });
+        FrameLayout.LayoutParams inspectLayout = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.TOP | Gravity.END);
+        inspectLayout.setMarginEnd((int) (8 * getResources().getDisplayMetrics().density + .5f));
+        fileControls.addView(inspect, inspectLayout);
+        column.addView(view, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         // Platform recovery notice only; no gameplay is rendered here.
         recoveryStatus = new TextView(this);
         recoveryStatus.setGravity(Gravity.CENTER);
@@ -292,6 +409,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         traceSurface("create");
         setContentView(content);
+        content.requestApplyInsets();
     }
 
     private void describeRenderer(String description) {
@@ -318,7 +436,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 Log.i(TAG, "No terrain save found; starting a new world");
                 break;
             case LOADED:
-                if (restoreEdits(host, result.bytes)) {
+                if (isolated ? IsolatedNative.worldRestore(host, result.bytes) : restoreEdits(host, result.bytes)) {
                     autosaveEnabled = true;
                     Log.i(TAG, result.bytes.length >= 4 && result.bytes[3] == '2'
                             ? "Terrain and Surface Lab restored (paused)" : "Terrain edits restored");
@@ -345,10 +463,155 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     // Native capture runs on the host looper; TerrainStore owns disk serialization.
     // A queued write is not a durability acknowledgement.
+    private void chooseBackupDestination() {
+        if (pendingBackup != null || BACKUP_WRITING.get()) {
+            Toast.makeText(this, "A world backup is already open.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (host == 0 || !terrainReady) {
+            Toast.makeText(this, "Wait for the world to finish loading.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        byte[] snapshot = isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host);
+        if (!WorldBackup.isSnapshot(snapshot)) {
+            Toast.makeText(this, "Could not capture this world. Nothing was exported.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        // The bytes represent the moment the button was pressed, even after
+        // Activity recreation or a later simulation tick during the picker.
+        pendingBackup = snapshot;
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, "DEMIURGE-world.dme");
+        try {
+            startActivityForResult(picker, REQUEST_BACKUP);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            pendingBackup = null;
+            Toast.makeText(this, "No Android file picker is available. Nothing was exported.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void chooseBackupToInspect() {
+        if (inspectPickerOpen || BACKUP_READING.get()) {
+            Toast.makeText(this, "A backup inspection is already open.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Some providers assign application-specific or unknown MIME types to .dme.
+        // The native codec, not the MIME type or filename, determines validity.
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        inspectPickerOpen = true;
+        try {
+            startActivityForResult(picker, REQUEST_INSPECT_BACKUP);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            inspectPickerOpen = false;
+            showInspectionResult("No Android file picker is available.");
+        }
+    }
+
+    private void onInspectionDocument(int result, Intent data) {
+        if (!inspectPickerOpen) return;
+        inspectPickerOpen = false;
+        if (result != RESULT_OK) return;
+        Uri document = data == null ? null : data.getData();
+        if (document == null || !"content".equals(document.getScheme())) {
+            showInspectionResult(WorldBackupInspector.UNREADABLE);
+            return;
+        }
+        if (!BACKUP_READING.compareAndSet(false, true)) return;
+
+        Context app = getApplicationContext();
+        Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String message;
+                try {
+                    message = WorldBackupInspector.inspect(new WorldBackupInspector.Source() {
+                        @Override public java.io.InputStream open() throws IOException {
+                            return app.getContentResolver().openInputStream(document);
+                        }
+                    }, new WorldBackupInspector.Describe() {
+                        @Override public String describe(byte[] payload) { return inspectBackup(payload); }
+                    });
+                } finally {
+                    BACKUP_READING.set(false);
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() { showInspectionResult(message); }
+                });
+            }
+        }, "demiurge-backup-inspection").start();
+    }
+
+    private void showInspectionResult(String message) {
+        if (message == null || isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Backup inspection")
+                .setMessage(message + "\n\nRead only. Your current world was not replaced.")
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        if (pendingBackup != null) state.putByteArray(BACKUP_SNAPSHOT, pendingBackup);
+        if (inspectPickerOpen) state.putBoolean(INSPECT_PICKER_OPEN, true);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == REQUEST_INSPECT_BACKUP) {
+            onInspectionDocument(result, data);
+            return;
+        }
+        if (request != REQUEST_BACKUP) return;
+        byte[] snapshot = pendingBackup;
+        pendingBackup = null;
+        if (result != RESULT_OK) return;
+        Uri destination = data == null ? null : data.getData();
+        if (!WorldBackup.isSnapshot(snapshot) || destination == null
+                || !"content".equals(destination.getScheme())
+                || !BACKUP_WRITING.compareAndSet(false, true)) {
+            Toast.makeText(this, "Backup was not written. Your world is unchanged.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        Context app = getApplicationContext();
+        Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(new Runnable() {
+            @Override public void run() {
+                boolean success = false;
+                try {
+                    // No broad storage permission, persistent grant, implicit
+                    // upload, or read of anything outside the chosen document.
+                    try (OutputStream out = app.getContentResolver().openOutputStream(destination, "wt")) {
+                        WorldBackup.write(out, snapshot);
+                    }
+                    success = true; // includes closing the provider's stream
+                } catch (IOException | RuntimeException ignored) {
+                    // Don't log private provider URI, file contents or location.
+                } finally {
+                    BACKUP_WRITING.set(false);
+                }
+                final String status = success ? "World backup saved."
+                        : "Backup may be incomplete. Your world is unchanged.";
+                ui.post(new Runnable() {
+                    @Override public void run() { Toast.makeText(app, status, Toast.LENGTH_LONG).show(); }
+                });
+            }
+        }, "demiurge-backup").start();
+    }
+
     private void flushWorldSave() {
         if (!saveDirty || host == 0 || !terrainReady || !autosaveEnabled
                 || terrainStore == null || !terrainStore.isCurrent(saveSession)) return;
-        byte[] state = snapshotEdits(host);
+        byte[] state = isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host);
         if (!terrainStore.save(saveSession, state, terrainWriteError)) {
             disableAutosave("World snapshot could not be saved. Autosave is off for this session.");
             return;
@@ -428,6 +691,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void updateActivityGate() {
         // On the pinned renderer, native unpause regenerates the swapchain even when
         // Android kept its existing surface. Just stop posting frames while inactive.
+        if (isolated) {
+            isolatedScene.activityState(foreground(), resumed);
+            return;
+        }
         if (host == 0 || !terrainReady || retirementBlocked) return;
         if (!foreground()) {
             cancelFrames();
@@ -506,6 +773,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         flushWorldSave();
         resumed = false;
         traceSurface("pause");
+        if (isolated) isolatedScene.logMetrics();
         // A retained surface can prove a new present without changing generation.
         reportedEpoch = -1;
         reportedGeneration = -1;
@@ -519,11 +787,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         traceSurface("destroy");
         cancelFrames();
         if (view != null) view.getHolder().removeCallback(this);
+        if (isolated) isolatedScene.close();
         if (host != 0) {
             long oldHost = host;
             attached = false;
             host = 0;
-            destroy(oldHost);
+            if (isolated) IsolatedNative.destroyWorld(oldHost);
+            else destroy(oldHost);
         }
         super.onDestroy();
     }
@@ -539,6 +809,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         width = w;
         height = h;
         traceSurface("surface changed");
+        if (isolated) {
+            isolatedScene.surfaceSize(w, h);
+            return;
+        }
         if (width <= 0 || height <= 0) {
             cancelFrames();
             return;
@@ -550,6 +824,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     public void surfaceDestroyed(SurfaceHolder holder) {
         traceSurface("surface destroyed");
         cancelFrames();
+        if (isolated) {
+            width = height = 0;
+            isolatedScene.surfaceSize(0, 0);
+            return;
+        }
         if (host != 0 && attached) {
             traceSurface("detach begin");
             detach(host);
@@ -570,6 +849,16 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     private void requestDraw(boolean simulationOnly) {
         if (!drawable()) return;
+        if (isolated) {
+            if (proofPending) return;
+            tapSceneReady = false;
+            touchBeganReady = false;
+            submitNeeded = true;
+            proofPending = true;
+            deadlineMs = SystemClock.uptimeMillis() + REQUEST_TIMEOUT_MS;
+            postFrame();
+            return;
+        }
         simulationDrawPending = simulationOnly;
         // Time changes material/actors, never the projection. An in-flight
         // time-only frame may not lock out the controls used to stop time.
@@ -604,14 +893,19 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void stopSimulationPump() {
         if (simulationPosted) simulationHandler.removeCallbacks(simulationPump);
         simulationPosted = false;
-        if (host != 0 && simulationSpeed > 0) resetSimulationElapsed(host);
+        if (host != 0 && simulationSpeed > 0) {
+            if (isolated) IsolatedNative.worldResetElapsed(host);
+            else resetSimulationElapsed(host);
+        }
     }
 
     private void onSimulationPump() {
         simulationPosted = false;
         if (simulationSpeed == 0 || worldTouchActive || !drawable()) return;
-        if (!tapSceneReady && !proofPending) return; // fail-closed presentation timeout
-        if (pumpSimulation(host, System.nanoTime()) > 0) {
+        if (!tapSceneReady && (isolated || !proofPending)) return; // fail-closed presentation timeout
+        long nowNanos = System.nanoTime();
+        if ((isolated ? IsolatedNative.worldPump(host, nowNanos)
+                : pumpSimulation(host, nowNanos)) > 0) {
             simulationDirty = true;
             saveDirty = true;
             if (SystemClock.uptimeMillis() - lastSaveQueuedMs >= LAB_SAVE_INTERVAL_MS) {
@@ -644,6 +938,26 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         posted = false;
         if (!foreground()) return;
         long now = SystemClock.uptimeMillis();
+        if (isolated) {
+            if (!drawable() || !proofPending) return;
+            if (now >= deadlineMs) {
+                proofPending = false;
+                tapSceneReady = false;
+                stopSimulationPump();
+                flushWorldSave();
+                isolatedScene.drawTimedOut();
+                return;
+            }
+            if (submitNeeded) {
+                submitNeeded = false;
+                if (!isolatedScene.offer(IsolatedNative.worldFrame(host, width, height))) {
+                    isolatedScene.frameRejected();
+                    return;
+                }
+            }
+            postFrame();
+            return;
+        }
         if (surfaceSyncPending) {
             if (now >= surfaceSyncDeadlineMs) {
                 surfaceSyncPending = false;
