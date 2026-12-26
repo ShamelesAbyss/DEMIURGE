@@ -267,10 +267,64 @@ pub unsafe extern "C" fn dm_world_restore(
     i32::from(view.restore_edits(unsafe { core::slice::from_raw_parts(bytes, len as usize) }))
 }
 
+/// Stateless backup inspection. No game, renderer, or save handle is accepted.
+///
+/// # Safety
+/// Non-null bytes must point to len initialized bytes. Non-null output must
+/// point to at least cap writable bytes disjoint from the input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_inspect_backup(
+    bytes: *const u8, len: i32, output: *mut u8, cap: i32,
+) -> i32 {
+    const MAX: usize = demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
+    if bytes.is_null() || len <= 0 || len as usize > MAX || output.is_null() || cap <= 0 {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(bytes, len as usize) };
+    let Ok(description) = demiurge_core::backup_inspection::describe(bytes) else { return 0; };
+    if description.len() >= cap as usize { return 0; } // include trailing NUL for JNI
+    unsafe {
+        core::ptr::copy_nonoverlapping(description.as_ptr(), output, description.len());
+        output.add(description.len()).write(0);
+    }
+    description.len() as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::mem::MaybeUninit;
+
+    #[test]
+    fn backup_inspection_uses_detached_bytes_and_rejects_corrupt_input() {
+        use demiurge_core::terrain_edits::TerrainEdits;
+
+        let live = WorldView::default();
+        live.viewport(588, 1174).unwrap();
+        let before = live.snapshot_edits().unwrap();
+        let payload = TerrainEdits::new(u64::MAX).snapshot();
+        let source_before = payload.clone();
+        let mut summary = [0u8; 256];
+        let inspect = |bytes: &[u8], out: &mut [u8]| unsafe {
+            dm_inspect_backup(bytes.as_ptr(), bytes.len() as i32, out.as_mut_ptr(), out.len() as i32)
+        };
+        let length = inspect(&payload, &mut summary) as usize;
+        assert!(length > 0);
+        assert_eq!(summary[length], 0);
+        assert_eq!(core::str::from_utf8(&summary[..length]).unwrap(),
+            "Format: DME1\nSeed: 18446744073709551615\nWorld: 512 x 512 tiles\nLab: absent\nCamp: absent\n");
+        assert_eq!(payload, source_before);
+        assert_eq!(live.snapshot_edits().as_deref(), Some(before.as_slice()));
+
+        let mut invalid = payload.clone();
+        let last = invalid.len() - 1;
+        invalid[last] ^= 1;
+        let mut untouched = [0x55u8; 256];
+        assert_eq!(inspect(&invalid, &mut untouched), 0);
+        assert_eq!(inspect(&payload[..last], &mut untouched), 0);
+        assert_eq!(inspect(&payload, &mut untouched[..length]), 0);
+        assert_eq!(untouched, [0x55u8; 256]);
+    }
 
     #[test]
     fn toolbar_tap_selects_before_map_tap_changes_atlas_ids() {

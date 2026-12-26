@@ -1,6 +1,7 @@
 package com.shamelessabyss.demiurge;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -21,7 +22,9 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -38,6 +41,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static final String WORLD_DESCRIPTION =
             "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup.";
     private static final int REQUEST_BACKUP = 1009;
+    private static final int REQUEST_INSPECT_BACKUP = 1010;
+    private static final String INSPECT_PICKER_OPEN = "demiurge.inspect_picker_open";
+    private static final AtomicBoolean BACKUP_READING = new AtomicBoolean(false);
     private static final String BACKUP_SNAPSHOT = "demiurge.pending_backup";
     private static final AtomicBoolean BACKUP_WRITING = new AtomicBoolean(false);
     private static final int RETRY_DELAY_MS = 125;
@@ -70,6 +76,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native int simulationRate(long host);
     private static native byte[] snapshotEdits(long host);
     private static native boolean restoreEdits(long host, byte[] payload);
+    private static native String inspectBackup(byte[] payload);
     private static native long[] proof(long host);
     private static native String backendStatus(long host);
 
@@ -104,6 +111,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean autosaveEnabled;
     private boolean saveDirty;
     private byte[] pendingBackup;
+    private boolean inspectPickerOpen;
     private long lastSaveQueuedMs;
     private String saveWarning;
     private String rendererDescription = WORLD_DESCRIPTION;
@@ -158,6 +166,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         if (savedState != null) {
             byte[] pending = savedState.getByteArray(BACKUP_SNAPSHOT);
             if (WorldBackup.isSnapshot(pending)) pendingBackup = pending;
+            inspectPickerOpen = savedState.getBoolean(INSPECT_PICKER_OPEN);
         }
         choreographer = Choreographer.getInstance();
         // SurfaceControlViewHost is supported from API 30. Older Android
@@ -353,8 +362,38 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         view.getHolder().addCallback(this);
         FrameLayout content = new FrameLayout(this);
         WorldSafeArea.manage(getWindow(), content);
-        content.addView(view, new FrameLayout.LayoutParams(
+        // Keep platform file controls in their own row, never over the
+        // camp inspector, Vulkan surface or gesture coordinates.
+        final FrameLayout fileControls = new FrameLayout(this);
+        fileControls.setBackgroundColor(0xff171c23);
+        LinearLayout column = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int fileRow = WorldBackupInspector.fileRowHeightPx(
+                        MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec),
+                        getResources().getDisplayMetrics().density);
+                fileControls.getLayoutParams().height = fileRow;
+                fileControls.setVisibility(fileRow > 0 ? View.VISIBLE : View.GONE);
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        column.setOrientation(LinearLayout.VERTICAL);
+        content.addView(column, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        column.addView(fileControls, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0));
+        Button inspect = new Button(this);
+        inspect.setText("Inspect backup");
+        inspect.setContentDescription("Inspect a world backup without replacing the current world");
+        inspect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View ignored) { chooseBackupToInspect(); }
+        });
+        FrameLayout.LayoutParams inspectLayout = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.TOP | Gravity.END);
+        inspectLayout.setMarginEnd((int) (8 * getResources().getDisplayMetrics().density + .5f));
+        fileControls.addView(inspect, inspectLayout);
+        column.addView(view, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         // Platform recovery notice only; no gameplay is rendered here.
         recoveryStatus = new TextView(this);
         recoveryStatus.setGravity(Gravity.CENTER);
@@ -454,15 +493,83 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
+    private void chooseBackupToInspect() {
+        if (inspectPickerOpen || BACKUP_READING.get()) {
+            Toast.makeText(this, "A backup inspection is already open.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Some providers assign application-specific or unknown MIME types to .dme.
+        // The native codec, not the MIME type or filename, determines validity.
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        inspectPickerOpen = true;
+        try {
+            startActivityForResult(picker, REQUEST_INSPECT_BACKUP);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            inspectPickerOpen = false;
+            showInspectionResult("No Android file picker is available.");
+        }
+    }
+
+    private void onInspectionDocument(int result, Intent data) {
+        if (!inspectPickerOpen) return;
+        inspectPickerOpen = false;
+        if (result != RESULT_OK) return;
+        Uri document = data == null ? null : data.getData();
+        if (document == null || !"content".equals(document.getScheme())) {
+            showInspectionResult(WorldBackupInspector.UNREADABLE);
+            return;
+        }
+        if (!BACKUP_READING.compareAndSet(false, true)) return;
+
+        Context app = getApplicationContext();
+        Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String message;
+                try {
+                    message = WorldBackupInspector.inspect(new WorldBackupInspector.Source() {
+                        @Override public java.io.InputStream open() throws IOException {
+                            return app.getContentResolver().openInputStream(document);
+                        }
+                    }, new WorldBackupInspector.Describe() {
+                        @Override public String describe(byte[] payload) { return inspectBackup(payload); }
+                    });
+                } finally {
+                    BACKUP_READING.set(false);
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() { showInspectionResult(message); }
+                });
+            }
+        }, "demiurge-backup-inspection").start();
+    }
+
+    private void showInspectionResult(String message) {
+        if (message == null || isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Backup inspection")
+                .setMessage(message + "\n\nRead only. Your current world was not replaced.")
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle state) {
         if (pendingBackup != null) state.putByteArray(BACKUP_SNAPSHOT, pendingBackup);
+        if (inspectPickerOpen) state.putBoolean(INSPECT_PICKER_OPEN, true);
         super.onSaveInstanceState(state);
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_INSPECT_BACKUP) {
+            onInspectionDocument(result, data);
+            return;
+        }
         if (request != REQUEST_BACKUP) return;
         byte[] snapshot = pendingBackup;
         pendingBackup = null;
