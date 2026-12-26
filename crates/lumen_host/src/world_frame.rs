@@ -100,6 +100,7 @@ pub struct WorldView {
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
     camp: Option<Settlement>,
     camp_inspector_open: bool,
+    wildlife_inspection: Option<AnimalId>,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
@@ -127,6 +128,7 @@ impl WorldView {
             wildlife: None,
             camp: None,
             camp_inspector_open: false,
+            wildlife_inspection: None,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
@@ -180,6 +182,7 @@ impl WorldView {
         self.wildlife = prepared.wildlife;
         self.camp = prepared.camp;
         self.camp_inspector_open = false;
+        self.wildlife_inspection = None; // Stable IDs are scoped to one loaded world.
         if let Some(camera) = prepared.camera { self.camera = camera; }
         self.surface_revision = 0;
         self.clock = SimClock::default();
@@ -215,12 +218,14 @@ impl WorldView {
             self.surface_revision = revision;
         }
         self.camp_inspector_open = true;
+        self.wildlife_inspection = None;
         Some(())
     }
 
     pub(crate) fn toggle_camp_inspector_at_tile(&mut self, x: u16, y: u16) -> bool {
         if self.camp.as_ref().is_some_and(|camp| camp.site() == (x, y)) {
             self.camp_inspector_open = !self.camp_inspector_open;
+            if self.camp_inspector_open { self.wildlife_inspection = None; }
             return true;
         }
         false
@@ -234,6 +239,39 @@ impl WorldView {
             return true;
         }
         false
+    }
+
+    pub(crate) fn inspect_wildlife_at_tile(&mut self, x: u16, y: u16) -> bool {
+        let candidate = self.wildlife.as_ref().and_then(|w| w.id_at_tile(x,y));
+        let next = if candidate == self.wildlife_inspection { None } else { candidate };
+        let changed = next != self.wildlife_inspection;
+        self.wildlife_inspection = next;
+        if next.is_some() { self.camp_inspector_open = false; }
+        changed
+    }
+
+    pub(crate) fn dismiss_wildlife_inspector_at_pixel(
+        &mut self, width: i32, height: i32, x: f32, y: f32,
+    ) -> bool {
+        if self.wildlife_inspection.is_some() && crate::camp_panel::contains(width, height, x, y) {
+            self.wildlife_inspection = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn wildlife_inspector_open(&self) -> bool { self.wildlife_inspection.is_some() }
+
+    pub(crate) fn inspected_wildlife(&self) -> Option<(AnimalId, Option<demiurge_core::wildlife_grid::Animal>)> {
+        let id = self.wildlife_inspection?;
+        Some((id,self.wildlife.as_ref().and_then(|w| w.current_by_id(id))))
+    }
+
+    pub(crate) fn emit_wildlife_inspector(
+        &self, width: i32, height: i32, out: &mut [[f32; 16]],
+    ) -> usize {
+        let Some((id, animal)) = self.inspected_wildlife() else { return 0; };
+        crate::camp_panel::compose_wildlife(width, height, id, animal, out)
     }
 
     pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }
@@ -701,6 +739,27 @@ mod tests {
     }
 
     #[test]
+    fn live_forest_sapling_marks_do_not_survive_flood_override() {
+        use crate::terrain_atlas::FOREST_SAPLING_IDS;
+        let mut world=WorldView::new(4507);
+        world.terrain_state.paint((241..253)
+            .flat_map(|y| (241..253).map(move |x| (x,y))),Biome::Forest).unwrap();
+        let v=viewport(241,241,12,12,0.,0.);
+        let ids=world.frame_for_viewport(v).unwrap().terrain_ids.to_vec();
+        let saved=world.snapshot_edits().unwrap();
+        let i=ids.iter().position(|id|FOREST_SAPLING_IDS.contains(id)).unwrap();
+        let (x,y)=(241+(i%12) as u16,241+(i/12) as u16);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Forest));
+        let mut reopen=WorldView::new(1);
+        assert!(reopen.restore_edits(&saved));
+        assert_eq!(reopen.frame_for_viewport(v).unwrap().terrain_ids[i],ids[i]);
+        assert_eq!(world.step_surface(x,y),Some(()));
+        assert_eq!(world.inject_surface(x,y,SurfaceInput::Water),Some(true));
+        assert_eq!(world.frame_for_viewport(v).unwrap().terrain_ids[i],33);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Forest));
+    }
+
+    #[test]
     fn forest_display_choice_survives_camera_overlap_and_semantic_save() {
         use crate::terrain_atlas::FOREST_DISPLAY_IDS;
         use std::collections::BTreeSet;
@@ -775,7 +834,7 @@ mod tests {
         assert!(climate_view::project(4507, 129, 173, 12, 8, &mut expected));
         for (&actual, semantic) in b.terrain_ids.iter().zip(expected) {
             if semantic == crate::terrain_atlas::FOREST_BASE_ID {
-                assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&actual));
+                assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&crate::terrain_atlas::forest_canopy_display_id(actual)));
             } else if semantic == crate::shoreline_atlas::SAND_ID {
                 assert!(actual==semantic || crate::shoreline_atlas::is_shore(actual));
             } else {

@@ -39,8 +39,10 @@ The existing file-control row shows **World copies** alongside **Inspect backup*
 Open it to list up to eight copies. **Save a copy…** opens a name prompt; only
 **Save copy** captures the current world, once. Select a saved label to view its native
 format, seed, dimensions and lab/camp information. Inspection by itself cannot activate a copy or write either live save slot.
-To switch deliberately, select **Activate copy…**, review which copy will
-replace the active world, then select **Replace world**. The existing
+To switch deliberately, select **Activate copy…**, compare the current and saved seed, dimensions, Lab tick and camp in the preview,
+then select **Replace world**. Identical bytes or failure to validate either world
+leave no replace button. The actual recovery copy captures live state at confirmation,
+not the possibly earlier preview tick. The existing
 recovery-first restore transaction validates and preserves the prior live world
 before installing this exact inspected snapshot. It opens paused; the catalog
 record is unchanged. Canceling or leaving the app before confirmation drops

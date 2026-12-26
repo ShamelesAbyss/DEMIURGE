@@ -13,6 +13,19 @@ pub const FOREST_DISPLAY_IDS: [i16; 4] = [
     FOREST_BASE_ID, FOREST_VARIANT_IDS[0], FOREST_VARIANT_IDS[1], FOREST_VARIANT_IDS[2]
 ];
 
+// 62–69 wet shore, 70–73 sparse forest sapling presentation.
+pub const FOREST_SAPLING_IDS: [i16; 4] = [70, 71, 72, 73];
+
+/// Collapse a sapling presentation tile to its exact prior woodland palette.
+/// This does not convert display IDs to world-state biome data.
+pub const fn forest_canopy_display_id(id: i16) -> i16 {
+    if id >= FOREST_SAPLING_IDS[0] && id <= FOREST_SAPLING_IDS[3] {
+        FOREST_DISPLAY_IDS[(id - FOREST_SAPLING_IDS[0]) as usize]
+    } else {
+        id
+    }
+}
+
 /// Stable cosmetic choice from the complete world seed and world coordinates.
 /// Never use frame-relative cells or renderer timing to choose a material.
 fn forest_display_id(seed: u64, x: u32, y: u32) -> i16 {
@@ -20,7 +33,11 @@ fn forest_display_id(seed: u64, x: u32, y: u32) -> i16 {
         ^ u64::from(y).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    FOREST_DISPLAY_IDS[((n ^ (n >> 31)) >> 62) as usize]
+    let n=n ^ (n >> 31);
+    let v=(n >> 62) as usize;
+    // A sparse cosmetic plant anchored to an existing, living forest cell.
+    // The final render pass has already substituted flood, lava, fire and ash.
+    if (n>>24)&7==4 { FOREST_SAPLING_IDS[v] } else { FOREST_DISPLAY_IDS[v] }
 }
 
 /// Only mutate the final render packet, after authoritative surface overlays.
@@ -254,11 +271,44 @@ fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
     }
 }
 
+/// Hand-placed needle and trunk silhouettes on a matching forest interior.
+/// No sprite entity is spawned; the artwork is printed into the terrain layer
+/// so live creatures remain in front of it. All dots preserve original texels.
+fn forest_sapling(x: usize, y: usize, variant: usize) -> Color {
+    const NEEDLES: [&[u8; 9]; 11] = [
+        b"....L....",
+        b"...LLM...",
+        b"...LMM...",
+        b"..LLMMD..",
+        b"..LMMMD..",
+        b".LLMMDMD.",
+        b".LLMMMDD.",
+        b"LLMMDDDDD",
+        b".MMDDDDD.",
+        b"...TT....",
+        b"..SSSSS..",
+    ];
+    let base=if variant==0 { pixel(Terrain::Forest,x,y) } else { forest_variant(x,y,variant) };
+    let left=[7,4,10,7][variant];
+    let top=[5,7,6,9][variant];
+    if !(left..left+9).contains(&x) || !(top..top+11).contains(&y) { return base; }
+    let local_x=x-left;
+    let stamp=NEEDLES[y-top][if variant%2==1 { 8-local_x } else { local_x }];
+    match stamp {
+        b'L'=>blend(base,[129,160,90],169),
+        b'M'=>blend(base,[75,112,61],173),
+        b'D'=>blend(base,[25,61,43],175),
+        b'T'=>blend(base,[111,84,57],181),
+        b'S'=>blend(base,[17,32,24],120),
+        _=>base,
+    }
+}
+
 pub(crate) fn sand_pixel(x: usize, y: usize) -> [u8;3] {
     pixel(Terrain::Sand,x,y)
 }
 
-/// Composes the nine semantic terrain cells (32–40) and forest display variants (44–46).
+/// Composes terrain 32–40, forest variations 44–46, and sparse saplings 70–73.
 /// Each footprint is a 24×24 tile plus two pixels of nearest-edge extrusion.
 /// The caller supplies the packed RGBA 448×420 buffer; all other atlas
 /// contents, including the Milestone 1 marker, are left byte-for-byte intact.
@@ -266,16 +316,18 @@ pub fn compose_terrain_atlas(rgba: &mut [u8]) -> bool {
     if rgba.len() != WIDTH * HEIGHT * 4 {
         return false;
     }
-    let originals = TILES.into_iter().enumerate().map(|(s,t)| (TERRAIN_ATLAS_FIRST_ID as usize+s,t,0));
-    let variants = FOREST_VARIANT_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s+1));
-    for (id, terrain, variant) in originals.chain(variants) {
+    let originals = TILES.into_iter().enumerate().map(|(s,t)| (TERRAIN_ATLAS_FIRST_ID as usize+s,t,0,false));
+    let variants = FOREST_VARIANT_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s+1,false));
+    let saplings = FOREST_SAPLING_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s,true));
+    for (id, terrain, variant, sapling) in originals.chain(variants).chain(saplings) {
         let ox = (id % COLUMNS) * STRIDE;
         let oy = (id / COLUMNS) * STRIDE;
         for ay in 0..STRIDE {
             let y = ay.saturating_sub(GUTTER).min(INTERIOR - 1);
             for ax in 0..STRIDE {
                 let x = ax.saturating_sub(GUTTER).min(INTERIOR - 1);
-                let [r, g, b] = if variant == 0 { pixel(terrain, x, y) } else { forest_variant(x,y,variant) };
+                let [r, g, b] = if sapling { forest_sapling(x,y,variant) }
+                    else if variant == 0 { pixel(terrain,x,y) } else { forest_variant(x,y,variant) };
                 let p = ((oy + ay) * WIDTH + ox + ax) * 4;
                 rgba[p..p + 4].copy_from_slice(&[r, g, b, 255]);
             }
@@ -314,7 +366,7 @@ mod tests {
             for x in 0..WIDTH {
                 let id = ((y / STRIDE) * COLUMNS + x / STRIDE) as i16;
                 let value = rgba_at(&out, x, y);
-                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) {
+                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) || FOREST_SAPLING_IDS.contains(&id) {
                     assert_eq!(value[3], 255);
                 } else {
                     assert_eq!(value, rgba_at(&initial, x, y));
@@ -326,7 +378,7 @@ mod tests {
     #[test]
     fn gutters_match_all_edges_and_corners() {
         let out = atlas();
-        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS) {
+        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS).chain(FOREST_SAPLING_IDS) {
             for y in 0..STRIDE {
                 for x in 0..STRIDE {
                     assert_eq!(
@@ -345,6 +397,32 @@ mod tests {
         let mut invalid = vec![123; 4 * WIDTH * HEIGHT - 1];
         assert!(!compose_terrain_atlas(&mut invalid));
         assert!(invalid.iter().all(|x| *x == 123));
+    }
+
+    #[test]
+    fn saplings_are_sparse_world_locked_art_on_paired_canopy() {
+        let atlas=atlas();
+        for (i,id) in FOREST_SAPLING_IDS.into_iter().enumerate() {
+            assert!(id>crate::shoreline_atlas::SHORE_ATLAS_LAST_ID);
+            assert_eq!(forest_canopy_display_id(id),FOREST_DISPLAY_IDS[i]);
+            let mut changed=0;
+            for y in 0..STRIDE {
+                for x in 0..STRIDE {
+                    let a=tile_sample(&atlas,id,x,y);
+                    let b=tile_sample(&atlas,FOREST_DISPLAY_IDS[i],x,y);
+                    if x.min(y).min(STRIDE-1-x).min(STRIDE-1-y)<GUTTER+3 { assert_eq!(a,b); }
+                    changed+=usize::from(a!=b);
+                }
+            }
+            assert!((30..85).contains(&changed));
+        }
+        let sparse=(0..1024).filter(|&x|FOREST_SAPLING_IDS.contains(&forest_display_id(4507,x,47))).count();
+        assert!((85..181).contains(&sparse));
+        let mut scene=[32,33,35,36,37,40,41,42,43];
+        apply_forest_display_variants(4507,26,42,9,&mut scene);
+        assert_eq!([scene[0],scene[1],scene[2],scene[4],scene[5],scene[6],scene[7],scene[8]],
+            [32,33,35,37,40,41,42,43]);
+        assert!(FOREST_DISPLAY_IDS.contains(&forest_canopy_display_id(scene[3])));
     }
 
     #[test]

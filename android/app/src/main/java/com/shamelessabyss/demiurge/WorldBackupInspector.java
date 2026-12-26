@@ -30,6 +30,31 @@ final class WorldBackupInspector {
         }
     }
 
+    static final class ReplacementPreview {
+        final String message;
+        final boolean canReplace;
+
+        ReplacementPreview(String message, boolean canReplace) {
+            this.message = message;
+            this.canReplace = canReplace;
+        }
+    }
+
+    static ReplacementPreview compareNamedCopy(String label, Inspection live, Inspection copy) {
+        if (live == null || live.checkedPayload == null || copy == null || copy.checkedPayload == null) {
+            return new ReplacementPreview("Both worlds must pass validation before switching. Nothing was replaced.", false);
+        }
+        if (java.util.Arrays.equals(live.checkedPayload, copy.checkedPayload)) {
+            return new ReplacementPreview("This copy matches your current world exactly. Nothing was replaced.", false);
+        }
+        return new ReplacementPreview(
+                "This will replace your current world and open the named copy paused. "
+                + "Your current world will be kept and verified as Previous world first. "
+                + "The named copy will not change.\n\n"
+                + "CURRENT WORLD · AT PREVIEW\n" + live.summary.trim() + "\n\n"
+                + "NAMED COPY · " + label + "\n" + copy.summary.trim(), true);
+    }
+
     private WorldBackupInspector() {}
 
     /** Measured safe-area dimensions, not display or swapchain dimensions. */
