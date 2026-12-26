@@ -145,6 +145,51 @@ fn forest_variant(x: usize,y: usize,v: usize) -> Color {
     blend(base,shade, if edge == 2 { 83 } else if edge == 3 { 171 } else { 255 })
 }
 
+/// Wide open sward with low-contrast sedge tufts, not dark canopy stamps.
+fn meadow(x: usize, y: usize, soft: i32, fine: i32, grain: i32) -> Color {
+    let n = (soft * 3 + fine * 2) / 5;
+    let steps = match n { 0..=96 => 101, 97..=135 => 124, 136..=164 => 145, _ => 165 };
+    let relief = steps + (grain - 127) / 11;
+    let base = blend([61, 100, 53], [136, 180, 86], relief);
+    // Sparse asymmetrical blades; no luminous flower dots that compete with
+    // small moving wildlife or tactical markers.
+    for (ox, oy, tilt) in [(4,7,-1),(16,5,1),(10,14,-1),(19,16,1),(6,21,1)] {
+        let dx=x as i32-ox;
+        let dy=y as i32-oy;
+        if dy==0 && (-1..=1).contains(&dx) {
+            return blend(base,[43,76,45],78);
+        }
+        if (dx==0 && dy==-1) || (dx==tilt && dy==-2) || (dx==-tilt && dy==-1) {
+            return blend(base,[167,192,107],92);
+        }
+    }
+    base
+}
+
+/// Broken rounded crests and lee slopes distinguish hills from level sand.
+/// This is startup pigment only, not elevation, geometry, or movement rules.
+fn rolling_hills(x: usize, y: usize, seed: u32, grain: i32) -> Color {
+    let height = |u,v| (field(u,v,8,seed+121)*3+field(u,v,6,seed+170)*2)/5;
+    let h=height(x,y);
+    let advance=height((x+1)%24,(y+23)%24)-h;
+    let broad=match h { 0..=96 => 72, 97..=128 => 94, 129..=156 => 127, _ => 148 };
+    let base=blend([88,71,46],[177,153,97],broad+(advance*3).clamp(-24,24)+(grain-127)/13);
+    // Neither crest runs across a tile border. A one-pixel lit stroke sits
+    // above a darker lower edge, at two distinct rhythms and orientations.
+    let crest_y=match x {
+        2..=9 => 7-(x.abs_diff(5)/2),
+        14..=21 => 16+(x.abs_diff(18)/2),
+        _ => 99,
+    };
+    if y==crest_y && (x!=8 && x!=19) {
+        blend(base,[175,150,94],72)
+    } else if y==crest_y+1 && (x!=2 && x!=21) {
+        blend(base,[69,54,40],70)
+    } else {
+        base
+    }
+}
+
 fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
     let seed = terrain as u32 + 17;
     let grain = i32::from(hash(x, y, seed));
@@ -179,25 +224,12 @@ fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
                 base
             }
         }
-        Terrain::Grass => {
-            let base = blend([45, 85, 48], [130, 181, 82], m + 27);
-            if grain > 225 && soft > 97 {
-                blend(base, [174, 199, 112], 87)
-            } else if grain < 13 {
-                blend(base, [27, 57, 34], 94)
-            } else {
-                base
-            }
-        }
+        Terrain::Grass => meadow(x,y,soft,fine,grain),
         Terrain::Forest => {
             let depth = (field(x,y,6,seed+95) * 5 + field(x,y,4,seed+131) * 3 + soft * 2) / 10;
             forest_color(x,y,depth,grain,&FOREST_CROWNS[0])
         }
-        Terrain::Hills => {
-            let stripe = ((x / 3 + y / 2) as i32 + (soft / 37)) % 5;
-            let value = m + if stripe == 0 { 37 } else if stripe == 4 { -29 } else { 0 };
-            blend([76, 60, 45], [167, 145, 81], value)
-        }
+        Terrain::Hills => rolling_hills(x,y,seed,grain),
         Terrain::Mountain => {
             let fault = (x + y * 3 + (soft as usize / 26)) % 12;
             let facet = if fault < 3 { 60 } else if fault >= 10 { -43 } else { 0 };
@@ -336,6 +368,19 @@ mod tests {
         }
         let id_for_seed = |seed| (0..64).map(|x|forest_display_id(seed,x,7)).collect::<Vec<_>>();
         assert_ne!(id_for_seed(0),id_for_seed(1<<47));
+    }
+
+    #[test]
+    fn native_meadow_remains_brighter_than_forest_without_looking_like_ridges() {
+        let image=atlas();
+        let component_avg=|id:i16,component:usize| {
+            (2..26).flat_map(|y|(2..26).map(move|x|(x,y)))
+                .map(|(x,y)|u32::from(tile_sample(&image,id,x,y)[component])).sum::<u32>()/576
+        };
+        assert!(component_avg(35,1)>component_avg(36,1)+25);
+        assert!(component_avg(35,1)>component_avg(35,0)+32);
+        assert!(component_avg(37,0)>component_avg(37,1)+12);
+        assert!(component_avg(35,2)>component_avg(36,2));
     }
 
     #[test]
