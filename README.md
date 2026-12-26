@@ -25,6 +25,8 @@ The Android host now queues [a full lab checkpoint](docs/M4_LAB_CHECKPOINTS.md):
 terrain, fluids, and wildlife. A loaded lab starts paused, and old terrain-only
 saves still load. Cold-reopen of a lab is not yet device-verified.
 
+**Engine checkpoint:** [Build 18 · LEVIATHAN](docs/M6_LEVIATHAN.md) links EIDOLITH v0.4.0 on Android ARM64. The unsigned package passed compile and static verification; Android runtime and device testing are still pending.
+
 ## Follow development
 
 [Development builds and exact source commits](CHANGELOG.md) · [Commit history](https://github.com/ShamelesAbyss/DEMIURGE/commits/main) · [Pull requests](https://github.com/ShamelesAbyss/DEMIURGE/pulls) · [Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases)

@@ -9,7 +9,8 @@ NDK_REVISION=27.2.12479018
 MIN_SDK=26
 COMPILE_SDK=35
 BUILD_TOOLS_VERSION=35.0.0
-ENGINE_PIN=1d0e71641841c39c2efc0eaaed67ca17fe3d1433
+ENGINE_PIN=df648a1e032a4903f7773ceb5f142f5d1baca695
+ENGINE_VERSION=0.4.0
 EIDOLITH_ROOT="${EIDOLITH_ROOT:-$ROOT/upstream}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:?Set ANDROID_SDK_ROOT to an Android SDK 35 installation}"
 ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_SDK_ROOT/ndk/$NDK_REVISION}"
@@ -31,11 +32,12 @@ need_exec() { command -v "$1" >/dev/null || fail "missing executable: $1"; }
 for item in "$CXX" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/zipalign" "$CARGO" git zip unzip python3; do
     need_exec "$item"
 done
-for item in "$MANIFEST" "$BRIDGE" "$ANDROID_JAR" "$BUILD_TOOLS/lib/d8.jar" "$LUMEN/eidolith_lumen_vk.cpp" "$EIDOLITH_ROOT/LICENSE" "$ROOT/Cargo.lock"; do
+for item in "$MANIFEST" "$BRIDGE" "$ANDROID_JAR" "$BUILD_TOOLS/lib/d8.jar" "$LUMEN/eidolith_lumen_vk.cpp" "$EIDOLITH_ROOT/LICENSE" "$EIDOLITH_ROOT/VERSION" "$ROOT/Cargo.lock"; do
     need_file "$item"
 done
 [[ "$(git -C "$EIDOLITH_ROOT" rev-parse HEAD 2>/dev/null)" == "$ENGINE_PIN" ]] || fail 'upstream engine differs from the exact pinned commit'
 [[ -z "$(git -C "$EIDOLITH_ROOT" status --porcelain --untracked-files=all)" ]] || fail 'upstream engine tree is not clean'
+[[ "$(cat "$EIDOLITH_ROOT/VERSION")" == "$ENGINE_VERSION" ]] || fail 'upstream engine version file differs from the expected release'
 grep -Eq "^Pkg\.Revision[[:space:]]*=[[:space:]]*$NDK_REVISION[[:space:]]*$" "$ANDROID_NDK_ROOT/source.properties" ||
     fail "install the pinned NDK $NDK_REVISION"
 grep -Eq "^Pkg\.Revision[[:space:]]*=[[:space:]]*$BUILD_TOOLS_VERSION[[:space:]]*$" "$BUILD_TOOLS/source.properties" ||
@@ -98,18 +100,20 @@ esac
     fail 'this retired switch is only supported at the isolated-trial source revision'
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 17 --version-name 0.1.16-world-backup \
+    --version-code 18 --version-name 0.1.17-leviathan \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
-printf 'EIDOLITH INFINITUM v0.3.0\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
-    "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
+printf 'EIDOLITH LEVIATHAN v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
+    "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
 touch -t 198001010000 "$STAGE/pkg/classes.dex" "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so" \
     "$STAGE/pkg/META-INF/"*.txt
 (cd "$STAGE/pkg" && zip -q -X -0 "$STAGE/base.apk" classes.dex lib/arm64-v8a/libdemiurge.so META-INF/*.txt)
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/base.apk" "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 "$BUILD_TOOLS/zipalign" -c -P 16 4 "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 unzip -tq "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
+python3 "$ROOT/android/tools/verify-engine-apk.py" \
+    "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$LUMEN" "$ENGINE_VERSION" "$ENGINE_PIN"
 mv "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$OUT/"
 printf 'Unsigned candidate: %s\n' "$OUT/Demiurge-wildlife-arm64-unsigned.apk"
 sha256sum "$OUT/Demiurge-wildlife-arm64-unsigned.apk"
