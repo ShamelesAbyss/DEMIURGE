@@ -1,7 +1,10 @@
 //! Experimental native camera-to-atlas adapter. Default builds do not expose it.
 //! It neither owns the simulation nor enables regional saves or Android play.
 use demiurge_core::{
-    surface_registry::{RegionalTileSample, SurfaceRegistry},
+    biome_field::MAX_COORD,
+    surface_dynamics::Weather as PairWeather,
+    surface_region::REGION_SIDE,
+    surface_registry::{RegionalTileSample, RegistryError, RegistryTick, SurfaceRegistry},
     terrain_edits::TerrainEdits,
 };
 use crate::{
@@ -34,6 +37,104 @@ pub fn project(
         }
     });
     Some((view, ids))
+}
+
+/// The lab chooses its two neighbouring regions explicitly. Camera motion never
+/// creates or loads regions, and the simulation cannot escape the selected pair.
+pub struct PilotPair {
+    origins: [(u16, u16); 2],
+    registry: SurfaceRegistry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResidenceAction {
+    Activate,
+    Freeze,
+    Reload,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairError {
+    NotNeighbours,
+    OutsidePair,
+    Registry(RegistryError),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Residency {
+    pub active: u8,
+    pub frozen: u8,
+}
+
+impl PilotPair {
+    pub fn new(seed: u64, a: (u16, u16), b: (u16, u16)) -> Result<Self, PairError> {
+        let a = region_origin(a)?;
+        let b = region_origin(b)?;
+        let (dx, dy) = (a.0.abs_diff(b.0), a.1.abs_diff(b.1));
+        if !matches!((dx, dy), (REGION_SIDE, 0) | (0, REGION_SIDE)) {
+            return Err(PairError::NotNeighbours);
+        }
+        Ok(Self {
+            origins: [a, b],
+            registry: SurfaceRegistry::new(seed),
+        })
+    }
+
+    /// Residency is per region, not per view or render quad. Inspecting it
+    /// requires no checkpoint allocation or terrain mutation.
+    pub fn residency(&self) -> Residency {
+        let mut state = Residency::default();
+        for (x, y) in self.origins {
+            match self.registry.sample(x, y) {
+                RegionalTileSample::Active { .. } => state.active += 1,
+                RegionalTileSample::Dormant => state.frozen += 1,
+                _ => {}
+            }
+        }
+        state
+    }
+
+    pub fn change_residence(
+        &mut self,
+        terrain: &TerrainEdits,
+        at: (u16, u16),
+        action: ResidenceAction,
+    ) -> Result<bool, PairError> {
+        let (x, y) = region_origin(at)?;
+        if !self.origins.contains(&(x, y)) {
+            return Err(PairError::OutsidePair);
+        }
+        if terrain.seed() != self.registry.seed() {
+            return Err(PairError::Registry(RegistryError::SeedMismatch));
+        }
+        match action {
+            ResidenceAction::Activate => self.registry.activate(terrain, x, y),
+            ResidenceAction::Freeze => self.registry.unload(x, y),
+            ResidenceAction::Reload => self.registry.reload(x, y),
+        }
+        .map_err(PairError::Registry)
+    }
+
+    pub fn step(&mut self, weather: PairWeather) -> Result<RegistryTick, RegistryError> {
+        self.registry.step(weather)
+    }
+
+    pub fn project(
+        &self,
+        camera: &WorldCamera,
+        width: i32,
+        height: i32,
+        terrain: &TerrainEdits,
+    ) -> Option<(WorldViewport, Vec<i16>)> {
+        project(camera, width, height, terrain, &self.registry)
+    }
+}
+
+fn region_origin((x, y): (u16, u16)) -> Result<(u16, u16), PairError> {
+    if x > MAX_COORD || y > MAX_COORD {
+        return Err(PairError::Registry(RegistryError::OutOfWorld));
+    }
+    Ok((x / REGION_SIDE * REGION_SIDE, y / REGION_SIDE * REGION_SIDE))
 }
 
 #[cfg(test)]
@@ -144,6 +245,52 @@ mod tests {
             assert_eq!(frame(&frozen), frame(&late));
             assert_eq!(frame(&frozen), frame(&reopened));
         }
+    }
+
+
+    #[test]
+    fn pair_commands_reject_extra_regions_before_visible_or_simulated_change() {
+        use ResidenceAction::{Activate, Freeze, Reload};
+
+        let seed = 9182;
+        let mut terrain = TerrainEdits::new(seed);
+        terrain.paint([(33, 8)], Biome::Sand).unwrap();
+        assert!(matches!(PilotPair::new(seed, (0, 0), (32, 32)), Err(PairError::NotNeighbours)));
+        assert!(matches!(PilotPair::new(seed, (1, 0), (31, 12)), Err(PairError::NotNeighbours)));
+        let mut pair = PilotPair::new(seed, (3, 6), (41, 21)).unwrap();
+        let camera = WorldCamera::centered_on(32, 10).unwrap();
+        let far = WorldCamera::centered_on(65, 10).unwrap();
+
+        assert_eq!(pair.change_residence(&terrain, (33, 8), Activate), Ok(true));
+        assert_eq!(pair.change_residence(&terrain, (31, 8), Activate), Ok(true));
+        assert_eq!(pair.change_residence(&terrain, (40, 10), Activate), Ok(false));
+        assert_eq!(pair.residency(), Residency { active: 2, frozen: 0 });
+        let before = pair.registry.checkpoint();
+        let near_frame = pair.project(&camera, 320, 320, &terrain).unwrap();
+        let far_frame = pair.project(&far, 320, 320, &terrain).unwrap();
+        for action in [Activate, Freeze, Reload] {
+            assert_eq!(pair.change_residence(&terrain, (65, 8), action), Err(PairError::OutsidePair));
+        }
+        assert_eq!(pair.change_residence(&TerrainEdits::new(seed+1), (33, 8), Freeze),
+            Err(PairError::Registry(RegistryError::SeedMismatch)));
+        assert_eq!(pair.registry.checkpoint(), before);
+        assert_eq!(pair.project(&camera, 320, 320, &terrain).unwrap(), near_frame);
+        assert_eq!(pair.project(&far, 320, 320, &terrain).unwrap(), far_frame);
+
+        assert_eq!(pair.change_residence(&terrain, (40, 8), Freeze), Ok(true));
+        assert_eq!(pair.residency(), Residency { active: 1, frozen: 1 });
+        let dormant = pair.registry.checkpoint().dormant_pages;
+        assert_eq!(dormant.len(), 1);
+        for _ in 0..3 { assert_eq!(pair.step(Weather::default()).unwrap().regions_stepped, 1); }
+        assert_eq!(pair.registry.checkpoint().dormant_pages, dormant);
+        assert_eq!(pair.change_residence(&terrain, (33, 8), Activate),
+            Err(PairError::Registry(RegistryError::DormantRequiresReload)));
+        assert_eq!(pair.change_residence(&terrain, (33, 8), Reload), Ok(true));
+        let rejoined = pair.registry.checkpoint();
+        assert_eq!(rejoined.epoch, 3);
+        assert_eq!((rejoined.regions[0].ticks, rejoined.regions[1].ticks), (3, 0));
+        assert_eq!(pair.residency(), Residency { active: 2, frozen: 0 });
+        assert_eq!(pair.step(Weather::default()).unwrap().regions_stepped, 2);
     }
 
 }
