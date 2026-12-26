@@ -89,7 +89,8 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 /// outside the active patch, -2 when a spawn cannot be placed, -3 when
 /// changing time without an active patch, -4 for an out-of-lab weather
 /// tap, -5 when a camp cannot be founded, -6 for a dry Drain tap,
-/// -7 for Drain at the before-first-Step activation water floor, or 0 for no change.
+/// -7 for Drain at the before-first-Step activation water floor, -8 when
+/// the Rain footprint accepts no more water, -9 for no ignition, or 0 for other no-ops.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -133,14 +134,14 @@ pub unsafe extern "C" fn dm_world_tap(
         };
     }
     let weather_change = match tool {
-        terrain_toolbar::TOOL_RAIN => Some(world.rain_surface(x, y)),
-        terrain_toolbar::TOOL_IGNITE => Some(world.inject_surface(x, y, SurfaceInput::Ignite)),
+        terrain_toolbar::TOOL_RAIN => Some((world.rain_surface(x, y), -8)),
+        terrain_toolbar::TOOL_IGNITE => Some((world.inject_surface(x, y, SurfaceInput::Ignite), -9)),
         _ => None,
     };
-    if let Some(changed) = weather_change {
+    if let Some((changed, no_effect)) = weather_change {
         return match changed {
             Some(true) => 3,
-            Some(false) => 0,
+            Some(false) => no_effect,
             None => -4,
         };
     }
@@ -427,6 +428,57 @@ mod tests {
         assert_eq!(inspect(&payload[..last], &mut untouched), 0);
         assert_eq!(inspect(&payload, &mut untouched[..length]), 0);
         assert_eq!(untouched, [0x55u8; 256]);
+    }
+
+    #[test]
+    fn weather_receipts_distinguish_no_effect_from_committed_terrain() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        const X: f32 = 294.;
+        const Y: f32 = 587.;
+        unsafe {
+            let view = dm_world_create();
+            let choose = |id| {
+                let (x, y) = (0..H).rev().step_by(4).find_map(|y|
+                    (0..W).step_by(4).find_map(|x|
+                        (terrain_toolbar::hit(W, H, x as f32, y as f32) == Some(Some(id)))
+                            .then_some((x as f32, y as f32)))).unwrap();
+                assert_eq!(dm_world_tap(view, W, H, x, y), 2);
+            };
+            let tap = || dm_world_tap(view, W, H, X, Y);
+            let state = || {
+                let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(view, W, H, packet.as_mut_ptr()), 1);
+                let p = packet.assume_init();
+                (p.revision, core::slice::from_raw_parts(p.terrain, (p.cols * p.rows) as usize).to_vec(),
+                    (&*view).snapshot_edits().unwrap())
+            };
+            choose(terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(), -4);
+            choose(terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap(), 3);
+            choose(terrain_toolbar::TOOL_RAIN);
+            let dry = state();
+            let mut committed = 0;
+            for _ in 0..33 {
+                let before = state();
+                match tap() {
+                    3 => committed += 1,
+                    -8 => { assert_eq!(state(), before); break; }
+                    other => panic!("unexpected Rain receipt {other}"),
+                }
+            }
+            assert!((1..33).contains(&committed));
+            let saturated = state();
+            assert!(saturated.0 > dry.0);
+            assert_ne!(saturated.1, dry.1);
+            assert_eq!(tap(), -8);
+            assert_eq!(state(), saturated);
+            choose(terrain_toolbar::TOOL_IGNITE);
+            assert_eq!(tap(), -9);
+            assert_eq!(state(), saturated);
+            dm_world_destroy(view);
+        }
     }
 
     #[test]
@@ -965,9 +1017,9 @@ mod tests {
             assert_eq!(emit(),glints,"render-only glints must be deterministic");
             assert_eq!(bytes(),checkpoint,"foreground emission must not mutate the checkpoint");
             choose(terrain_toolbar::TOOL_IGNITE);
-            assert_eq!(tap(to_pixel(rain_x,rain_y)), 0);
+            assert_eq!(tap(to_pixel(rain_x,rain_y)), -9);
             assert_eq!(tap(to_pixel(fire_x,fire_y)), 3);
-            assert_eq!(tap(to_pixel(fire_x,fire_y)), 0);
+            assert_eq!(tap(to_pixel(fire_x,fire_y)), -9);
             let after = decode();
             assert_eq!(after.tick_count(), before_rain.tick_count());
             assert!(after.tile(fire_x,fire_y).unwrap().burning);

@@ -8,6 +8,9 @@ const INTERIOR: usize = 24;
 const GUTTER: usize = 2;
 // 32–40 biome material, 41–43 reactions, 48–57 fauna, 60–61 camp.
 pub const FOREST_BASE_ID: i16 = 36;
+pub const HILLS_BASE_ID: i16 = 37;
+pub const HILL_VARIANT_IDS: [i16; 3] = [76, 77, 78];
+const HILL_DISPLAY_IDS: [i16; 4] = [HILLS_BASE_ID, HILL_VARIANT_IDS[0], HILL_VARIANT_IDS[1], HILL_VARIANT_IDS[2]];
 pub const FOREST_VARIANT_IDS: [i16; 3] = [44, 45, 46];
 pub const FOREST_DISPLAY_IDS: [i16; 4] = [
     FOREST_BASE_ID, FOREST_VARIANT_IDS[0], FOREST_VARIANT_IDS[1], FOREST_VARIANT_IDS[2]
@@ -41,13 +44,18 @@ fn forest_display_id(seed: u64, x: u32, y: u32) -> i16 {
 }
 
 /// Only mutate the final render packet, after authoritative surface overlays.
-pub(crate) fn apply_forest_display_variants(seed: u64, x: u16, y: u16, cols: u16, ids: &mut [i16]) {
+pub(crate) fn apply_terrain_display_variants(seed: u64, x: u16, y: u16, cols: u16, ids: &mut [i16]) {
     debug_assert!(cols > 0);
     let width = usize::from(cols);
     for (i,id) in ids.iter_mut().enumerate() {
+        if !matches!(*id, FOREST_BASE_ID | HILLS_BASE_ID) { continue; }
+        let x = u32::from(x) + (i % width) as u32;
+        let y = u32::from(y) + (i / width) as u32;
         if *id == FOREST_BASE_ID {
-            *id = forest_display_id(seed, u32::from(x) + (i % width) as u32,
-                u32::from(y) + (i / width) as u32);
+            *id = forest_display_id(seed,x,y);
+        } else {
+            let salt = (seed as u32) ^ (seed >> 32) as u32 ^ 0x800d_b11a;
+            *id = HILL_DISPLAY_IDS[usize::from(hash(x as usize,y as usize,salt) >> 6)];
         }
     }
 }
@@ -207,6 +215,39 @@ fn rolling_hills(x: usize, y: usize, seed: u32, grain: i32) -> Color {
     }
 }
 
+/// Wind-cut terraces vary the direction and shape of each ridge while sharing
+/// the old hill tile's perimeter. They are pigment, not terrain heights or rules.
+fn highland_variant(x: usize, y: usize, k: usize) -> Color {
+    let base = pixel(Terrain::Hills,x,y);
+    let edge = x.min(y).min(INTERIOR - 1 - x).min(INTERIOR - 1 - y);
+    if edge < 2 { return base; }
+    let x = x as i32;
+    let y = y as i32;
+    let dx = x - [11,13,11][k];
+    let dy = y - [11,10,13][k];
+    // Asymmetrical convex terraces: hill angle, slope and a short lee face.
+    let contour = dy + [dx/3,-dx/3,dx/5][k] + dx*dx / [18,23,15][k];
+    let width = [8,9,8][k] - (dy.abs()/4);
+    let facet: i32 = if dx.abs() > width { 0 } else {
+        match contour {
+            -4..=-3 => 23,
+            -2..=0 => 35,
+            1 => 12,
+            2..=4 => -25,
+            5..=6 => -11,
+            _ => 0,
+        }
+    };
+    let grain = (i32::from(hash(x as usize,y as usize,183 + k as u32*41))-128)/24;
+    let pigment = if facet >= 0 {
+        blend(base,[199,174,113],facet*4)
+    } else {
+        blend(base,[75,63,49],-facet*5)
+    };
+    let pigment = pigment.map(|c| (i32::from(c)+grain).clamp(0,255) as u8);
+    blend(base,pigment,if edge == 2 { 78 } else if edge == 3 { 166 } else { 255 })
+}
+
 fn pixel(terrain: Terrain, x: usize, y: usize) -> Color {
     let seed = terrain as u32 + 17;
     let grain = i32::from(hash(x, y, seed));
@@ -308,7 +349,7 @@ pub(crate) fn sand_pixel(x: usize, y: usize) -> [u8;3] {
     pixel(Terrain::Sand,x,y)
 }
 
-/// Composes terrain 32–40, forest variations 44–46, and sparse saplings 70–73.
+/// Composes biome terrain, forest and sapling variations, and hill terraces.
 /// Each footprint is a 24×24 tile plus two pixels of nearest-edge extrusion.
 /// The caller supplies the packed RGBA 448×420 buffer; all other atlas
 /// contents, including the Milestone 1 marker, are left byte-for-byte intact.
@@ -319,7 +360,8 @@ pub fn compose_terrain_atlas(rgba: &mut [u8]) -> bool {
     let originals = TILES.into_iter().enumerate().map(|(s,t)| (TERRAIN_ATLAS_FIRST_ID as usize+s,t,0,false));
     let variants = FOREST_VARIANT_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s+1,false));
     let saplings = FOREST_SAPLING_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s,true));
-    for (id, terrain, variant, sapling) in originals.chain(variants).chain(saplings) {
+    let terraces = HILL_VARIANT_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Hills,s+1,false));
+    for (id, terrain, variant, sapling) in originals.chain(variants).chain(saplings).chain(terraces) {
         let ox = (id % COLUMNS) * STRIDE;
         let oy = (id / COLUMNS) * STRIDE;
         for ay in 0..STRIDE {
@@ -327,7 +369,9 @@ pub fn compose_terrain_atlas(rgba: &mut [u8]) -> bool {
             for ax in 0..STRIDE {
                 let x = ax.saturating_sub(GUTTER).min(INTERIOR - 1);
                 let [r, g, b] = if sapling { forest_sapling(x,y,variant) }
-                    else if variant == 0 { pixel(terrain,x,y) } else { forest_variant(x,y,variant) };
+                    else if variant == 0 { pixel(terrain,x,y) }
+                    else if matches!(terrain,Terrain::Hills) { highland_variant(x,y,variant-1) }
+                    else { forest_variant(x,y,variant) };
                 let p = ((oy + ay) * WIDTH + ox + ax) * 4;
                 rgba[p..p + 4].copy_from_slice(&[r, g, b, 255]);
             }
@@ -357,6 +401,36 @@ mod tests {
     }
 
     #[test]
+    fn hill_terraces_match_original_edges_and_are_distinct_and_camera_stable() {
+        let atlas = atlas();
+        for (i, id) in HILL_VARIANT_IDS.into_iter().enumerate() {
+            let mut differs = 0;
+            for y in 0..STRIDE {
+                for x in 0..STRIDE {
+                    let edge = x.min(y).min(STRIDE - 1 - x).min(STRIDE - 1 - y);
+                    let tile = tile_sample(&atlas,id,x,y);
+                    let raw = tile_sample(&atlas,HILLS_BASE_ID,x,y);
+                    if edge < GUTTER + 2 { assert_eq!(tile,raw); }
+                    differs += usize::from(tile != raw);
+                }
+            }
+            assert!(differs > 90, "terrace {i} is a meaningful interior variant");
+        }
+        let mut a = [HILLS_BASE_ID; 12*8];
+        let mut b = [HILLS_BASE_ID; 10*5];
+        apply_terrain_display_variants(4507,124,118,12,&mut a);
+        apply_terrain_display_variants(4507,126,120,10,&mut b);
+        for row in 0..5 {
+            assert_eq!(a[(row+2)*12+2..(row+3)*12],b[row*10..(row+1)*10]);
+        }
+        for id in HILL_DISPLAY_IDS { assert!(a.contains(&id)); }
+        let mut unaffected = [32,33,34,35,38,39,40,41,42,43,62,69];
+        let old = unaffected;
+        apply_terrain_display_variants(4507,124,118,12,&mut unaffected);
+        assert_eq!(unaffected,old);
+    }
+
+    #[test]
     fn exact_slots_are_opaque_and_others_untouched() {
         assert_eq!(TILES.len() as i16, TERRAIN_ATLAS_LAST_ID - TERRAIN_ATLAS_FIRST_ID + 1);
         let mut out: Vec<u8> = (0..4 * WIDTH * HEIGHT).map(|i| (i % 251) as u8).collect();
@@ -366,7 +440,7 @@ mod tests {
             for x in 0..WIDTH {
                 let id = ((y / STRIDE) * COLUMNS + x / STRIDE) as i16;
                 let value = rgba_at(&out, x, y);
-                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) || FOREST_SAPLING_IDS.contains(&id) {
+                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) || FOREST_SAPLING_IDS.contains(&id) || HILL_VARIANT_IDS.contains(&id) {
                     assert_eq!(value[3], 255);
                 } else {
                     assert_eq!(value, rgba_at(&initial, x, y));
@@ -378,7 +452,7 @@ mod tests {
     #[test]
     fn gutters_match_all_edges_and_corners() {
         let out = atlas();
-        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS).chain(FOREST_SAPLING_IDS) {
+        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS).chain(FOREST_SAPLING_IDS).chain(HILL_VARIANT_IDS) {
             for y in 0..STRIDE {
                 for x in 0..STRIDE {
                     assert_eq!(
@@ -419,9 +493,9 @@ mod tests {
         let sparse=(0..1024).filter(|&x|FOREST_SAPLING_IDS.contains(&forest_display_id(4507,x,47))).count();
         assert!((85..181).contains(&sparse));
         let mut scene=[32,33,35,36,37,40,41,42,43];
-        apply_forest_display_variants(4507,26,42,9,&mut scene);
-        assert_eq!([scene[0],scene[1],scene[2],scene[4],scene[5],scene[6],scene[7],scene[8]],
-            [32,33,35,37,40,41,42,43]);
+        apply_terrain_display_variants(4507,26,42,9,&mut scene);
+        assert_eq!([scene[0],scene[1],scene[2],scene[5],scene[6],scene[7],scene[8]], [32,33,35,40,41,42,43]);
+        assert!(HILL_DISPLAY_IDS.contains(&scene[4]));
         assert!(FOREST_DISPLAY_IDS.contains(&forest_canopy_display_id(scene[3])));
     }
 

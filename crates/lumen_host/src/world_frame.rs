@@ -570,7 +570,7 @@ impl WorldView {
                     }
                     terrain_state.biome_at(x,y).map(climate_view::atlas_id)
                 });
-            crate::terrain_atlas::apply_forest_display_variants(
+            crate::terrain_atlas::apply_terrain_display_variants(
                 self.terrain_state.seed(), key.x, key.y, key.cols, &mut self.terrain[..count],
             );
             self.composited_surface_revision = self.surface_revision;
@@ -1050,6 +1050,8 @@ mod tests {
         for (&actual, semantic) in b.terrain_ids.iter().zip(expected) {
             if semantic == crate::terrain_atlas::FOREST_BASE_ID {
                 assert!(crate::terrain_atlas::FOREST_DISPLAY_IDS.contains(&crate::terrain_atlas::forest_canopy_display_id(actual)));
+            } else if semantic == crate::terrain_atlas::HILLS_BASE_ID {
+                assert!(actual==semantic || crate::terrain_atlas::HILL_VARIANT_IDS.contains(&actual));
             } else if semantic == crate::shoreline_atlas::SAND_ID {
                 assert!(actual==semantic || crate::shoreline_atlas::is_shore(actual));
             } else {
