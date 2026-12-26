@@ -18,3 +18,5 @@ checkpoint path.
 The host tests exercise the actual toolbar/tile hit coordinates, native
 brush results, updated Vulkan submission IDs, and a Rust save round-trip.
 Device pixels, gesture behavior and cold reopen are still separate tests.
+
+See [Drain a Surface Lab](M9_SURFACE_DRAIN.md) for controlled water removal.

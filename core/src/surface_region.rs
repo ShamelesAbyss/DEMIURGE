@@ -14,6 +14,8 @@ use crate::{
 };
 
 pub const REGION_SIDE: u16 = 32;
+/// A Drain tap can remove at most this much from each of five cells.
+pub const DRAIN_MAX_PER_CELL: u16 = 64;
 pub const REGION_TILES: usize = REGION_SIDE as usize * REGION_SIDE as usize;
 const _: () = assert!((MAX_COORD + 1).is_multiple_of(REGION_SIDE));
 
@@ -51,6 +53,14 @@ impl RainReceipt {
     pub fn rejected(self) -> u32 {
         self.requested - self.accepted
     }
+}
+
+/// Local water removal accounting. Neither the seeded biome nor time changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReceipt {
+    pub removed: u16,
+    pub changed_cells: u8,
+    pub held_by_activation: bool,
 }
 
 /// One row-major checkpoint cell. Elevation is not stored: it is pinned to
@@ -169,7 +179,8 @@ impl SurfaceRegion {
             let y = top + (i / usize::from(REGION_SIDE)) as u16;
             let original = activation_tile(seed, x, y, cell.baseline_biome)?;
             // No successful action adds fuel or has burning with no fuel.
-            // Before the first tick, manual inputs can only add liquid or fire.
+            // Before the first tick, manual Drain only removes water above
+            // the activation floor, so all existing DME readers stay compatible.
             if cell.fuel > original.fuel || (cell.burning && cell.fuel == 0) ||
                 (saved.ticks == 0 && (cell.fuel != original.fuel || cell.stone != 0 ||
                     cell.water < original.water || cell.lava < original.lava))
@@ -259,6 +270,30 @@ impl SurfaceRegion {
                 receipt.accepted += u32::from(input.accepted);
                 receipt.changed_cells += u8::from(input.accepted != 0);
             }
+        }
+        Some(receipt)
+    }
+
+    /// Remove up to DRAIN_MAX_PER_CELL water from each cell of a radius-one
+    /// cross. No tick or reaction occurs. A center outside the region leaves
+    /// every cell untouched, even if its cross would intersect this region.
+    pub fn drain(&mut self, x: u16, y: u16) -> Option<DrainReceipt> {
+        self.local(x, y)?;
+        let brush = Brush::new(BrushMode::Circle, 1).expect("fixed valid radius");
+        let mut receipt = DrainReceipt::default();
+        for cell in brush.tiles(Tile { x, y }).expect("lab center is within world") {
+            let Some((lx, ly)) = self.local(cell.x, cell.y) else { continue; };
+            let tile = self.grid.tile(lx, ly).expect("valid local coordinate");
+            // Older DME readers require original water to remain at tick zero.
+            // A Step makes the pre-tick restriction inapplicable.
+            let floor = if self.ticks == 0 {
+                self.baseline_tile(cell.x, cell.y).expect("valid baseline").water
+            } else { 0 };
+            receipt.held_by_activation |= floor > 0 && tile.water == floor;
+            let limit = tile.water.saturating_sub(floor).min(DRAIN_MAX_PER_CELL);
+            let removed = self.grid.remove_water(lx, ly, limit).expect("valid local coordinate");
+            receipt.removed += removed;
+            receipt.changed_cells += u8::from(removed != 0);
         }
         Some(receipt)
     }
@@ -445,6 +480,65 @@ mod tests {
         assert_eq!((blocked.accepted, blocked.changed_cells, blocked.rejected()), (0, 0, 96));
         assert_eq!(lab, saturated);
         assert_eq!(lab.tick_count(), 0);
+    }
+
+    #[test]
+    fn drain_cross_clips_and_only_removes_bounded_water() {
+        let mut world = TerrainEdits::new(42);
+        let cross = [(32,32),(32,33),(33,32)];
+        world.paint(cross, Biome::Forest).unwrap();
+        let terrain_snapshot = world.snapshot();
+        let mut lab = SurfaceRegion::new(&world, 32, 32).unwrap();
+        for (x,y) in cross {
+            assert_eq!(lab.inject(x,y,SurfaceInput::Ignite,1).unwrap().accepted, 1);
+            lab.inject(x,y,SurfaceInput::Water,100).unwrap();
+            lab.inject(x,y,SurfaceInput::Lava,20).unwrap();
+        }
+        let before = lab.clone();
+        assert_eq!(lab.drain(31,32), None);
+        assert_eq!(lab, before);
+        assert_eq!(lab.drain(32,32), Some(DrainReceipt {
+            removed: 192, changed_cells: 3, held_by_activation: false,
+        }));
+        for y in 32..64 {
+            for x in 32..64 {
+                let mut expected = *before.tile(x,y).unwrap();
+                if cross.contains(&(x,y)) { expected.water -= DRAIN_MAX_PER_CELL; }
+                assert_eq!(lab.tile(x,y), Some(&expected));
+            }
+        }
+        assert_eq!(lab.drain(32,32).unwrap().removed, 108);
+        assert_eq!(lab.drain(32,32).unwrap(), DrainReceipt::default());
+        assert_eq!(lab.tick_count(), 0);
+        assert_eq!(SurfaceRegion::from_checkpoint(world.seed(), &lab.checkpoint()), Some(lab));
+        assert_eq!(world.snapshot(), terrain_snapshot);
+    }
+
+    #[test]
+    fn drain_preserves_old_checkpoint_guard_at_zero_ticks_and_replays_after_step() {
+        let mut world = TerrainEdits::new(42);
+        world.paint([(32,32),(32,33),(33,32)], Biome::Shallows).unwrap();
+        let mut lab = SurfaceRegion::new(&world,32,32).unwrap();
+        let original = lab.clone();
+        assert_eq!(lab.drain(32,32), Some(DrainReceipt {
+            removed: 0, changed_cells: 0, held_by_activation: true,
+        }));
+        assert_eq!(lab, original);
+        assert_eq!(lab.rain(32,32,20).unwrap().accepted, 60);
+        assert_eq!(lab.drain(32,32).unwrap().removed, 60);
+        assert_eq!(lab, original);
+        let mut forged = lab.checkpoint();
+        forged.cells[0].water -= 1;
+        assert!(SurfaceRegion::from_checkpoint(world.seed(), &forged).is_none());
+        lab.step(Weather { rain_per_tile: 64, evaporation_per_tile: 0 }).unwrap();
+        let mut replay = SurfaceRegion::from_checkpoint(world.seed(), &lab.checkpoint()).unwrap();
+        for _ in 0..4 {
+            assert_eq!(lab.drain(32,32), replay.drain(32,32));
+            assert_eq!(lab, replay);
+        }
+        assert_eq!(lab.tile(32,32).unwrap().water, 0);
+        assert_eq!(lab.tick_count(), 1);
+        assert_eq!(SurfaceRegion::from_checkpoint(world.seed(), &lab.checkpoint()), Some(lab));
     }
 
     #[test]
