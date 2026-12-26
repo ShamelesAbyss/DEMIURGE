@@ -109,6 +109,24 @@ pub unsafe extern "C" fn dm_world_biome_brush(view: *mut WorldView, request: i32
     request
 }
 
+/// Read (-1) or set the session-only biome palette footprint (0 circle, 1 square).
+/// Returns -2 for unsupported requests or a null host, without changing selection.
+///
+/// # Safety
+/// Non-null view must be a live exclusive pointer from dm_world_create.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_biome_brush_shape(view: *mut WorldView, request: i32) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return -2; };
+    match request {
+        -1 => i32::from(world.biome_brush_square()),
+        0 | 1 => {
+            world.set_biome_brush_square(request == 1);
+            request
+        }
+        _ => -2,
+    }
+}
+
 fn map_brush(radius: u8) -> Brush {
     let mode = if radius == 0 { BrushMode::Single } else { BrushMode::Circle };
     Brush::new(mode, radius).expect("bounded paint radius")
@@ -153,7 +171,12 @@ pub unsafe extern "C" fn dm_world_tap(
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
     if let Some(biome) = world.biome_brush() {
         let center = Tile { x, y };
-        let brush = map_brush(world.paint_radius());
+        let radius = world.paint_radius();
+        let brush = if world.biome_brush_square() {
+            Brush::new(BrushMode::Square, radius).expect("bounded paint radius")
+        } else {
+            map_brush(radius)
+        };
         if world.brush_crosses_lab(center, brush) { return -13; }
         return i32::from(world.paint(center, brush, biome).is_ok_and(|receipt| receipt.changed != 0));
     }
@@ -746,6 +769,72 @@ mod tests {
     }
 
     #[test]
+    fn biome_shape_changes_exact_packets_but_not_the_session_save_contract() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            assert_eq!(dm_world_biome_brush_shape(core::ptr::null_mut(), 1), -2);
+            for (shape, want) in [(0, [5, 13, 1]), (1, [9, 25, 1])] {
+                let view = dm_world_create();
+                let before = (&*view).snapshot_edits().unwrap();
+                assert_eq!(dm_world_biome_brush_shape(view, -1), 0);
+                assert_eq!(dm_world_biome_brush_shape(view, shape), shape);
+                assert_eq!(dm_world_biome_brush_shape(view, 2), -2);
+                assert_eq!(dm_world_biome_brush_shape(view, -1), shape);
+                assert_eq!(dm_world_biome_brush(view, 8), 8); // Lava
+                assert_eq!((&*view).snapshot_edits().unwrap(), before);
+                let control = (0..H).find_map(|y| (0..W).find_map(|x|
+                    terrain_toolbar::hit_paint_chip(W, H, terrain_toolbar::NO_QUICK_TOOL, x as f32, y as f32)
+                        .then_some((x as f32, y as f32)))).unwrap();
+                let packet = || {
+                    let mut p = MaybeUninit::<DmWorldPacket>::uninit();
+                    assert_eq!(dm_world_frame(view, W, H, p.as_mut_ptr()), 1);
+                    let p = p.assume_init();
+                    core::slice::from_raw_parts(p.terrain, (p.cols * p.rows) as usize).to_vec()
+                };
+                for (i, y) in [500., 630., 780.].into_iter().enumerate() {
+                    if i != 0 { assert_eq!(dm_world_tap(view, W, H, control.0, control.1), 2); }
+                    let before = packet();
+                    assert_eq!(dm_world_tap(view, W, H, 294., y), 1);
+                    let after = packet();
+                    assert_eq!(after.iter().zip(&before).filter(|(a,b)| a != b).count(), want[i]);
+                }
+                let saved = (&*view).snapshot_edits().unwrap();
+                assert_eq!(dm_world_restore(view, saved.as_ptr(), saved.len() as i32), 1);
+                assert_eq!(dm_world_biome_brush_shape(view, -1), 0);
+                assert_eq!((&*view).snapshot_edits().unwrap(), saved);
+                dm_world_destroy(view);
+            }
+        }
+    }
+
+    #[test]
+    fn square_corner_touch_blocks_entire_biome_stroke_at_lab_boundary() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let view = dm_world_create();
+            assert!((&mut *view).select_tool(terrain_toolbar::TOOL_STEP));
+            assert_eq!(dm_world_tap(view, W, H, 294., 587.), 3);
+            let (lx, ly) = (&*view).region_origin().unwrap();
+            let v = (&*view).viewport(W, H).unwrap();
+            let center = Tile { x: lx - 1, y: ly - 1 };
+            let x = v.origin_x + (f32::from(center.x) - f32::from(v.offset_x) + 0.5) * v.tile_pitch;
+            let y = v.origin_y + (f32::from(center.y) - f32::from(v.offset_y) + 0.5) * v.tile_pitch;
+            assert_eq!(pick_world_tile(&v, W, H, x, y), Some((center.x, center.y)));
+            assert_eq!(dm_world_biome_brush(view, 8), 8);
+            let before = (&*view).snapshot_edits().unwrap();
+            assert_eq!(dm_world_biome_brush_shape(view, 1), 1);
+            assert_eq!(dm_world_tap(view, W, H, x, y), -13);
+            assert_eq!((&*view).snapshot_edits().unwrap(), before);
+            assert_eq!(dm_world_biome_brush_shape(view, 0), 0);
+            assert_eq!(dm_world_tap(view, W, H, x, y), 1);
+            assert_ne!((&*view).snapshot_edits().unwrap(), before);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
     fn paint_radius_cycles_through_native_taps_and_exact_world_packet_masks() {
         const W:i32=588;
         const H:i32=1174;
@@ -764,6 +853,7 @@ mod tests {
                 (terrain_toolbar::hit(W,H,x as f32,y as f32)==Some(Some(3))).then_some((x as f32,y as f32))
             )).expect("Lava tool");
             assert_eq!(dm_world_tap(view,W,H,lava.0,lava.1),2);
+            assert_eq!(dm_world_biome_brush_shape(view, 1), 1); // Quick Lava keeps circles.
             for (radius,y,expected) in [(1,500.,5),(2,630.,13),(0,780.,1)] {
                 if radius != 1 {
                     let save=(&*view).snapshot_edits();

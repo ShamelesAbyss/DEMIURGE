@@ -83,6 +83,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native String inspectBackup(byte[] payload);
     private static native byte[] detachedSeedWorld(long seedBits);
     private static native int biomeBrush(long host, boolean isolated, int request);
+    private static native int biomeBrushShape(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
     // Consumes a prepared native object exactly once; a null host discards it.
     private static native boolean finishWorldRestore(long host, boolean isolated, long prepared);
@@ -688,9 +689,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     private void openBiomeBrush() {
         int current = biomeBrush(host, isolated, -1);
+        final int shape = biomeBrushShape(host, isolated, -1);
+        if (shape != 0 && shape != 1) return;
+        final String shapeLabel = shape == 1 ? "Square" : "Circle";
         final long owner = host;
         final long session = saveSession;
-        catalogDialog = new AlertDialog.Builder(this).setTitle("Biome brush · choose terrain")
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Biome brush · " + shapeLabel)
                 .setSingleChoiceItems(WorldBackupInspector.biomeBrushLabels(), Math.max(-1, current),
                         new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
@@ -702,8 +706,28 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         requestDraw();
                         Toast.makeText(DemiurgeActivity.this,
                                 WorldBackupInspector.biomeBrushLabels()[which]
-                                        + " armed. Tap outside the Lab to paint. Pan disarms.",
+                                        + " armed · " + shapeLabel + ". Paint outside the Lab. Pan disarms.",
                                 Toast.LENGTH_SHORT).show();
+                    }
+                }).setNeutralButton("Shape", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || owner != host || session != saveSession
+                                || !canShowWorldCatalog()) return;
+                        openBiomeBrushShape(owner, session, shape);
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void openBiomeBrushShape(final long owner, final long session, int shape) {
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Biome brush shape")
+                .setSingleChoiceItems(new String[] {"Circle (round edge)", "Square (includes corners)"},
+                        shape, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || owner != host || session != saveSession
+                                || !canShowWorldCatalog()) return;
+                        if (biomeBrushShape(owner, isolated, which) != which) return;
+                        dialog.dismiss();
+                        openBiomeBrush();
                     }
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
