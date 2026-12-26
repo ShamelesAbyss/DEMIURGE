@@ -485,10 +485,18 @@ impl WorldView {
             SimRate::X5 => SimRate::Fast,
             SimRate::Fast => SimRate::Paused,
         };
-        self.clock.reset_elapsed();
-        self.clock.set_rate(next, 0);
-        self.clock.reset_elapsed(); // First active pump supplies the clock origin.
-        true
+        self.select_clock_rate(next).is_some()
+    }
+
+    /// No simulation step or save mutation. A true rate change discards
+    /// elapsed time; selecting the current rate preserves fractional progress.
+    pub(crate) fn select_clock_rate(&mut self, rate: SimRate) -> Option<SimRate> {
+        let current = self.clock_state()?;
+        if current != rate {
+            self.clock.set_rate(rate, 0);
+            self.clock.reset_elapsed(); // First active pump supplies the clock origin.
+        }
+        Some(rate)
     }
 
     pub(crate) fn pause_clock(&mut self) { self.clock.reset_elapsed(); }

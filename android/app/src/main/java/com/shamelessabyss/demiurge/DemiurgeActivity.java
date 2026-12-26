@@ -84,6 +84,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native byte[] detachedSeedWorld(long seedBits);
     private static native int biomeBrush(long host, boolean isolated, int request);
     private static native int biomeBrushShape(long host, boolean isolated, int request);
+    private static native int selectClockRate(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
     // Consumes a prepared native object exactly once; a null host discards it.
     private static native boolean finishWorldRestore(long host, boolean isolated, long prepared);
@@ -380,12 +381,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return true;
                         }
                         if (result == 4) {
-                            simulationSpeed = isolated ? IsolatedNative.worldRate(host) : simulationRate(host);
-                            if (simulationSpeed == 0) {
-                                stopSimulationPump();
-                                flushWorldSave();
-                            }
-                            describeRenderer(WORLD_DESCRIPTION);
+                            updateSimulationSpeed(isolated ? IsolatedNative.worldRate(host) : simulationRate(host));
+                            if (simulationSpeed == 0) flushWorldSave();
                         }
                         if (result == 1 || result == 3 || result == 6) {
                             saveDirty = true;
@@ -623,7 +620,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         catalogDialog = new AlertDialog.Builder(DemiurgeActivity.this)
                                 .setTitle("World controls")
                                 .setMessage(WorldBackupInspector.editorControlsGuide())
-                                .setNegativeButton("Close", null).show();
+                                .setPositiveButton("Lab speed", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface controls, int action) {
+                                        if (catalogDialog == controls && canShowWorldCatalog()) openLabSpeed();
+                                    }
+                                }).setNegativeButton("Close", null).show();
                     }
                 })
                 .setPositiveButton("Biome brush", new DialogInterface.OnClickListener() {
@@ -631,6 +632,38 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         if (catalogDialog == dialog && canShowWorldCatalog()) openBiomeBrush();
                     }
                 }).setNegativeButton("Close", null).show();
+    }
+
+    private void openLabSpeed() {
+        final long owner = host;
+        final long session = saveSession;
+        final int[] rates = {0, 1, 2, 5, 10};
+        final String[] labels = {"Paused", "1×", "2×", "5×", "10× (Fast)"};
+        final int current = selectClockRate(owner, isolated, -1);
+        if (current == -1) {
+            catalogDialog = new AlertDialog.Builder(this).setTitle("Lab speed")
+                    .setMessage("Select Step and tap the map to open a Surface Lab first.")
+                    .setPositiveButton("Close", null).show();
+            return;
+        }
+        int checked = -1;
+        for (int i = 0; i < rates.length; i++) {
+            if (rates[i] == current) { checked = i; break; }
+        }
+        if (checked < 0) return;
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Lab speed")
+                .setSingleChoiceItems(labels, checked, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || owner != host || session != saveSession
+                                || !canShowWorldCatalog() || which < 0 || which >= rates.length) return;
+                        int applied = selectClockRate(owner, isolated, rates[which]);
+                        if (applied != rates[which]) return;
+                        updateSimulationSpeed(applied);
+                        dialog.dismiss();
+                        catalogDialog = null;
+                        requestDraw();
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void nameSeededWorldCopy() {
@@ -1485,6 +1518,12 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             posted = true;
             choreographer.postFrameCallback(frameCallback);
         }
+    }
+
+    private void updateSimulationSpeed(int rate) {
+        simulationSpeed = rate;
+        if (rate == 0) stopSimulationPump();
+        describeRenderer(WORLD_DESCRIPTION);
     }
 
     private void scheduleSimulationPump() {
