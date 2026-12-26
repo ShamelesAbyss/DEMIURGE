@@ -10,6 +10,7 @@ final class WorldInteractionEvidence {
         switch (code) {
             case 1: lastAction = "Terrain paint accepted."; break;
             case 3: lastAction = "Surface Lab action accepted."; break;
+            case 6: lastAction = "Meteor impact accepted."; break;
             case -1: lastAction = "Step rejected outside the active Lab."; break;
             case -2: lastAction = "Wildlife placement rejected."; break;
             case -3: lastAction = "Time change rejected: no active Lab."; break;
@@ -19,6 +20,8 @@ final class WorldInteractionEvidence {
             case -7: lastAction = "Drain: original water is protected until the first Step."; break;
             case -8: lastAction = "Rain: the target tiles are full."; break;
             case -9: lastAction = "Ignite: no new fire."; break;
+            case -10: lastAction = "Meteor rejected outside the Surface Lab."; break;
+            case -11: lastAction = "Meteor: no material or ignition changed."; break;
             default: break; // Pan, tool selection, dialogs and undocumented inputs are not world receipts.
         }
     }

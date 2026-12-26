@@ -90,7 +90,9 @@ pub unsafe extern "C" fn dm_make_world_atlas(out: *mut u8, len: i32) -> i32 {
 /// changing time without an active patch, -4 for an out-of-lab weather
 /// tap, -5 when a camp cannot be founded, -6 for a dry Drain tap,
 /// -7 for Drain at the before-first-Step activation water floor, -8 when
-/// the Rain footprint accepts no more water, -9 for no ignition, or 0 for other no-ops.
+/// the Rain footprint accepts no more water, -9 for no ignition, 6 for
+/// a Meteor strike, -10 for a Meteor outside the Lab, -11 for a Meteor
+/// without capacity or new fuel, or 0 for other no-ops.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -131,6 +133,13 @@ pub unsafe extern "C" fn dm_world_tap(
     }
     if tool == terrain_toolbar::TOOL_CAMP {
         return if world.found_camp(x, y).is_some() { 3 } else { -5 };
+    }
+    if tool == terrain_toolbar::TOOL_METEOR {
+        return match world.meteor_surface(x,y) {
+            Some(receipt) if receipt.changed() => 6,
+            Some(_) => -11,
+            None => -10,
+        };
     }
     if tool == terrain_toolbar::TOOL_DRAIN {
         return match world.drain_surface(x, y) {
@@ -188,9 +197,21 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let radius = world.paint_radius();
     let toolbar_budget = terrain_toolbar::quad_count(width, height, tool, rate)
         + terrain_toolbar::paint_chip_quads(width, height, tool, radius);
-    let inspector_budget = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
+    // Stage the actual inspector in the tail of the caller's fixed buffer.
+    // Its worst-case size is not an entitlement: reserve the camp sprites
+    // and lab border before spending room on an optional inspector.
+    let inspector_limit = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
         else if world.wildlife_inspector_open() { crate::camp_panel::MAX_WILDLIFE_QUADS }
         else { 0 };
+    let inspector_room = inspector_limit.min(quads.len().saturating_sub(toolbar_budget + 8));
+    let stage = quads.len() - inspector_room;
+    let inspector_budget = if inspector_room == 0 { 0 }
+        else if world.camp_inspector_open() { world.emit_camp_inspector(width, height, &mut quads[stage..]) }
+        else { world.emit_wildlife_inspector(width, height, &mut quads[stage..]) };
+    let world_out_end = quads.len() - inspector_budget;
+    if inspector_budget != 0 {
+        quads.copy_within(stage..stage+inspector_budget, world_out_end);
+    }
     let world_budget = quads.len().saturating_sub(toolbar_budget + inspector_budget + 8);
     let route_budget = if world.camp_inspector_open() && world_budget >= crate::camp_routes::MAX_QUADS {
         crate::camp_routes::MAX_QUADS
@@ -205,7 +226,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
         used += world.emit_camp_routes(width,height,&mut quads[used..used+route_budget]);
     }
     // Draw the physical patch border behind the toolbar and in front of fauna.
-    if quads.len() - used >= 4
+    if world_out_end - used >= 4
         && let Some((x, y)) = world.region_origin()
         && let Some(v) = world.viewport(width, height)
     {
@@ -235,12 +256,11 @@ pub unsafe extern "C" fn dm_world_toolbar(
     if glint_end > used {
         used += world.emit_wet_glints(width, height, &mut quads[used..glint_end], &mut flags[used..glint_end]);
     }
-    used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..]);
-    used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, &mut quads[used..]);
-    if world.camp_inspector_open() {
-        used += world.emit_camp_inspector(width, height, &mut quads[used..]);
-    } else {
-        used += world.emit_wildlife_inspector(width, height, &mut quads[used..]);
+    used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..world_out_end]);
+    used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, &mut quads[used..world_out_end]);
+    if inspector_budget != 0 {
+        quads.copy_within(world_out_end.., used);
+        used += inspector_budget;
     }
     used as i32
 }
@@ -336,6 +356,21 @@ pub unsafe extern "C" fn dm_finish_world_restore(
     1
 }
 
+/// Create a detached canonical terrain checkpoint for a new seed. Does not
+/// accept or mutate any world, renderer, Android save, or recovery handle.
+///
+/// # Safety
+/// Non-null output must be valid exclusively writable storage of 32 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_seed_world_checkpoint(seed: u64, output: *mut u8, cap: i32) -> i32 {
+    const EMPTY_DME1_BYTES: i32 = 32;
+    if output.is_null() || cap != EMPTY_DME1_BYTES { return 0; }
+    let bytes = demiurge_core::terrain_edits::TerrainEdits::new(seed).snapshot();
+    if bytes.len() != EMPTY_DME1_BYTES as usize { return 0; }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()); }
+    EMPTY_DME1_BYTES
+}
+
 /// Stateless backup inspection. No game, renderer, or save handle is accepted.
 ///
 /// # Safety
@@ -363,6 +398,34 @@ pub unsafe extern "C" fn dm_inspect_backup(
 mod tests {
     use super::*;
     use core::mem::MaybeUninit;
+
+    #[test]
+    fn detached_seed_checkpoint_keeps_all_bits_and_never_touches_active_world() {
+        use demiurge_core::terrain_edits::TerrainEdits;
+        unsafe {
+            let active = dm_world_create();
+            let prior = (&*active).snapshot_edits().unwrap();
+            let mut bytes = [0xA5; 32];
+            assert_eq!(dm_seed_world_checkpoint(0, core::ptr::null_mut(), 32), 0);
+            for invalid in [-1, 0, 31, 33] {
+                assert_eq!(dm_seed_world_checkpoint(0, bytes.as_mut_ptr(), invalid), 0);
+                assert_eq!(bytes, [0xA5; 32]);
+            }
+            for seed in [0, 1 << 63, u64::MAX] {
+                assert_eq!(dm_seed_world_checkpoint(seed, bytes.as_mut_ptr(), 32), 32);
+                assert_eq!(bytes.as_slice(), TerrainEdits::new(seed).snapshot());
+                let verified = TerrainEdits::from_snapshot(&bytes).unwrap();
+                assert_eq!(verified.seed(), seed);
+                let fresh = dm_world_create();
+                assert_eq!(dm_world_restore(fresh, bytes.as_ptr(), 32), 1);
+                assert_eq!((&*fresh).snapshot_edits().unwrap(), bytes);
+                assert!((&*fresh).region_origin().is_none());
+                dm_world_destroy(fresh);
+            }
+            assert_eq!((&*active).snapshot_edits().unwrap(), prior);
+            dm_world_destroy(active);
+        }
+    }
 
     #[test]
     fn prepared_restore_is_detached_and_consumed_once_then_presents_selected_seed() {
@@ -440,6 +503,44 @@ mod tests {
         assert_eq!(inspect(&payload[..last], &mut untouched), 0);
         assert_eq!(inspect(&payload, &mut untouched[..length]), 0);
         assert_eq!(untouched, [0x55u8; 256]);
+    }
+
+    #[test]
+    fn meteor_is_a_real_native_power_and_recovers_tick_zero_save() {
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        let center = (294.,587.);
+        unsafe {
+            let world = dm_world_create();
+            let choose = |tool| {
+                let p = (0..H).rev().step_by(3).find_map(|y| (0..W).step_by(3).find_map(|x| {
+                    let p=(x as f32,y as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(tool))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(world,W,H,p.0,p.1),2);
+            };
+            let v = (&*world).viewport(W,H).unwrap();
+            let (cx,cy)=pick_world_tile(&v,W,H,center.0,center.1).unwrap();
+            choose(terrain_toolbar::TOOL_METEOR);
+            assert_eq!(dm_world_tap(world,W,H,center.0,center.1),6);
+            let snapshot=(&*world).snapshot_edits().unwrap();
+            let decoded=demiurge_core::lab_snapshot::restore(&snapshot).unwrap();
+            let (lab, animals)=decoded.experiment.unwrap();
+            let tile=lab.tile(cx,cy).unwrap();
+            assert_eq!(tile.lava,lab.baseline_tile(cx,cy).unwrap().lava+96);
+            assert_eq!((lab.tick_count(),animals.animals().len()),(0,0));
+            let reopened=dm_world_create();
+            assert_eq!(dm_world_restore(reopened,snapshot.as_ptr(),snapshot.len() as i32),1);
+            assert_eq!((&*reopened).snapshot_edits().unwrap(),snapshot);
+            let mut packet=MaybeUninit::<DmWorldPacket>::uninit();
+            assert_eq!(dm_world_frame(reopened,W,H,packet.as_mut_ptr()),1);
+            let p=packet.assume_init();
+            let v=(&*reopened).viewport(W,H).unwrap();
+            let index=usize::from(cy-v.offset_y)*p.cols as usize+usize::from(cx-v.offset_x);
+            assert_eq!(*p.terrain.add(index),crate::climate_view::atlas_id(Biome::Lava));
+            dm_world_destroy(reopened);
+            dm_world_destroy(world);
+        }
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
 
-pub const TOOLBAR_MAX_QUADS: usize = 752;
+pub const TOOLBAR_MAX_QUADS: usize = 824;
 use demiurge_core::sim_clock::SimRate;
 
-pub const TOOL_COUNT: u8 = 13;
+pub const TOOL_COUNT: u8 = 14;
 pub const ACTION_TIME: u8 = 7;
 pub const TOOL_STEP: u8 = 4;
 pub const TOOL_GRAZER: u8 = 5;
@@ -14,6 +14,7 @@ pub const TOOL_CAMP: u8 = 10;
 /// Momentary file-picker action; never a selected world brush.
 pub const ACTION_BACKUP: u8 = 11;
 pub const TOOL_DRAIN: u8 = 12;
+pub const TOOL_METEOR: u8 = 13;
 
 pub(crate) fn is_selectable(tool: u8) -> bool {
     tool < TOOL_COUNT && !matches!(tool, ACTION_TIME | ACTION_BACKUP)
@@ -26,15 +27,15 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP", b"BACKUP", b"DRAIN"];
-const SHORT_NAMES: [&[u8]; COUNT] = [b"PAN", b"WTR", b"FOR", b"LVA", b"STP", b"GRZ", b"PRW", b"CLK", b"RAN", b"IGN", b"CMP", b"BAK", b"DRN"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP", b"BACKUP", b"DRAIN", b"METEOR"];
+const SHORT_NAMES: [&[u8]; COUNT] = [b"PAN", b"WTR", b"FOR", b"LVA", b"STP", b"GRZ", b"PRW", b"CLK", b"RAN", b"IGN", b"CMP", b"BAK", b"DRN", b"MET"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
     [1.00, 0.75, 0.40, 1.0], [0.94, 0.82, 0.54, 1.0],
     [0.87, 0.60, 0.87, 1.0], [0.51, 0.81, 0.85, 1.0],
     [0.54, 0.84, 1.00, 1.0], [1.00, 0.66, 0.32, 1.0], [0.87, 0.71, 0.52, 1.0],
-    [0.60, 0.83, 0.89, 1.0], [0.51, 0.96, 0.78, 1.0],
+    [0.60, 0.83, 0.89, 1.0], [0.51, 0.96, 0.78, 1.0], [1.0, 0.61, 0.48, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
@@ -60,6 +61,9 @@ const ICONS: [[u16; 9]; COUNT] = [
     [0b111111111, 0b011111110, 0b001111100,    // funnel with drops below its outlet
      0b000111000, 0b000010000, 0b000010000,
      0b000000000, 0b001010100, 0b000101000],
+    [0b100010000, 0b010100000, 0b001010000,    // diagonal streak into a hot rock
+     0b001101000, 0b000111100, 0b000101110,
+     0b000111111, 0b000011110, 0b000001100],
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +88,7 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     let wide_bw = (inner_width-(COUNT as i32-1)*gap) / COUNT as i32;
     // Keep the old tools and Drain available together without a hidden mode.
     // In compact portrait, the old two rows stay in their original places;
-    // Drain sits in the centered top row. Very short windows stay two rows.
+    // Drain and Meteor share the top row. Very short windows stay two rows.
     let compact = wide_bw < 48 && h >= 288;
     let count = if wide_bw >= 48 { COUNT as i32 } else if compact { 6 } else { 7 };
     let rows = (COUNT as i32 + count - 1) / count;
@@ -100,13 +104,19 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     let buttons = core::array::from_fn(|i| {
         let i=i as i32;
         let (row, col, row_count) = if compact {
-            if i == i32::from(TOOL_DRAIN) { (0,0,1) } else { (i/count+1,i%count,count) }
+            if i >= i32::from(TOOL_DRAIN) {
+                (0,i-i32::from(TOOL_DRAIN),COUNT as i32-i32::from(TOOL_DRAIN))
+            } else { (i/count+1,i%count,count) }
         } else {
             let row = i / count;
             (row, i % count, count.min(COUNT as i32 - row * count))
         };
         let row_width=row_count*bw+(row_count-1)*gap;
-        let x0=(w-row_width)/2+col*(bw+gap);
+        // Keep Drain's previous centered hit target; new powers extend to
+        // its right without displacing the twelve established buttons.
+        let x0=if compact && i >= i32::from(TOOL_DRAIN) {
+            (w-bw)/2+(i-i32::from(TOOL_DRAIN))*(bw+gap)
+        } else { (w-row_width)/2+col*(bw+gap) };
         let y0=panel.y0+pad+row*(bh+gap);
         Rect { x0, y0, x1:x0+bw, y1:y0+bh }
     });
@@ -219,9 +229,9 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
 fn paint_chip(width: i32, height: i32, selected: u8) -> Option<Rect> {
     if !(1..=3).contains(&selected) || width < 220 || height < 220 { return None; }
     let l = layout(width, height)?;
-    let drain = l.buttons[usize::from(TOOL_DRAIN)];
-    let (x0, y0, bw, bh) = if drain.y1 <= l.buttons[0].y0 {
-        (drain.x1 + 3, drain.y0, l.bw.max(44), l.bh)
+    let right_power = l.buttons[usize::from(TOOL_METEOR)];
+    let (x0, y0, bw, bh) = if right_power.y1 <= l.buttons[0].y0 {
+        (right_power.x1 + 3, right_power.y0, l.bw.max(44), l.bh)
     } else {
         let bw = l.bw.clamp(48, 68);
         (l.panel.x1 - bw, l.panel.y0 - 51, bw, 48)

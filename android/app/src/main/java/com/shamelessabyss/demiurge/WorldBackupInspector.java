@@ -67,23 +67,56 @@ final class WorldBackupInspector {
 
     static final int ACTIVE_WORLD_ROW = 0;
 
+    private static int namedCopyOffset(int count) {
+        return count < WorldCatalog.MAX_WORLDS ? 2 : 1;
+    }
+
+    static boolean isSeedWorldRow(int row, int count) {
+        return row == 1 && namedCopyOffset(count) == 2;
+    }
+
     static String[] worldListLabels(String[] namedWorlds) {
-        String[] labels = new String[namedWorlds.length + 1];
+        int offset = namedCopyOffset(namedWorlds.length);
+        String[] labels = new String[namedWorlds.length + offset];
         labels[ACTIVE_WORLD_ROW] = "Active world info";
-        for (int i = 0; i < namedWorlds.length; i++) labels[i + 1] = "Copy: " + namedWorlds[i];
+        if (offset == 2) labels[1] = "Create seeded copy…";
+        for (int i = 0; i < namedWorlds.length; i++) labels[i + offset] = "Copy: " + namedWorlds[i];
         return labels;
     }
 
     static int namedCopyIndex(int row, int count) {
-        return row > ACTIVE_WORLD_ROW && row <= count ? row - 1 : -1;
+        int offset = namedCopyOffset(count);
+        return row >= offset && row < count + offset ? row - offset : -1;
+    }
+
+    /** Parses all unsigned decimal seed bits into the Java long carried over JNI. */
+    static Long parseWorldSeed(String text) {
+        if (text == null || text.isEmpty() || text.length() > 20) return null;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') return null;
+        }
+        try {
+            return Long.valueOf(Long.parseUnsignedLong(text, 10));
+        } catch (NumberFormatException overflow) {
+            return null;
+        }
     }
 
     static String activeWorldMessage(Inspection info) {
-        String overview = info != null && info.checkedPayload != null
+        return info != null && info.checkedPayload != null
                 ? info.summary.trim() : "The active world could not be read.";
-        return overview + "\n\nPAINT: R0 paints one tile. R1 paints up to 5 tiles. R2 paints up to 13 tiles. "
-                + "Select Water, Forest or Lava to find the Paint button; tap it to cycle the radius. "
-                + "Water and Lava inside the Surface Lab keep their one-tile behavior.";
+    }
+
+    static String editorControlsGuide() {
+        return "PAN & INSPECT\nDrag to move the view. Pinch to zoom. "
+                + "With Pan selected, tap wildlife or a camp to inspect it."
+                + "\n\nPAINT\nSelect Water, Forest or Lava, then tap Paint to cycle sizes. "
+                + "R0 paints one tile; R1 paints up to 5; R2 paints up to 13. "
+                + "Water and Lava still affect one tile inside the Lab."
+                + "\n\nSURFACE LAB\nChoose Step and tap the map to start the Lab. Tap inside its amber boundary to advance one tick. "
+                + "Use the clock to run or pause time. Rain, Ignite and Drain only act inside the amber boundary."
+                + "\n\nMETEOR\nSelect Meteor and tap the map. It adds hot lava and can ignite dry fuel nearby. Step advances the aftermath.";
     }
 
     static final String RECOVERY_TITLE = "Previous world · Recovery";

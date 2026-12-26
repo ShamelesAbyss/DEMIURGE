@@ -135,7 +135,7 @@ final class WorldCatalog {
         }
     }
 
-    private static boolean validLabel(String label) {
+    static boolean validLabel(String label) {
         if (label == null || label.isEmpty() || label.length() > MAX_LABEL_BYTES
                 || !asciiLetterOrNumber(label.charAt(0)) || label.charAt(label.length() - 1) == ' ') {
             return false;
