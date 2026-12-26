@@ -1,6 +1,6 @@
 # DEMIURGE · Development objective
 
-Canonical repository: [ShamelesAbyss/DEMIURGE](https://github.com/ShamelesAbyss/DEMIURGE), private. This is the new game; the original workspace is retired and is not a delivery dependency. Do not delete any old files that later reappear or treat their history as this game's main branch.
+Canonical repository: [ShamelesAbyss/DEMIURGE](https://github.com/ShamelesAbyss/DEMIURGE), public. This is the new game; the original workspace is retired and is not a delivery dependency. Do not delete any old files that later reappear or treat their history as this game's main branch.
 
 Build an original native god-sandbox with WorldBox-like functional breadth:
 terrain creation, autonomous creatures and settlements, emergent civilizations,
@@ -24,11 +24,9 @@ art, code, audio, branding, layouts or other distinctive expression.
   simultaneous units, but publish measured active-agent counts and real device
   results, not a promise or a frame counter mislabeled as panel FPS.
 - Source, shaders, tools, tests, documentation, and release evidence belong in
-  this private GitHub repository. Push and independently read back tested
-  milestones. Publish tested APKs, checksums and release notes privately when
-  ready. No secrets, signing keys, build caches, or private credentials in Git.
-  Confirm a private backup of source and qualified artifacts outside any one
-  cloud checkout. Never incur paid testing without build-specific approval.
+  this GitHub repository. Push and independently read back tested
+  milestones. Publish tested APKs, checksums and release notes when ready. Label source-only previews explicitly. No secrets, signing keys, build caches, or private credentials in Git.
+  Keep source and qualified artifacts backed up outside any one cloud checkout. Never incur paid testing without build-specific approval.
 
 ## Workspace and dependency boundary
 

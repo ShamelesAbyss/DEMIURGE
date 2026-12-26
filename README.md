@@ -1,6 +1,6 @@
 # DEMIURGE
 
-A private, original god sandbox. Shape a world and watch its inhabitants respond.
+An original god sandbox. Shape a world and watch its inhabitants respond.
 
 The new game is tracked here. The [development objective](docs/OBJECTIVE.md)
 sets the scope: Rust simulation, EIDOLITH Vulkan, code-generated visuals,
@@ -27,7 +27,7 @@ saves still load. Cold-reopen of a lab is not yet device-verified.
 
 ## Follow development
 
-[Development builds and exact source commits](CHANGELOG.md) · [Commit history](../../commits/main) · [Pull requests](../../pulls) · [Releases](../../releases)
+[Development builds and exact source commits](CHANGELOG.md) · [Commit history](https://github.com/ShamelesAbyss/DEMIURGE/commits/main) · [Pull requests](https://github.com/ShamelesAbyss/DEMIURGE/pulls) · [Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases)
 
 ## Verify Rust
 
@@ -38,9 +38,9 @@ cargo test --locked --offline --workspace
 cargo build --locked --offline --release -p demiurge-lumen-host --target aarch64-linux-android
 ```
 
-The exact EIDOLITH pin is in the objective. Keep tested work on private main
-with independent readback. Publish only verified installable builds as private
-releases; never commit signing keys or credentials.
+The exact EIDOLITH pin is in the objective. Keep tested work on main with independent
+readback, and use PRs for larger changes. Release only verified installable
+APKs; never commit signing keys or credentials.
 
 See also: [Surface physics](docs/M3_SURFACE_LAB.md), [wildlife behavior](docs/M4_WILDLIFE.md),
 and [wildlife placement](docs/M4_WILDLIFE_TOOLS.md).

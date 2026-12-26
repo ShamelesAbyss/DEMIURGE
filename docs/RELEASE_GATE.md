@@ -1,5 +1,8 @@
 # First owner-installable release gate
 
+A GitHub source preview is not an APK release. Label previews explicitly and
+leave the assets empty rather than attaching an unqualified build.
+
 Do not hand off the internal renderer or terrain-view smoke APK. Their
 disposable certificates are for separate cloud installations only.
 
@@ -14,7 +17,7 @@ disposable certificates are for separate cloud installations only.
   recovery verified. Never commit or attach secret material. If only an
   internal test identity is available, hold the owner install instead of
   quietly shipping an incompatible same-ID update.
-- For each private release retain source commit, pinned engine, package,
+- For each installable release retain source commit, pinned engine, package,
   version name and code, APK size, SHA-256, public signer certificate SHA-256,
   known issues and test results. Re-download and compare the exact artifact
   before announcing it. A subsequent update needs a compatible signer and

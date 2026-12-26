@@ -1,23 +1,23 @@
 # DEMIURGE development builds
 
 This is the index of saved source checkpoints, not a list of APK downloads.
-Every row links to the exact source commit. Installable APKs belong under
-[GitHub Releases](../../releases) only after signing and device verification.
+Every row links to the exact source commit. Source previews are labeled
+separately from installers. Installable APKs belong under [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases) only after signing and device verification.
 
 | Android code | Source checkpoint | What changed | Verification |
 | ---: | --- | --- | --- |
-| 12 | [0.1.11 · Lumen service](../../commit/b26f6ef7eb7d7f90977ded1f428d736c95e2b601) | Separate renderer service and native world/renderer interfaces | ARM64 package and local tests; service not yet connected to game screen |
-| 11 | [0.1.10 · Renderer boundary](../../commit/7490c223183568432c772c13991ae5a4159a9b6c) | Separate native owners, frame protocol, and mailbox | ARM64 package and local transport tests |
-| 10 | [0.1.9 · Lab weather](../../commit/238fa66e8235359145e184e3ec12b01f7066d572) | Rain and Ignite in Surface Lab | 107 Rust tests and ARM64 package |
-| 9 | [0.1.8 · Lab save](../../commit/97a11670c76279dbf9bfd8ca67a5e1133d51070c) | Autosave stores terrain, fluids, and wildlife; restores paused | Rust replay, JVM save-failure test, ARM64 package |
-| 8 | [0.1.7 · Lifecycle trace](../../commit/8e755d35109e2a991daa9d47fba5b54bc7cbfb58) | Lifecycle diagnostics and visible fail-closed notice | Local tests and ARM64 package; not a recovery fix |
-| 7 | [0.1.6 · Lab time](../../commit/5e4d9e4bab8f6d8ca97124b07a7b4102bf5bd33c) | Pause, Step, and simulation speeds | Local tests and ARM64 package |
-| 6 | [0.1.5 · Wildlife tools](../../commit/c08279204671cb3d1e371615d72b481c180221ff) | Place grazers and prowlers | Local tests and ARM64 package |
-| 5 | [Wildlife](../../commit/047aaff57c256ba6f219c6743928ca90c660fa9a) | Wildlife forage, hunting, and procedural movement | Local tests and ARM64 package |
-| 4 | [Surface Lab](../../commit/37be20aacc06f5042494a411148f45f7deac94b8) | 32×32 local simulation for water, lava, and fire | Local tests and ARM64 package |
-| 3 | [0.1.2 · Terrain tools](../../commit/32246a27c39f4e2e7b91cb66106f7318d708362b) | Real terrain brush and terrain saves | [Android evidence](verification/m3-terrain/README.md): real Vulkan pixels and cold reopen passed; Home return failed |
-| 2 | [Native seeded world](../../commit/ff4baba5ee8ee53aebe58bde5b649ff0222a16b8) | Seeded terrain drawn through EIDOLITH Vulkan | Local tests and ARM64 package |
-| 1 | [Vulkan foundation](../../commit/3f6aaf2e311471f2de6b2dfd7f721d5ca2aed564) | Corrected first native draw and pan build | [Android evidence](verification/m1-vulkan/README.md): cold draw and pan passed; Home return failed |
+| 12 | [0.1.11 · Lumen service](https://github.com/ShamelesAbyss/DEMIURGE/commit/b26f6ef7eb7d7f90977ded1f428d736c95e2b601) | Separate renderer service and native world/renderer interfaces | ARM64 package and local tests; service not yet connected to game screen |
+| 11 | [0.1.10 · Renderer boundary](https://github.com/ShamelesAbyss/DEMIURGE/commit/7490c223183568432c772c13991ae5a4159a9b6c) | Separate native owners, frame protocol, and mailbox | ARM64 package and local transport tests |
+| 10 | [0.1.9 · Lab weather](https://github.com/ShamelesAbyss/DEMIURGE/commit/238fa66e8235359145e184e3ec12b01f7066d572) | Rain and Ignite in Surface Lab | 107 Rust tests and ARM64 package |
+| 9 | [0.1.8 · Lab save](https://github.com/ShamelesAbyss/DEMIURGE/commit/97a11670c76279dbf9bfd8ca67a5e1133d51070c) | Autosave stores terrain, fluids, and wildlife; restores paused | Rust replay, JVM save-failure test, ARM64 package |
+| 8 | [0.1.7 · Lifecycle trace](https://github.com/ShamelesAbyss/DEMIURGE/commit/8e755d35109e2a991daa9d47fba5b54bc7cbfb58) | Lifecycle diagnostics and visible fail-closed notice | Local tests and ARM64 package; not a recovery fix |
+| 7 | [0.1.6 · Lab time](https://github.com/ShamelesAbyss/DEMIURGE/commit/5e4d9e4bab8f6d8ca97124b07a7b4102bf5bd33c) | Pause, Step, and simulation speeds | Local tests and ARM64 package |
+| 6 | [0.1.5 · Wildlife tools](https://github.com/ShamelesAbyss/DEMIURGE/commit/c08279204671cb3d1e371615d72b481c180221ff) | Place grazers and prowlers | Local tests and ARM64 package |
+| 5 | [Wildlife](https://github.com/ShamelesAbyss/DEMIURGE/commit/047aaff57c256ba6f219c6743928ca90c660fa9a) | Wildlife forage, hunting, and procedural movement | Local tests and ARM64 package |
+| 4 | [Surface Lab](https://github.com/ShamelesAbyss/DEMIURGE/commit/37be20aacc06f5042494a411148f45f7deac94b8) | 32×32 local simulation for water, lava, and fire | Local tests and ARM64 package |
+| 3 | [0.1.2 · Terrain tools](https://github.com/ShamelesAbyss/DEMIURGE/commit/32246a27c39f4e2e7b91cb66106f7318d708362b) | Real terrain brush and terrain saves | [Android evidence](verification/m3-terrain/README.md): real Vulkan pixels and cold reopen passed; Home return failed |
+| 2 | [Native seeded world](https://github.com/ShamelesAbyss/DEMIURGE/commit/ff4baba5ee8ee53aebe58bde5b649ff0222a16b8) | Seeded terrain drawn through EIDOLITH Vulkan | Local tests and ARM64 package |
+| 1 | [Vulkan foundation](https://github.com/ShamelesAbyss/DEMIURGE/commit/3f6aaf2e311471f2de6b2dfd7f721d5ca2aed564) | Corrected first native draw and pan build | [Android evidence](verification/m1-vulkan/README.md): cold draw and pan passed; Home return failed |
 
 The first installable handoff still needs the Android Home-return check and an
 appropriate persistent signing identity. No claim of physical Fold coverage.
