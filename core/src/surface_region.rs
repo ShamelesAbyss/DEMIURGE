@@ -16,6 +16,9 @@ use crate::{
 pub const REGION_SIDE: u16 = 32;
 /// A Drain tap can remove at most this much from each of five cells.
 pub const DRAIN_MAX_PER_CELL: u16 = 64;
+pub const WATER_BRUSH_MAX_RADIUS: u8 = 2;
+/// Integer circular radius 2 has row widths of 1, 3, 5, 3, and 1.
+pub const WATER_BRUSH_MAX_CELLS: usize = 13;
 pub const REGION_TILES: usize = REGION_SIDE as usize * REGION_SIDE as usize;
 const _: () = assert!((MAX_COORD + 1).is_multiple_of(REGION_SIDE));
 
@@ -269,7 +272,13 @@ impl SurfaceRegion {
     /// The exact footprint shared by both immediate water tools. Lab bounds
     /// and per-cell capacity still decide which cells actually change.
     pub fn water_brush() -> Brush {
-        Brush::new(BrushMode::Circle, 1).expect("fixed valid radius")
+        Self::water_brush_radius(1).expect("fixed valid radius")
+    }
+
+    /// Radius 0 targets one cell, 1 a cross, and 2 a 13-cell circle.
+    pub fn water_brush_radius(radius: u8) -> Option<Brush> {
+        (radius <= WATER_BRUSH_MAX_RADIUS).then(|| Brush::new(BrushMode::Circle, radius)
+            .expect("bounded water brush"))
     }
 
     /// Apply a radius-one cross of immediate water additions, without
@@ -277,8 +286,12 @@ impl SurfaceRegion {
     /// An out-of-region center rejects the entire action, even if the
     /// footprint would otherwise intersect the lab.
     pub fn rain(&mut self, x: u16, y: u16, amount_per_cell: u16) -> Option<RainReceipt> {
+        self.rain_with_radius(x, y, amount_per_cell, 1)
+    }
+
+    pub fn rain_with_radius(&mut self, x: u16, y: u16, amount_per_cell: u16, radius: u8) -> Option<RainReceipt> {
         self.local(x, y)?;
-        let brush = Self::water_brush();
+        let brush = Self::water_brush_radius(radius)?;
         let mut receipt = RainReceipt { requested: 0, accepted: 0, changed_cells: 0 };
         for cell in brush.tiles(Tile { x, y }).expect("lab center is within world") {
             if let Some(input) = self.inject(cell.x, cell.y, SurfaceInput::Water, amount_per_cell) {
@@ -294,8 +307,12 @@ impl SurfaceRegion {
     /// cross. No tick or reaction occurs. A center outside the region leaves
     /// every cell untouched, even if its cross would intersect this region.
     pub fn drain(&mut self, x: u16, y: u16) -> Option<DrainReceipt> {
+        self.drain_with_radius(x, y, 1)
+    }
+
+    pub fn drain_with_radius(&mut self, x: u16, y: u16, radius: u8) -> Option<DrainReceipt> {
         self.local(x, y)?;
-        let brush = Self::water_brush();
+        let brush = Self::water_brush_radius(radius)?;
         let mut receipt = DrainReceipt::default();
         for cell in brush.tiles(Tile { x, y }).expect("lab center is within world") {
             let Some((lx, ly)) = self.local(cell.x, cell.y) else { continue; };
