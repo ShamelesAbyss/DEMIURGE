@@ -329,6 +329,10 @@ fn coastal_shallow(x: usize, y: usize, grain: i32) -> Color {
     blend(paint,[139,199,172],crest)
 }
 
+pub(crate) fn shelf_pigment(x: usize, y: usize, openness: i32) -> Color {
+    blend(pixel(Terrain::Shallows,x,y), pixel(Terrain::DeepWater,x,y), openness)
+}
+
 fn coastal_sand(x: usize,y: usize,grain: i32) -> Color {
     let broad=field(x,y,8,1033);
     let grit=field(x,y,4,1123);
