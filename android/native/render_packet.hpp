@@ -133,4 +133,137 @@ inline bool decode(const std::uint8_t* raw, std::size_t size, Frame& scratch) {
     scratch.meta = m;
     return true;
 }
+
+// DMR2 — Expanded Operation Pantheon protocol: 4,096 foreground quads,
+// `u_surveyor_atlas` selector 2, renderer-honored critical UI bit (1 << 8),
+// untextured particle FX (1 << 12), and per-frame daylight intensity in [0.05, 1.0].
+inline constexpr std::size_t kHeaderBytesV2 = 52;
+inline constexpr unsigned kMaxQuadsV2 = 4096;
+inline constexpr std::size_t kMaxBytesV2 = kHeaderBytesV2 + kMaxCells * 3 + kMaxQuadsV2 * 68;
+inline constexpr std::uint32_t kCriticalForeground = 1u << 8;
+static_assert(kMaxBytesV2 == 327732 && kMaxBytesV2 <= 328 * 1024);
+
+struct MetaV2 {
+    std::uint32_t width, height, cols, rows, quads;
+    float origin_x, origin_y, pitch;
+    std::uint64_t revision;
+    float daylight = 1.0f;
+};
+
+struct FrameV2 {
+    MetaV2 meta{};
+    std::array<std::int16_t, kMaxCells> terrain{};
+    std::array<std::uint8_t, kMaxCells> lights{};
+    std::array<float, kMaxQuadsV2 * kFloatLanes> foreground{};
+    std::array<std::int32_t, kMaxQuadsV2> flags{};
+};
+
+inline std::size_t byte_count_v2(const MetaV2& m) {
+    if (!m.width || !m.height || m.width > 65536 || m.height > 65536 ||
+        !m.cols || !m.rows || m.cols > kViewSide || m.rows > kViewSide ||
+        m.quads > kMaxQuadsV2 || !m.revision || !std::isfinite(m.pitch) ||
+        m.pitch <= 0.f || m.pitch > 65536.f || !std::isfinite(m.origin_x) ||
+        !std::isfinite(m.origin_y) || std::fabs(m.origin_x) > 131072.f ||
+        std::fabs(m.origin_y) > 131072.f || !std::isfinite(m.daylight) ||
+        m.daylight < 0.05f || m.daylight > 1.0f) return 0;
+    return kHeaderBytesV2 + m.cols * m.rows * 3 + m.quads * 68;
+}
+
+inline constexpr bool valid_foreground_flag_v2(std::uint32_t flag) {
+    const std::uint32_t base = flag & ~kCriticalForeground;
+    return base == 0u || base == 1u || base == 2u || base == kParticleForeground;
+}
+
+inline bool valid_quad_v2(const float* q, std::uint32_t flag) {
+    if (!valid_foreground_flag_v2(flag) || !(q[0] < q[2]) || !(q[1] < q[3])) return false;
+    for (unsigned i = 0; i < kFloatLanes; ++i) {
+        if (!std::isfinite(q[i])) return false;
+        if (i < 4 ? std::fabs(q[i]) > 131072.f : (q[i] < 0.f || q[i] > 1.f)) return false;
+    }
+    return true;
+}
+
+inline std::size_t encode_v2(const MetaV2& m, const std::int16_t* terrain,
+                             const std::uint8_t* lights, const float* foreground,
+                             const std::int32_t* flags, std::uint8_t* out, std::size_t capacity) {
+    const auto bytes = byte_count_v2(m);
+    if (!out || !bytes || capacity < bytes || !terrain || !lights ||
+        (m.quads && (!foreground || !flags))) return 0;
+    const auto cells = m.cols * m.rows;
+    for (unsigned i = 0; i < cells; ++i) {
+        if (terrain[i] < 0 || terrain[i] >= 240 || lights[i] > 15) return 0;
+    }
+    for (unsigned i = 0; i < m.quads; ++i) {
+        if (!valid_quad_v2(foreground + i * kFloatLanes, static_cast<std::uint32_t>(flags[i]))) return 0;
+    }
+    std::memcpy(out, "DMR2", 4);
+    put32(out + 4, static_cast<std::uint32_t>(bytes));
+    put32(out + 8, m.width); put32(out + 12, m.height);
+    put32(out + 16, m.cols); put32(out + 20, m.rows); put32(out + 24, m.quads);
+    putf(out + 28, m.origin_x); putf(out + 32, m.origin_y); putf(out + 36, m.pitch);
+    put32(out + 40, static_cast<std::uint32_t>(m.revision));
+    put32(out + 44, static_cast<std::uint32_t>(m.revision >> 32));
+    putf(out + 48, m.daylight);
+    auto* write = out + kHeaderBytesV2;
+    for (unsigned i = 0; i < cells; ++i, write += 3) {
+        write[0] = static_cast<std::uint8_t>(terrain[i]);
+        write[1] = 0;
+        write[2] = lights[i];
+    }
+    for (unsigned i = 0; i < m.quads; ++i, write += 68) {
+        for (unsigned j = 0; j < kFloatLanes; ++j) putf(write + j * 4, foreground[i * kFloatLanes + j]);
+        put32(write + 64, static_cast<std::uint32_t>(flags[i]));
+    }
+    return bytes;
+}
+
+inline bool decode_any(const std::uint8_t* raw, std::size_t size, FrameV2& scratch) {
+    scratch.meta = {};
+    if (!raw || size < kHeaderBytes) return false;
+    if (std::memcmp(raw, "DMR1", 4) == 0) {
+        if (size > kMaxBytes || u32(raw + 4) != size) return false;
+        const Meta m1{u32(raw+8), u32(raw+12), u32(raw+16), u32(raw+20), u32(raw+24),
+                      f32(raw+28), f32(raw+32), f32(raw+36),
+                      std::uint64_t(u32(raw+40)) | (std::uint64_t(u32(raw+44)) << 32)};
+        if (byte_count(m1) != size) return false;
+        const auto* read = raw + kHeaderBytes;
+        for (unsigned i = 0; i < m1.cols * m1.rows; ++i, read += 3) {
+            if (read[0] >= 240 || read[1] || read[2] > 15) return false;
+            scratch.terrain[i] = read[0];
+            scratch.lights[i] = read[2];
+        }
+        for (unsigned i = 0; i < m1.quads; ++i, read += 68) {
+            const auto flag = u32(read + 64);
+            auto* quad = scratch.foreground.data() + i * kFloatLanes;
+            for (unsigned j = 0; j < kFloatLanes; ++j) quad[j] = f32(read + j*4);
+            if (!valid_quad(quad, flag)) return false;
+            scratch.flags[i] = static_cast<std::int32_t>(flag);
+        }
+        scratch.meta = MetaV2{m1.width, m1.height, m1.cols, m1.rows, m1.quads,
+                              m1.origin_x, m1.origin_y, m1.pitch, m1.revision, 1.0f};
+        return true;
+    }
+    if (size < kHeaderBytesV2 || size > kMaxBytesV2 ||
+        std::memcmp(raw, "DMR2", 4) || u32(raw + 4) != size) return false;
+    const MetaV2 m{u32(raw+8), u32(raw+12), u32(raw+16), u32(raw+20), u32(raw+24),
+                   f32(raw+28), f32(raw+32), f32(raw+36),
+                   std::uint64_t(u32(raw+40)) | (std::uint64_t(u32(raw+44)) << 32),
+                   f32(raw+48)};
+    if (byte_count_v2(m) != size) return false;
+    const auto* read = raw + kHeaderBytesV2;
+    for (unsigned i = 0; i < m.cols * m.rows; ++i, read += 3) {
+        if (read[0] >= 240 || read[1] || read[2] > 15) return false;
+        scratch.terrain[i] = read[0];
+        scratch.lights[i] = read[2];
+    }
+    for (unsigned i = 0; i < m.quads; ++i, read += 68) {
+        const auto flag = u32(read + 64);
+        auto* quad = scratch.foreground.data() + i * kFloatLanes;
+        for (unsigned j = 0; j < kFloatLanes; ++j) quad[j] = f32(read + j*4);
+        if (!valid_quad_v2(quad, flag)) return false;
+        scratch.flags[i] = static_cast<std::int32_t>(flag);
+    }
+    scratch.meta = m;
+    return true;
+}
 } // namespace demiurge::wire

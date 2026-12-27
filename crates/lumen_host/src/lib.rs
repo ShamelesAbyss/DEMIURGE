@@ -1,16 +1,20 @@
 //! Rust-side camera and synthesized texture data for EIDOLITH's Android LUMEN host.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod aurelia_atlas;
 mod camp_panel;
 mod camp_routes;
 pub mod climate_view;
 pub mod fauna_atlas;
 pub mod fauna_quad;
+pub mod lumen_lighting;
+pub mod observatory_panel;
 pub mod region_wildlife;
 pub mod settlement_atlas;
 pub mod shoreline_atlas;
 pub mod terrain_atlas;
 pub mod terrain_toolbar;
+pub mod titanheart_budget;
 pub mod surface_overlay;
 pub mod world_camera;
 pub mod world_frame;

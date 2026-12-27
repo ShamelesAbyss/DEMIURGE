@@ -35,6 +35,11 @@ void dm_world_pause_clock(DmWorld*);
 std::int32_t dm_world_clock_rate(const DmWorld*);
 std::int32_t dm_world_select_clock_rate(DmWorld*, std::int32_t);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
+std::int32_t dm_world_scene_v2(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t, float*);
+std::int32_t dm_world_visual_settings(const DmWorld*);
+std::int32_t dm_world_set_render_profile(DmWorld*, std::int32_t);
+std::int32_t dm_world_set_daynight(DmWorld*, std::int32_t);
+std::int32_t dm_world_upgrade_pantheon(DmWorld*);
 std::int32_t dm_world_snapshot(const DmWorld*, std::uint8_t*, std::int32_t);
 std::int32_t dm_world_restore(DmWorld*, const std::uint8_t*, std::int32_t);
 std::int32_t dm_seed_world_checkpoint(std::uint64_t, std::uint8_t*, std::int32_t);
@@ -42,15 +47,19 @@ DmPreparedRestore* dm_prepare_world_restore(const std::uint8_t*, std::int32_t);
 std::int32_t dm_finish_world_restore(DmWorld*, DmPreparedRestore**);
 std::int32_t dm_inspect_backup(const std::uint8_t*, std::int32_t, std::uint8_t*, std::int32_t);
 std::int32_t dm_make_world_atlas(std::uint8_t*, std::int32_t);
+std::int32_t dm_make_civilization_atlas(std::uint8_t*, std::int32_t);
 }
 
 namespace {
 constexpr std::int32_t kAtlasWidth = 448;
 constexpr std::int32_t kAtlasHeight = 420;
 constexpr std::int32_t kAtlasBytes = 4 * kAtlasWidth * kAtlasHeight;
-constexpr std::int32_t kHudBudget = 1024;
-// Equal to Rust MAX_WORLD_SNAPSHOT_BYTES and TerrainStore.MAX_PAYLOAD_BYTES.
-constexpr std::int32_t kMaxSnapshot = 98116;
+constexpr std::int32_t kCivAtlasWidth = 512;
+constexpr std::int32_t kCivAtlasHeight = 512;
+constexpr std::int32_t kCivAtlasBytes = 4 * kCivAtlasWidth * kCivAtlasHeight;
+constexpr std::int32_t kHudBudget = 4096;
+// Equal to Rust MAX_WORLD_V4_BYTES and TerrainStore.MAX_PAYLOAD_BYTES.
+constexpr std::int32_t kMaxSnapshot = 558136;
 constexpr jint kSkyTop = -15592166; // opaque #12151a
 constexpr jint kSkyHorizon = -14934225; // opaque #1c1f2f
 
@@ -61,6 +70,7 @@ struct FrameView {
     const float* hud = nullptr;
     const std::int32_t* hud_flags = nullptr;
     std::int32_t hud_count = 0;
+    float daylight = 1.0f;
 };
 
 class WorldHost {
@@ -76,7 +86,8 @@ public:
     }
 
     bool frame(jint width, jint height, FrameView& out) {
-        out.hud_count = dm_world_toolbar(world_, width, height, hud_.data(), hud_flags_.data(), kHudBudget);
+        out.daylight = 1.0f;
+        out.hud_count = dm_world_scene_v2(world_, width, height, hud_.data(), hud_flags_.data(), kHudBudget, &out.daylight);
         out.hud = hud_.data();
         out.hud_flags = hud_flags_.data();
         // No further calls on the Rust view until the borrowed ranges are consumed.
@@ -89,6 +100,16 @@ public:
 
     void zoom(jfloat factor, jfloat x, jfloat y, jint width, jint height) {
         dm_world_zoom(world_, factor, x, y, width, height);
+    }
+
+    jint visualSettings(jint action) {
+        if (action == -1) return dm_world_visual_settings(world_);
+        if (action >= 0 && action <= 3) {
+            if (!dm_world_set_render_profile(world_, action)) return -1;
+        } else if (action == 4 || action == 5) {
+            if (!dm_world_set_daynight(world_, action - 4)) return -1;
+        } else return -1;
+        return dm_world_visual_settings(world_);
     }
 
     bool centerLab(bool apply) { return dm_world_center_lab(world_, apply ? 1 : 0) != 0; }
@@ -149,9 +170,13 @@ struct RendererHost {
     bool initialize() {
         // Rust's slice contract requires initialized bytes before synthesis.
         std::unique_ptr<std::uint8_t[]> rgba(new (std::nothrow) std::uint8_t[kAtlasBytes]{});
-        // EIDOLITH copies the atlas to its own staging mailbox on success.
-        return rgba && dm_make_world_atlas(rgba.get(), kAtlasBytes)
-            && renderer.uploadTerrainAtlas(kAtlasWidth, kAtlasHeight, rgba.get(), kAtlasBytes);
+        std::unique_ptr<std::uint8_t[]> civ_rgba(new (std::nothrow) std::uint8_t[kCivAtlasBytes]{});
+        // EIDOLITH copies both atlases to its own staging mailboxes on success.
+        return rgba && civ_rgba
+            && dm_make_world_atlas(rgba.get(), kAtlasBytes)
+            && renderer.uploadTerrainAtlas(kAtlasWidth, kAtlasHeight, rgba.get(), kAtlasBytes)
+            && dm_make_civilization_atlas(civ_rgba.get(), kCivAtlasBytes)
+            && renderer.uploadSurveyorAtlas(kCivAtlasWidth, kCivAtlasHeight, civ_rgba.get(), kCivAtlasBytes);
     }
 
     bool attach(JNIEnv* env, jobject surface, jint new_width, jint new_height) {
@@ -201,10 +226,11 @@ struct RendererHost {
         submitted_revision = packet.revision;
         // The engine owns both caching and present proof. This return value
         // does not prove that the just-enqueued frame was presented.
+        const float daylight = (frame.daylight >= 0.05f && frame.daylight <= 1.0f) ? frame.daylight : 1.0f;
         return renderer.renderFrame(
             packet.cols, packet.rows, packet.terrain, count, packet.lights, count,
             packet.origin_x, packet.origin_y, packet.pitch, width, height,
-            kSkyTop, kSkyHorizon, 1.0f, nullptr, nullptr, 0,
+            kSkyTop, kSkyHorizon, daylight, nullptr, nullptr, 0,
             frame.hud, frame.hud_flags, frame.hud_count, dirty, force_copy);
     }
 };
@@ -219,12 +245,12 @@ struct Host {
 // neither this storage nor a serialization cost.
 struct IsolatedWorld {
     WorldHost world;
-    std::array<std::uint8_t, demiurge::wire::kMaxBytes> bytes{};
+    std::array<std::uint8_t, demiurge::wire::kMaxBytesV2> bytes{};
 };
 struct IsolatedRenderer {
     RendererHost graphics;
-    std::array<std::uint8_t, demiurge::wire::kMaxBytes> bytes{};
-    demiurge::wire::Frame decoded{};
+    std::array<std::uint8_t, demiurge::wire::kMaxBytesV2> bytes{};
+    demiurge::wire::FrameV2 decoded{};
 };
 
 bool valid_extent(jint width, jint height) noexcept {
@@ -398,7 +424,7 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_inspectBackup(JNIEnv* env, jcl
     if (!input) return nullptr;
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(input.get()));
     if (env->ExceptionCheck()) return nullptr;
-    std::array<std::uint8_t, 256> result{};
+    std::array<std::uint8_t, 1024> result{};
     const auto written = dm_inspect_backup(input.get(), len, result.data(),
                                           static_cast<std::int32_t>(result.size()));
     return written > 0 ? env->NewStringUTF(reinterpret_cast<const char*>(result.data())) : nullptr;
@@ -437,6 +463,17 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_biomeBrushShape(
     }
     auto* host = from_handle(handle);
     return host ? host->world.biomeBrushShape(request) : -2;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_visualSettings(
+    JNIEnv*, jclass, jlong handle, jboolean isolated, jint action) {
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        return host ? host->world.visualSettings(action) : -1;
+    }
+    auto* host = from_handle(handle);
+    return host ? host->world.visualSettings(action) : -1;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -553,12 +590,13 @@ ISOLATED_JNI(jbyteArray, worldFrame)(JNIEnv* env, jclass, jlong handle, jint w, 
     FrameView view{};
     if (!host->world.frame(w, h, view)) return nullptr;
     const auto& p = view.packet;
-    const demiurge::wire::Meta meta{
+    const demiurge::wire::MetaV2 meta{
         static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
         static_cast<std::uint32_t>(p.cols), static_cast<std::uint32_t>(p.rows),
-        static_cast<std::uint32_t>(view.hud_count), p.origin_x, p.origin_y, p.pitch, p.revision
+        static_cast<std::uint32_t>(view.hud_count), p.origin_x, p.origin_y, p.pitch, p.revision,
+        view.daylight
     };
-    const auto count = demiurge::wire::encode(meta, p.terrain, p.lights, view.hud, view.hud_flags,
+    const auto count = demiurge::wire::encode_v2(meta, p.terrain, p.lights, view.hud, view.hud_flags,
         host->bytes.data(), host->bytes.size());
     if (!count) return nullptr;
     const auto len = static_cast<jsize>(count);
@@ -604,7 +642,7 @@ ISOLATED_JNI(jboolean, submitRenderer)(JNIEnv* env, jclass, jlong handle, jbyteA
     if (len < static_cast<jsize>(demiurge::wire::kHeaderBytes)
             || len > static_cast<jsize>(host->bytes.size())) return JNI_FALSE;
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(host->bytes.data()));
-    if (env->ExceptionCheck() || !demiurge::wire::decode(host->bytes.data(), len, host->decoded)) {
+    if (env->ExceptionCheck() || !demiurge::wire::decode_any(host->bytes.data(), len, host->decoded)) {
         return JNI_FALSE;
     }
     const auto& frame = host->decoded;
@@ -615,7 +653,8 @@ ISOLATED_JNI(jboolean, submitRenderer)(JNIEnv* env, jclass, jlong handle, jbyteA
         {frame.terrain.data(), frame.lights.data(), m.revision,
          static_cast<std::int32_t>(m.cols), static_cast<std::int32_t>(m.rows),
          m.origin_x, m.origin_y, m.pitch},
-        frame.foreground.data(), frame.flags.data(), static_cast<std::int32_t>(m.quads)
+        frame.foreground.data(), frame.flags.data(), static_cast<std::int32_t>(m.quads),
+        m.daylight
     };
     // Each isolated packet is a complete scene. A restore or coalesced frame
     // cannot rely on a matching revision in the renderer's older cache.

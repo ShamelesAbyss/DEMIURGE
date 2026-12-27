@@ -129,6 +129,11 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     Some(Layout { panel, buttons, bw, bh })
 }
 
+/// Top edge of the same toolbar panel used for rendering and hit-testing.
+pub(crate) fn panel_top_y(width: i32, height: i32) -> Option<i32> {
+    layout(width, height).map(|l| l.panel.y0)
+}
+
 /// Some(None) consumes a touch in toolbar padding or a gap.
 /// None denotes a playfield touch or invalid input.
 pub fn hit(width: i32, height: i32, x: f32, y: f32) -> Option<Option<u8>> {

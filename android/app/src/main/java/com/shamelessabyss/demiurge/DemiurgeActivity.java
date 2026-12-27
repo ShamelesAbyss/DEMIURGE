@@ -84,6 +84,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native byte[] detachedSeedWorld(long seedBits);
     private static native int biomeBrush(long host, boolean isolated, int request);
     private static native int biomeBrushShape(long host, boolean isolated, int request);
+    private static native int visualSettings(long host, boolean isolated, int action);
     private static native boolean centerLab(long host, boolean isolated, boolean apply);
     private static native int selectClockRate(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
@@ -152,7 +153,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean posted;
     private boolean submitNeeded;
     private boolean proofPending;
-    private boolean centerLabDrawQueued;
+    private boolean viewChangeDrawQueued;
     private boolean tapSceneReady;
     private boolean blockedTouchStream;
     private final WorldGestureGate worldGesture = new WorldGestureGate();
@@ -228,8 +229,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                 + " generation=" + generation + " count=" + count
                                 + " (not panel timing or pixel proof)");
                     }
-                    if (centerLabDrawQueued) {
-                        centerLabDrawQueued = false;
+                    if (viewChangeDrawQueued) {
+                        viewChangeDrawQueued = false;
                         requestDraw();
                         return;
                     }
@@ -344,7 +345,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         if (result == -5) {
                             Toast.makeText(DemiurgeActivity.this,
-                                    "One camp per Lab. Use safe ground; an empty camp needs two reachable meals to reopen.",
+                                    "Choose safe ground in the Lab (5+ tiles from other settlements); an empty camp needs two reachable meals.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }
@@ -649,31 +650,59 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private void showWorldControls() {
         final long owner = host;
         final long session = saveSession;
-        AlertDialog.Builder controls = new AlertDialog.Builder(this)
-                .setTitle("World controls")
-                .setMessage(WorldBackupInspector.editorControlsGuide())
-                .setPositiveButton("Lab speed", new DialogInterface.OnClickListener() {
+        final boolean hasLab = centerLab(owner, isolated, false);
+        final String[] labels = hasLab
+                ? new String[] {"Visual settings", "Lab speed", "Center Lab", "Controls guide"}
+                : new String[] {"Visual settings", "Lab speed", "Controls guide"};
+        catalogDialog = new AlertDialog.Builder(this).setTitle("World controls")
+                .setItems(labels, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
-                        if (catalogDialog == dialog && canShowWorldCatalog()) openLabSpeed();
+                        if (catalogDialog != dialog || !canShowWorldCatalog()
+                                || host != owner || saveSession != session) return;
+                        if (which == 0) openVisualSettings();
+                        else if (which == 1) openLabSpeed();
+                        else if (hasLab && which == 2) {
+                            if (centerLab(owner, isolated, true)) finishViewChange(dialog);
+                        } else {
+                            catalogDialog = new AlertDialog.Builder(DemiurgeActivity.this)
+                                    .setTitle("Controls guide")
+                                    .setMessage(WorldBackupInspector.editorControlsGuide())
+                                    .setPositiveButton("Close", null).show();
+                        }
                     }
-                }).setNegativeButton("Close", null);
-        if (centerLab(owner, isolated, false)) {
-            controls.setNeutralButton("Center Lab", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface dialog, int which) {
-                    if (catalogDialog == dialog && canShowWorldCatalog()
-                            && host == owner && saveSession == session
-                            && centerLab(owner, isolated, true)) {
-                        catalogDialog = null;
-                        dialog.dismiss();
-                        // Don't replace an in-flight isolated proof. The next armed
-                        // surface also requests a fresh frame after dialog focus returns.
-                        if (isolated && proofPending && drawable()) centerLabDrawQueued = true;
-                        else requestDraw();
+                }).setNegativeButton("Close", null).show();
+    }
+
+    private void openVisualSettings() {
+        final long owner = host;
+        final long session = saveSession;
+        final int current = visualSettings(owner, isolated, -1);
+        if (current < 0 || current > 7) return;
+        final int selected = current & 3;
+        final boolean dayNight = (current & 4) != 0;
+        final String[] labels = {
+            dayNight ? "Day / night: On (turn off)" : "Day / night: Off (turn on)",
+            "Efficiency", "Balanced", "Performance", "Overdrive"
+        };
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Visual settings")
+                .setSingleChoiceItems(labels, selected + 1, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || !canShowWorldCatalog()
+                                || host != owner || saveSession != session
+                                || which < 0 || which >= labels.length) return;
+                        int action = which == 0 ? (dayNight ? 4 : 5) : which - 1;
+                        if (visualSettings(owner, isolated, action) >= 0) finishViewChange(dialog);
                     }
-                }
-            });
-        }
-        catalogDialog = controls.show();
+                }).setNegativeButton("Close", null).show();
+    }
+
+    private void finishViewChange(DialogInterface dialog) {
+        catalogDialog = null;
+        dialog.dismiss();
+        // Don't replace an in-flight isolated proof. The next armed surface
+        // also requests a fresh frame after dialog focus returns.
+        if (isolated && proofPending && drawable()) viewChangeDrawQueued = true;
+        else requestDraw();
     }
 
     private void openLabSpeed() {
@@ -1612,7 +1641,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void cancelFrames() {
-        centerLabDrawQueued = false;
+        viewChangeDrawQueued = false;
         stopSimulationPump();
         invalidateWorldGesture();
         simulationDirty = false;

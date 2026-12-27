@@ -20,7 +20,7 @@ public class TestBackup {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         WorldBackup.write(out, fixture);
         require(Arrays.equals(before, out.toByteArray()) && Arrays.equals(fixture, before));
-        for (byte id : new byte[] {'1','2','3'}) {
+        for (byte id : new byte[] {'1','2','3','4'}) {
             fixture[3] = id;
             require(WorldBackup.isSnapshot(fixture));
         }

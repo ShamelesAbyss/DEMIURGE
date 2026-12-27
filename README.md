@@ -96,6 +96,22 @@ Development after the AION release source snapshot, starting with [#114](https:/
 
 These source changes have not been packaged in the signed release. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is an earlier unsigned checkpoint, not an installer.
 
+### Pantheon · code 46 development candidate
+
+Two settlements can now take root inside one active Surface Lab. Their people
+burn through their own supplies, build, and trade. A caravan that reaches a full
+warehouse keeps its goods until there is room. Use **Pan** to inspect a settlement
+or citizen, then switch tabs in the Observatory to read what happened. **World
+controls → Visual settings** lets you preview day/night and choose a graphics budget
+without changing the saved world.
+
+[Candidate notes and verification gates](docs/releases/pantheon-candidate.md) ·
+[Integration draft](https://github.com/ShamelesAbyss/DEMIURGE/pull/142) ·
+[Procedural settlement stages](docs/media/pantheon/settlement-progression-stages.png)
+
+The gallery shows host-rendered output, not a phone screenshot. Pantheon is not
+a signed release; the AION download above is unchanged.
+
 ### AION · what the engine upgrade changes
 
 [Android build 44](https://github.com/ShamelesAbyss/DEMIURGE/pull/111) compiles the released AION Vulkan renderer and its exact bundled shaders. The archived First Life world reopened and replayed its next Step exactly in the native host test. This is save compatibility evidence on the host, not an Android in-place upgrade.

@@ -18,6 +18,10 @@ DmWorld* dm_world_create();
 void dm_world_destroy(DmWorld*);
 std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
+std::int32_t dm_world_scene_v2(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t, float*);
+std::int32_t dm_world_upgrade_pantheon(DmWorld*);
+std::int32_t dm_world_set_daynight(DmWorld*, std::int32_t);
+std::int32_t dm_world_set_render_profile(DmWorld*, std::int32_t);
 std::int32_t dm_world_tap(DmWorld*, std::int32_t, std::int32_t, float, float);
 std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
@@ -164,4 +168,44 @@ int main() {
     dm_world_destroy(world);
     std::puts("Camp inspector Drain hint round-trips only while the actual camp is flooded.");
     std::puts("Real Rust terrain and HUD packets and textured fauna round-trip at four viewports; malformed packets rejected.");
+
+    // DMR2 verification: 4,096 capacity, selector=2 Aurelia quads, critical UI bit,
+    // particle FX bit, daylight modulation, and strict rejection of malformed packets.
+    world = dm_world_create();
+    assert(world);
+    assert(dm_world_tap(world, 588, 1174, 420.f, 1117.f) == 2); // Camp
+    assert(dm_world_tap(world, 588, 1174, 294.f, 587.f) == 3);
+    assert(dm_world_upgrade_pantheon(world) == 1);
+    assert(dm_world_set_daynight(world, 1) == 1);
+    assert(dm_world_set_render_profile(world, 3) == 1); // Overdrive (4,096)
+    std::array<float, kMaxQuadsV2 * kFloatLanes> hud2{};
+    std::array<std::int32_t, kMaxQuadsV2> flags2{};
+    float daylight = 0.0f;
+    const auto q2 = dm_world_scene_v2(world, 1080, 2340, hud2.data(), flags2.data(), kMaxQuadsV2, &daylight);
+    assert(q2 > 0 && daylight >= 0.05f && daylight <= 1.0f);
+    assert(std::find(flags2.begin(), flags2.begin() + q2, 2) != flags2.begin() + q2);
+    assert(std::find(flags2.begin(), flags2.begin() + q2, static_cast<std::int32_t>(kCriticalForeground)) != flags2.begin() + q2);
+    DmWorldPacket pkt2{};
+    assert(dm_world_frame(world, 1080, 2340, &pkt2));
+    const MetaV2 m2{1080u, 2340u, unsigned(pkt2.cols), unsigned(pkt2.rows), unsigned(q2),
+                    pkt2.origin_x, pkt2.origin_y, pkt2.pitch, pkt2.revision, daylight};
+    std::vector<std::uint8_t> buf2(kMaxBytesV2);
+    const auto used2 = encode_v2(m2, pkt2.terrain, pkt2.lights, hud2.data(), flags2.data(), buf2.data(), buf2.size());
+    assert(used2 > 0 && used2 == byte_count_v2(m2));
+    FrameV2 decoded2{};
+    assert(decode_any(buf2.data(), used2, decoded2));
+    assert(decoded2.meta.quads == unsigned(q2) && decoded2.meta.daylight == daylight);
+    // Reject bad DMR2 flags & daylight.
+    assert(!valid_foreground_flag_v2(3u));
+    assert(!valid_foreground_flag_v2(kParticleForeground | 2u));
+    assert(valid_foreground_flag_v2(kCriticalForeground | 2u));
+    const auto orig_dl = u32(buf2.data() + 48);
+    putf(buf2.data() + 48, 0.01f); // below 0.05 floor
+    assert(!decode_any(buf2.data(), used2, decoded2));
+    putf(buf2.data() + 48, 1.5f); // above 1.0 ceiling
+    assert(!decode_any(buf2.data(), used2, decoded2));
+    put32(buf2.data() + 48, orig_dl);
+    assert(decode_any(buf2.data(), used2, decoded2));
+    dm_world_destroy(world);
+    std::puts("DMR2 4096-quad Aurelia/critical/daylight packet round-trips and rejects malformed inputs.");
 }

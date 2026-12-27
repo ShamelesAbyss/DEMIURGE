@@ -19,7 +19,7 @@ import java.util.concurrent.ThreadFactory;
 
 /** App-private, ordered world persistence. This class never owns or calls a JNI handle. */
 final class TerrainStore {
-    static final int MAX_PAYLOAD_BYTES = 98_116; // DME3 Rust envelope maximum; DME1 and DME2 still readable
+    static final int MAX_PAYLOAD_BYTES = 558_136; // DME4 Rust envelope maximum; DME1–DME3 still readable
     static final String RECOVERY_NAME = "demiurge-before-restore-v1.dme";
     private static final int MAX_CATALOG_JOBS = 4;
     private static final String SAVE_NAME = "demiurge-terrain-v1.dme";

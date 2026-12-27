@@ -66,7 +66,7 @@ final class TestRestore {
         TerrainStore.RestoreListener result = (who,status) -> restored=status;
 
         check(!store.replaceConfirmed(session,live,live,result));
-        check(!store.replaceConfirmed(session,live,new byte[98_117],result));
+        check(!store.replaceConfirmed(session,live,new byte[TerrainStore.MAX_PAYLOAD_BYTES + 1],result));
         check(!store.replaceConfirmed(session,live,new byte[31],result));
         check(!store.replaceConfirmed(session,live,new byte[40],result));
         check(!Files.exists(recovery));

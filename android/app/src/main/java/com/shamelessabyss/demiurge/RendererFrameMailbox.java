@@ -10,7 +10,7 @@ package com.shamelessabyss.demiurge;
  * independently gate execution by session and surface.
  */
 final class RendererFrameMailbox {
-    static final int MAX_FRAME_BYTES = 120 * 1024;
+    static final int MAX_FRAME_BYTES = 328 * 1024; // Covers DMR2 (327,732 B) and DMR1
 
     static final class Frame {
         final long session;
