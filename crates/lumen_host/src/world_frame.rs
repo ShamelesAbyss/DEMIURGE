@@ -238,6 +238,12 @@ impl WorldView {
         self.window = None; // even equivalent revision numbers can describe different cells
     }
 
+    pub(crate) fn center_lab(&mut self) -> bool {
+        let Some((x, y)) = self.region_origin() else { return false; };
+        let half = REGION_SIDE / 2;
+        self.camera.recenter(x + half, y + half)
+    }
+
     pub(crate) fn region_origin(&self) -> Option<(u16, u16)> {
         self.surface.as_ref().map(SurfaceRegion::origin)
     }
