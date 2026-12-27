@@ -3,6 +3,8 @@
 pub(crate) const MAX_QUADS: usize = 380;
 const CELLS_W: i32 = 88;
 const WILDLIFE_H: i32 = 34;
+const SURVEY_H: i32 = 20;
+pub(crate) const MAX_SURVEY_QUADS: usize = 200;
 const CAMP_H: i32 = 49;
 use demiurge_core::settlement::{CampCondition, MAX_HOUSES, WOOD_PER_HOUSE};
 const BORDER: [f32; 4] = [0.67, 0.53, 0.31, 1.0];
@@ -46,6 +48,14 @@ pub(crate) fn contains(width: i32, height: i32, x: f32, y: f32) -> bool {
 
 pub(crate) fn contains_wildlife(width: i32, height: i32, x: f32, y: f32) -> bool {
     contains_card(width, height, x, y, WILDLIFE_H)
+}
+
+pub(crate) fn survey_supported(width: i32, height: i32) -> bool {
+    Layout::new(width, height, SURVEY_H).is_some()
+}
+
+pub(crate) fn contains_survey(width: i32, height: i32, x: f32, y: f32) -> bool {
+    contains_card(width, height, x, y, SURVEY_H)
 }
 
 fn contains_card(width: i32, height: i32, x: f32, y: f32, cells_h: i32) -> bool {
@@ -153,6 +163,7 @@ const fn glyph(c: u8) -> [u8; 5] {
         b'8' => [7, 5, 7, 5, 7],
         b'9' => [7, 5, 7, 1, 7],
         b'A' => [2, 5, 7, 5, 5],
+        b'B' => [6, 5, 6, 5, 6],
         b'C' => [7, 4, 4, 4, 7],
         b'D' => [6, 5, 5, 5, 6],
         b'E' => [7, 4, 6, 4, 7],
@@ -376,6 +387,50 @@ pub(crate) fn compose_wildlife(
     writer.count
 }
 
+/// One compact optional card. Terrain identity comes from the caller's
+/// base biome, never from an atlas decoration ID.
+pub(crate) fn compose_survey(
+    width: i32, height: i32, x: u16, y: u16, biome: demiurge_core::biome_field::Biome,
+    water: Option<u16>, out: &mut [[f32;16]],
+) -> usize {
+    use demiurge_core::biome_field::Biome;
+    let Some(l) = Layout::new(width, height, SURVEY_H) else { return 0; };
+    let label: &[u8] = match biome {
+        Biome::DeepOcean => b"DEEP OCEAN",
+        Biome::Shallows => b"SHALLOWS",
+        Biome::Sand => b"SAND",
+        Biome::Grass => b"GRASS",
+        Biome::Forest => b"FOREST",
+        Biome::Hills => b"HILLS",
+        Biome::Mountain => b"MOUNTAIN",
+        Biome::Snow => b"SNOW",
+        Biome::Lava => b"LAVA",
+    };
+    let draw = |w: &mut Writer<'_>| {
+        let (right,bottom) = l.pt(CELLS_W, SURVEY_H);
+        w.quad([l.x,l.y,right,bottom],BORDER);
+        w.quad([l.x+1,l.y+1,right-1,bottom-1],PANEL);
+        w.word(4,2,b"BASE BIOME",LABEL);
+        w.word(46,2,label,VALUE);
+        w.cells(4,9,80,1,[0.22,0.27,0.28,1.0]);
+        w.word(4,12,b"X",LABEL);
+        w.number(19,12,x);
+        w.word(24,12,b"Y",LABEL);
+        w.number(39,12,y);
+        if let Some(water) = water {
+            w.word(44,12,b"WATER",TOOL_HINT);
+            w.number(84,12,water);
+        } else {
+            w.word(44,12,b"OUT OF LAB",LABEL);
+        }
+    };
+    let mut count = Writer { layout:l, out:None, count:0 };
+    draw(&mut count);
+    if count.count>MAX_SURVEY_QUADS || count.count>out.len() { return 0; }
+    draw(&mut Writer { layout:l, out:Some(out), count:0 });
+    count.count
+}
+
 /// Solid Lumen quads only. Return 0 for a viewport or buffer too small,
 /// leaving the caller's buffer unchanged.
 pub(crate) fn compose_supply(
@@ -505,6 +560,31 @@ mod tests {
         fn match_pixel(q:&[f32;16],x:usize,y:usize)->bool {
             let (x,y)=(x as f32,y as f32);
             x>=q[0] && x<q[2] && y>=q[1] && y<q[3]
+        }
+    }
+
+    #[test]
+    fn survey_fields_fit_the_compact_card_and_short_buffers_are_atomic() {
+        use demiurge_core::biome_field::Biome::*;
+        for ch in b"BASE BIOME OUT OF LAB WATER DEEP OCEAN SHALLOWS SAND GRASS FOREST HILLS MOUNTAIN SNOW LAVA" {
+            assert!(*ch == b' ' || glyph(*ch) != [0;5], "missing ASCII glyph {ch}");
+        }
+        for (w,h) in [(288,220),(588,1174),(1076,1631),(2076,2152),(2400,320)] {
+            let mut quads=[[0.;16];MAX_SURVEY_QUADS];
+            for biome in [DeepOcean,Shallows,Sand,Grass,Forest,Hills,Mountain,Snow,Lava] {
+                for water in [None,Some(0),Some(u16::MAX)] {
+                    let n=compose_survey(w,h,488,488,biome,water,&mut quads);
+                    assert!(n>0 && n<=MAX_SURVEY_QUADS);
+                    assert_eq!(quads[..n].iter().any(|q| q[8..12]==TOOL_HINT),water.is_some());
+                    let p=quads[0];
+                    assert!(quads[..n].iter().all(|q| q[0]>=p[0] && q[1]>=p[1] && q[2]<=p[2] && q[3]<=p[3]));
+                    assert!(contains_survey(w,h,p[0],p[1]));
+                    assert!(!contains_survey(w,h,p[2],p[3]));
+                }
+            }
+            let mut too_short=[[77.;16];40];
+            assert_eq!(compose_survey(w,h,1,2,Forest,Some(4),&mut too_short),0);
+            assert_eq!(too_short,[[77.;16];40]);
         }
     }
 

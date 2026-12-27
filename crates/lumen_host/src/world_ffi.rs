@@ -171,7 +171,8 @@ pub unsafe extern "C" fn dm_world_tap(
         && terrain_toolbar::hit_meteor_guide(width, height, world.region_origin().is_some(), x, y)
     { return 0; }
     if world.dismiss_camp_inspector_at_pixel(width, height, x, y)
-        || world.dismiss_wildlife_inspector_at_pixel(width, height, x, y) { return 2; }
+        || world.dismiss_wildlife_inspector_at_pixel(width, height, x, y)
+        || world.dismiss_survey_at_pixel(width,height,x,y) { return 2; }
     let tool = world.selected_tool();
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
@@ -191,7 +192,12 @@ pub unsafe extern "C" fn dm_world_tap(
     }
     if matches!(tool, 0 | terrain_toolbar::TOOL_CAMP)
         && world.toggle_camp_inspector_at_tile(x, y) { return 2; }
-    if tool == 0 { return i32::from(world.inspect_wildlife_at_tile(x, y)) * 2; }
+    if tool == 0 {
+        // A blank tile may already dismiss wildlife; never consume that
+        // established gesture by opening a new panel on the same tap.
+        if world.inspect_wildlife_at_tile(x,y) { return 2; }
+        return i32::from(world.survey_vacant_tile(width,height,x,y)) * 2;
+    }
     if tool == terrain_toolbar::TOOL_STEP {
         return if world.step_surface(x, y).is_some() { 3 } else { -1 };
     }
@@ -343,6 +349,11 @@ pub unsafe extern "C" fn dm_world_toolbar(
     if inspector_budget != 0 {
         quads.copy_within(world_out_end.., used);
         used += inspector_budget;
+    }
+    // A survey can use only leftover solid slots, never displace world
+    // sprites, the toolbar, or an existing camp/animal card.
+    if inspector_budget == 0 && !world.camp_inspector_open() && !world.wildlife_inspector_open() {
+        used += world.emit_terrain_survey(width,height,&mut quads[used..]);
     }
     used as i32
 }
@@ -1163,6 +1174,152 @@ mod tests {
     }
 
     #[test]
+    fn pan_survey_reports_actual_base_and_lab_water_without_changing_the_save_or_frame() {
+        use demiurge_core::{biome_field::Biome,lab_snapshot};
+        const W:i32=588;
+        const H:i32=1174;
+        unsafe {
+            let world=dm_world_create();
+            let choose=|tool| {
+                let (x,y)=(0..H).rev().step_by(4).find_map(|y| (0..W).step_by(4).find_map(|x|
+                    (terrain_toolbar::hit(W,H,x as f32,y as f32)==Some(Some(tool)))
+                        .then_some((x as f32,y as f32)))).unwrap();
+                assert_eq!(dm_world_tap(world,W,H,x,y),2);
+            };
+            let tap=|(x,y)| dm_world_tap(world,W,H,x,y);
+            let view=|capacity| {
+                let mut q=vec![[0.;16];capacity];
+                let mut flags=vec![0;capacity];
+                let used=dm_world_toolbar(world,W,H,q.as_mut_ptr().cast(),flags.as_mut_ptr(),capacity as i32) as usize;
+                q.truncate(used);
+                flags.truncate(used);
+                (q,flags)
+            };
+            let save=|| (&*world).snapshot_edits().unwrap();
+            let frame=|| {
+                let mut raw=MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(world,W,H,raw.as_mut_ptr()),1);
+                let raw=raw.assume_init();
+                (raw.revision,core::slice::from_raw_parts(raw.terrain,(raw.cols*raw.rows) as usize).to_vec())
+            };
+            let center=(294.,500.);
+            let projection=(&*world).viewport(W,H).unwrap();
+            let (x,y)=pick_world_tile(&projection,W,H,center.0,center.1).unwrap();
+            let initial=save();
+            let biome=lab_snapshot::restore(&initial).unwrap().terrain.biome_at(x,y).unwrap();
+            let show=|x,y,biome,water| {
+                let mut expected=[[0.;16];crate::camp_panel::MAX_SURVEY_QUADS];
+                let n=crate::camp_panel::compose_survey(W,H,x,y,biome,water,&mut expected);
+                let got=view(1024);
+                assert!(n>0 && got.0.ends_with(&expected[..n]));
+                assert!(got.1[got.1.len()-n..].iter().all(|f| *f==0));
+                expected[0]
+            };
+            let without=view(1024);
+            let revision=frame();
+            assert_eq!(tap(center),2);
+            let card=show(x,y,biome,None);
+            assert_eq!(view(without.0.len()),without,"tight buffer must not lose existing quads");
+            assert_eq!(save(),initial);
+            assert_eq!(frame(),revision);
+            assert_eq!(tap(((card[0]+card[2])/2.,(card[1]+card[3])/2.)),2);
+            assert_eq!(view(1024),without);
+            assert_eq!(tap(center),2);
+            assert_eq!(tap(center),2);
+            assert_eq!(view(1024),without);
+
+            // Use a real paint command to prove the card samples edits rather
+            // than just reflecting the generated seed or the terrain atlas.
+            let (new_id,new_biome)=if biome == Biome::Forest {(3,Biome::Grass)} else {(4,Biome::Forest)};
+            assert_eq!(dm_world_biome_brush(world,new_id),new_id);
+            assert_eq!(tap(center),1);
+            choose(0);
+            let after_paint=save();
+            assert_eq!(tap(center),2);
+            show(x,y,new_biome,None);
+            assert_eq!(save(),after_paint);
+
+            // Meteor starts a Lab without actors. Rain adds actual standing
+            // water; returning to Pan samples the current tile, not a forecast.
+            choose(terrain_toolbar::TOOL_METEOR);
+            assert_eq!(tap(center),6);
+            choose(terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(center),3);
+            choose(0);
+            let wet=save();
+            let (surface,_)=lab_snapshot::restore(&wet).unwrap().experiment.unwrap();
+            let water=surface.tile(x,y).unwrap().water;
+            assert_eq!(water,32);
+            let wet_frame=frame();
+            assert_eq!(tap(center),2);
+            show(x,y,new_biome,Some(water));
+            assert_eq!(save(),wet);
+            assert_eq!(frame(),wet_frame);
+            assert_eq!(dm_world_restore(world,wet.as_ptr(),wet.len() as i32),1);
+            assert_eq!((&*world).emit_terrain_survey(W,H,&mut [[0.;16];200]),0);
+            assert_eq!(save(),wet);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn vacant_pan_survey_respects_camp_and_wildlife_selection_and_dismiss() {
+        use demiurge_core::{settlement::Settlement,settlement_snapshot,terrain_edits::TerrainEdits,
+            surface_region::{SurfaceRegion,REGION_SIDE},wildlife_grid::WildlifeGrid};
+        const W:i32=588;
+        const H:i32=1174;
+        let (sx,sy)=(242,242);
+        let mut terrain=TerrainEdits::new(4507);
+        for y in sy..sy+REGION_SIDE {
+            terrain.paint((sx..sx+REGION_SIDE).map(|x|(x,y)),Biome::Forest).unwrap();
+        }
+        let region=SurfaceRegion::new(&terrain,sx,sy).unwrap();
+        let (sx,sy)=region.origin();
+        let mut grid=WildlifeGrid::new(terrain.seed(),REGION_SIDE,REGION_SIDE,vec![20;1024]).unwrap();
+        let id=grid.spawn(Species::Grazer,14,12,42,|_,_|true).unwrap();
+        // An actor shares the Camp tile to verify Camp still wins there.
+        grid.spawn(Species::Grazer,11,12,42,|_,_|true).unwrap();
+        let camp=Settlement::found(&region,sx+11,sy+12).unwrap();
+        let saved=settlement_snapshot::snapshot(&terrain,&region,&grid,&camp).unwrap();
+        unsafe {
+            let world=dm_world_create();
+            assert_eq!(dm_world_restore(world,saved.as_ptr(),saved.len() as i32),1);
+            let projection=(&*world).viewport(W,H).unwrap();
+            let screen=|x:u16,y:u16| {
+                let wx=f32::from(x)-f32::from(projection.offset_x)+0.5;
+                let wy=f32::from(y)-f32::from(projection.offset_y)+0.5;
+                (wx.mul_add(projection.tile_pitch,projection.origin_x),wy.mul_add(projection.tile_pitch,projection.origin_y))
+            };
+            let tap=|x,y| { let (px,py)=screen(x,y); dm_world_tap(world,W,H,px,py) };
+            let survey=|| (&*world).emit_terrain_survey(W,H,&mut [[0.;16];200]);
+            let (blank_x,blank_y)=(sx+13,sy+13);
+            assert_eq!(tap(blank_x,blank_y),2);
+            assert!(survey()>0);
+            assert_eq!(tap(sx+11,sy+12),2);
+            assert!((&*world).camp_inspector_open());
+            assert!(!(&*world).wildlife_inspector_open());
+            assert_eq!(survey(),0);
+            assert_eq!(tap(blank_x,blank_y),0);
+            assert!((&*world).camp_inspector_open());
+            let mut panel=[[0.;16];crate::camp_panel::MAX_QUADS];
+            assert!((&*world).emit_camp_inspector(W,H,&mut panel)>0);
+            let p=panel[0];
+            assert_eq!(dm_world_tap(world,W,H,(p[0]+p[2])/2.,(p[1]+p[3])/2.),2);
+            assert!(!(&*world).camp_inspector_open());
+            assert_eq!(survey(),0);
+            assert_eq!(tap(sx+14,sy+12),2);
+            assert_eq!((&*world).inspected_wildlife().unwrap().0,id);
+            assert_eq!(tap(blank_x,blank_y),2,"first blank tap dismisses the existing animal");
+            assert!(!(&*world).wildlife_inspector_open());
+            assert_eq!(survey(),0);
+            assert_eq!(tap(blank_x,blank_y),2);
+            assert!(survey()>0);
+            assert_eq!((&*world).snapshot_edits().unwrap(),saved);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
     fn toolbar_tap_selects_before_map_tap_changes_atlas_ids() {
         const W: i32 = 588;
         const H: i32 = 1174;
@@ -1173,7 +1330,7 @@ mod tests {
             let before = packet.assume_init();
             let n = (before.cols * before.rows) as usize;
             let before_ids = core::slice::from_raw_parts(before.terrain, n).to_vec();
-            assert_eq!(dm_world_tap(view, W, H, 294.0, 500.0), 0);
+            assert_eq!(dm_world_tap(view, W, H, 294.0, 500.0), 2); // Pan survey is read-only.
             let lava_button = (0..H).rev().step_by(4).find_map(|y|
                 (0..W).step_by(4).find_map(|x| {
                     let (x, y) = (x as f32, y as f32);
