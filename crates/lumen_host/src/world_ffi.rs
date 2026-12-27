@@ -1365,6 +1365,106 @@ mod tests {
     }
 
     #[test]
+    fn prepared_shallow_forest_renews_one_real_ration_on_the_saved_fourth_step() {
+        use demiurge_core::{settlement::Settlement, settlement_snapshot::{self,MAX_WORLD_SNAPSHOT_BYTES},
+            surface_region::{SurfaceRegion,REGION_SIDE,REGION_TILES},
+            terrain_edits::TerrainEdits, wildlife_grid::WildlifeGrid};
+        const W:i32=588;
+        const H:i32=1174;
+        let (x,y)=(80u16,79u16); // Prepared low point, not Rain's 32 units.
+        let mut terrain=TerrainEdits::new(1);
+        for yy in 64..96 { terrain.paint((64..96).map(|xx|(xx,yy)),Biome::Sand).unwrap(); }
+        terrain.paint([(x,y)],Biome::Forest).unwrap();
+        let fixture=|depth| {
+            let mut lab=SurfaceRegion::new(&terrain,x,y).unwrap();
+            if depth!=0 { assert_eq!(lab.inject(x,y,SurfaceInput::Water,depth).unwrap().accepted,depth); }
+            let mut grid=WildlifeGrid::new(1,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+            let (ox,oy)=lab.origin();
+            assert!(grid.set_forage(x-ox,y-oy,3));
+            let camp=Settlement::found(&lab,x,y+1).unwrap();
+            settlement_snapshot::snapshot(&terrain,&lab,&grid,&camp).unwrap()
+        };
+        unsafe {
+            let save=|w:*mut WorldView| {
+                let mut b=vec![0;MAX_WORLD_SNAPSHOT_BYTES];
+                let n=dm_world_snapshot(w,b.as_mut_ptr(),b.len() as i32);
+                assert!(n>0);
+                b.truncate(n as usize);
+                assert!(b.starts_with(b"DME3"));
+                b
+            };
+            let open=|bytes:&[u8]| {
+                let w=dm_world_create();
+                assert_eq!(dm_world_restore(w,bytes.as_ptr(),bytes.len() as i32),1);
+                assert_eq!(save(w),bytes);
+                w
+            };
+            let choose=|w:*mut WorldView,tool| {
+                let (px,py)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(tool))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(w,W,H,px,py),2);
+            };
+            let hit=|w:*mut WorldView| {
+                let v=(&*w).viewport(W,H).unwrap();
+                let px=(f32::from(x-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x);
+                let py=(f32::from(y-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y);
+                assert_eq!(pick_world_tile(&v,W,H,px,py),Some((x,y)));
+                assert_eq!(dm_world_tap(w,W,H,px,py),3);
+            };
+            let read=|w:*mut WorldView| {
+                let r=settlement_snapshot::restore(&save(w)).unwrap();
+                let (lab,grid)=r.lab.experiment.unwrap();
+                (lab,grid,r.camp.unwrap())
+            };
+            let mut fuel=None;
+            for depth in [0,3,32] {
+                let first=open(&fixture(depth));
+                choose(first,terrain_toolbar::TOOL_STEP);
+                for _ in 0..3 { hit(first); }
+                let (before,grid,_)=read(first);
+                assert_eq!((before.tick_count(),before.tile(x,y).unwrap().water),(3,depth));
+                assert_eq!(grid.forage().iter().copied().sum::<u16>(),3);
+                if depth!=32 {
+                    choose(first,terrain_toolbar::TOOL_GRAZER);
+                    hit(first);
+                }
+                let before_step=save(first);
+                let reopened=open(&before_step);
+                if depth!=32 { choose(first,terrain_toolbar::TOOL_STEP); }
+                choose(reopened,terrain_toolbar::TOOL_STEP);
+                hit(first);
+                hit(reopened);
+                let (after,wild,camp)=read(first);
+                let tile=after.tile(x,y).unwrap();
+                assert_eq!((after.tick_count(),tile.water),(4,depth));
+                assert_eq!(tile.fuel,before.tile(x,y).unwrap().fuel);
+                assert_eq!(tile.fuel,*fuel.get_or_insert(tile.fuel));
+                let total=wild.forage().iter().copied().sum::<u16>();
+                if depth==32 {
+                    assert_eq!((total,wild.animals().len()),(3,0));
+                } else {
+                    let actor=wild.animals()[0];
+                    let eaten=if depth==3 {4} else {3};
+                    assert_eq!((total,wild.animals().len()),(0,1));
+                    assert_eq!((actor.id.0,actor.energy),(1,31+3*eaten));
+                    assert_eq!(wild.checkpoint().next_id,2);
+                }
+                assert!(camp.ledger().wood.balanced() && camp.ledger().food.balanced());
+                for _ in 0..3 {
+                    assert_eq!(save(first),save(reopened));
+                    hit(first);
+                    hit(reopened);
+                }
+                assert_eq!(save(first),save(reopened));
+                dm_world_destroy(reopened);
+                dm_world_destroy(first);
+            }
+        }
+    }
+
+    #[test]
     fn native_ignite_and_step_sends_a_grazer_to_safer_forage_and_replays_after_reload() {
         use demiurge_core::{lab_snapshot, surface_region::{REGION_SIDE,SurfaceRegion},
             terrain_edits::TerrainEdits, wildlife_grid::{AnimalId,WildlifeGrid}};
