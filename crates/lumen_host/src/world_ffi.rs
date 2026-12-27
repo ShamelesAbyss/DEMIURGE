@@ -2588,7 +2588,9 @@ mod tests {
             assert_eq!(wet_supply.food,CampSupply::SiteUnsafe);
             assert_eq!(wet_supply.wood,CampSupply::SiteUnsafe);
             let (wet_revision,wet_ids) = packet(world);
-            let material = |id| if crate::shoreline_atlas::is_shore(id) { crate::shoreline_atlas::SAND_ID } else { id };
+            let material = |id| if crate::shoreline_atlas::is_shore(id) { crate::shoreline_atlas::SAND_ID }
+                else if crate::shoreline_atlas::is_shallow_display(id) { crate::shoreline_atlas::SHALLOW_ID }
+                else { id };
             // Rain still changes exactly three underlying material IDs. The
             // adjacent sand may now acquire a wet presentation alias too.
             assert_eq!(wet_ids.iter().zip(&dry_ids).filter(|(a,b)| material(**a)!=material(**b)).count(),3);
@@ -2872,7 +2874,8 @@ mod tests {
             assert!(ids.iter().all(|id| (32..=40).contains(id)
                 || crate::terrain_atlas::FOREST_VARIANT_IDS.contains(id)
                 || crate::terrain_atlas::MEADOW_DISPLAY_IDS.contains(id)
-                || crate::terrain_atlas::FOREST_SAPLING_IDS.contains(id) || crate::shoreline_atlas::is_shore(*id)));
+                || crate::terrain_atlas::FOREST_SAPLING_IDS.contains(id) || crate::shoreline_atlas::is_shore(*id)
+                || crate::shoreline_atlas::is_shallow_display(*id)));
             assert!(ids.iter().any(|id| *id != ids[0]), "initial camera must show distinct biomes");
             assert!(core::slice::from_raw_parts(first.lights, n).iter().all(|x| *x == 15));
             let mut out = MaybeUninit::<DmWorldPacket>::uninit();

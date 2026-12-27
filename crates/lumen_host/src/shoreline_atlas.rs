@@ -1,9 +1,16 @@
-//! Native presentation-only wet sand on a real sand–shallow boundary.
-//! Hydraulic water tiles themselves remain exactly IDs 32 and 33.
+//! Wet sand and a depth shelf at actual post-surface material boundaries.
+//! Base climates and hydraulics retain IDs 32–34; only the display packet varies.
 
 use crate::{ATLAS_BYTES, ATLAS_HEIGHT, ATLAS_WIDTH, PADDING, STRIDE, TILE, terrain_atlas};
 
+const DEEP_ID: i16 = 32;
 pub(crate) const SAND_ID: i16 = 34;
+pub(crate) const SHELF_FIRST_ID: i16 = 120;
+pub(crate) const SHELF_LAST_ID: i16 = SHELF_FIRST_ID + 14;
+
+pub(crate) const fn is_shallow_display(id: i16) -> bool {
+    id == SHALLOW_ID || (id >= SHELF_FIRST_ID && id <= SHELF_LAST_ID)
+}
 pub(crate) const SHALLOW_ID: i16 = 33;
 pub const SHORE_ATLAS_FIRST_ID: i16 = 62;
 pub const SHORE_ATLAS_LAST_ID: i16 = 69;
@@ -80,18 +87,33 @@ fn joined_shade(x: usize, y: usize, mask: u8) -> [u8;3] {
     terrain_atlas::blend(joined,shade(x,y,nearest,0),((along-6)*85).clamp(0,255))
 }
 
+// Strongest real deep-water edge wins. Profiles line up along contiguous
+// straight banks; corner masks taper both faces without doubling darkness.
+fn shelf_shade(x: usize, y: usize, mask: u8) -> [u8;3] {
+    const WASH: [i32;12] = [246,234,218,201,181,156,127,98,68,42,22,8];
+    let distances = [y,TILE-1-x,TILE-1-y,x];
+    let d = (0..4).filter(|&i| mask & (1<<i) != 0)
+        .map(|i|distances[i]).min().expect("shelf mask has a deep side");
+    terrain_atlas::shelf_pigment(x,y,WASH.get(d).copied().unwrap_or(0))
+}
+
 pub(crate) fn compose(rgba: &mut [u8]) -> bool {
     if rgba.len()!=ATLAS_BYTES { return false; }
     let cols=ATLAS_WIDTH/STRIDE;
-    debug_assert!((JOINED_SHORE_LAST_ID as usize/cols+1)*STRIDE<=ATLAS_HEIGHT);
-    for id in (SHORE_ATLAS_FIRST_ID..=SHORE_ATLAS_LAST_ID).chain(JOINED_SHORE_FIRST_ID..=JOINED_SHORE_LAST_ID) {
+    debug_assert!((SHELF_LAST_ID as usize/cols+1)*STRIDE<=ATLAS_HEIGHT);
+    for id in (SHORE_ATLAS_FIRST_ID..=SHORE_ATLAS_LAST_ID)
+        .chain(JOINED_SHORE_FIRST_ID..=JOINED_SHORE_LAST_ID)
+        .chain(SHELF_FIRST_ID..=SHELF_LAST_ID)
+    {
         let x0=id as usize%cols*STRIDE;
         let y0=id as usize/cols*STRIDE;
         for ay in 0..STRIDE {
             for ax in 0..STRIDE {
                 let x=ax.saturating_sub(PADDING).min(TILE-1);
                 let y=ay.saturating_sub(PADDING).min(TILE-1);
-                let [r,g,b]=if id >= JOINED_SHORE_FIRST_ID {
+                let [r,g,b]=if id >= SHELF_FIRST_ID {
+                    shelf_shade(x,y,(id-SHELF_FIRST_ID+1) as u8)
+                } else if id >= JOINED_SHORE_FIRST_ID {
                     joined_shade(x,y,JOINED_MASKS[(id-JOINED_SHORE_FIRST_ID) as usize])
                 } else {
                     let n=(id-SHORE_ATLAS_FIRST_ID) as usize;
@@ -113,9 +135,9 @@ fn profile_seed(seed: u64,x: u16,y: u16) -> u64 {
 }
 
 /// The main slice contains final authoritative atlas IDs before presentation.
-/// Replace only sand that has an adjacent shallow tile. At viewport edges,
-/// `outside` must retrieve the same authoritative state as the main packet.
-/// Variants are written in place; neither they nor sand can satisfy SHALLOW_ID.
+/// Decorate sand alongside actual shallows, and shallows alongside actual deep
+/// water. Only boundary reads use `outside`, which must reflect the same surface
+/// state. A shelf still counts as shallow for sand; it never counts as deep.
 pub(crate) fn decorate(
     seed: u64,x0: u16,y0: u16,cols: u16,rows: u16,ids: &mut [i16],
     mut outside: impl FnMut(u16,u16)->Option<i16>,
@@ -124,14 +146,12 @@ pub(crate) fn decorate(
     let h=usize::from(rows);
     debug_assert!(w>0 && h>0 && ids.len()==w*h);
     for i in 0..ids.len() {
-        if ids[i]!=SAND_ID { continue; }
+        let is_sand = ids[i] == SAND_ID;
+        if !is_sand && ids[i] != SHALLOW_ID { continue; }
         let a=(i%w) as i16;
         let b=(i/w) as i16;
         let x=x0+a as u16;
         let y=y0+b as u16;
-        let n=profile_seed(seed,x,y);
-        let start=(n>>62) as usize;
-        let profile=((n>>61)&1) as i16;
         let mut mask=0u8;
         for (d,(dx,dy)) in DIRS.into_iter().enumerate() {
             let (col,row)=(a+dx,b+dy);
@@ -141,8 +161,21 @@ pub(crate) fn decorate(
                 x.checked_add_signed(dx).zip(y.checked_add_signed(dy))
                     .and_then(|(nx,ny)|outside(nx,ny))
             };
-            if neighbour==Some(SHALLOW_ID) { mask |= 1<<d; }
+            let border = if is_sand {
+                neighbour.is_some_and(is_shallow_display)
+            } else {
+                neighbour == Some(DEEP_ID)
+            };
+            if border { mask |= 1<<d; }
         }
+        if mask == 0 { continue; }
+        if !is_sand {
+            ids[i] = SHELF_FIRST_ID+i16::from(mask)-1;
+            continue;
+        }
+        let n=profile_seed(seed,x,y);
+        let start=(n>>62) as usize;
+        let profile=((n>>61)&1) as i16;
         if mask.count_ones() == 1 {
             // The old seed chose the shade profile. With one eligible side
             // its original scan order cannot affect the selected direction.
@@ -167,7 +200,7 @@ mod tests {
             for x in 0..ATLAS_WIDTH {
                 let o=(y*ATLAS_WIDTH+x)*4;
                 let k=(y/STRIDE*cols+x/STRIDE) as i16;
-                if is_shore(k) {
+                if is_shore(k) || (SHELF_FIRST_ID..=SHELF_LAST_ID).contains(&k) {
                     let tx=x/STRIDE*STRIDE + (x%STRIDE).clamp(PADDING,PADDING+TILE-1);
                     let ty=y/STRIDE*STRIDE + (y%STRIDE).clamp(PADDING,PADDING+TILE-1);
                     let p=(ty*ATLAS_WIDTH+tx)*4;
@@ -211,7 +244,10 @@ mod tests {
             let authority=complete;
             decorate(5,10,10,3,3,&mut complete,|_,_|None);
             assert_eq!(complete[4],JOINED_SHORE_FIRST_ID+index as i16);
-            for i in [0,1,2,3,5,6,7,8] { assert_eq!(complete[i],authority[i]); }
+            for i in [0,1,2,3,5,6,7,8] {
+                if authority[i]==SHALLOW_ID { assert!(is_shallow_display(complete[i])); }
+                else { assert_eq!(complete[i],authority[i]); }
+            }
             let mut clipped=[SAND_ID];
             decorate(5,11,11,1,1,&mut clipped,|x,y| {
                 Some(authority[usize::from(y-10)*3+usize::from(x-10)])
@@ -233,7 +269,63 @@ mod tests {
     }
 
     #[test]
-    fn coastline_only_decorates_sand_directly_touching_shallow_and_keeps_water_ids() {
+    fn shelf_claims_only_previously_unwritten_atlas_slots() {
+        let mut page=vec![173;ATLAS_BYTES];
+        assert!(terrain_atlas::compose_terrain_atlas(&mut page));
+        assert!(crate::surface_overlay::compose(&mut page));
+        assert!(crate::fauna_atlas::compose_fauna_atlas(&mut page));
+        assert!(crate::settlement_atlas::compose_settlement_atlas(&mut page));
+        let cols=ATLAS_WIDTH/STRIDE;
+        for id in SHELF_FIRST_ID..=SHELF_LAST_ID {
+            let x=id as usize%cols*STRIDE;
+            let y=id as usize/cols*STRIDE;
+            for row in y..y+STRIDE {
+                let p=(row*ATLAS_WIDTH+x)*4;
+                assert!(page[p..p+STRIDE*4].iter().all(|&v|v==173));
+            }
+        }
+    }
+
+    #[test]
+    fn shelf_reads_only_offscreen_boundaries_and_preserves_sand_wetness() {
+        let mut largest=[SHALLOW_ID;128*128];
+        let mut reads=0;
+        decorate(5,30,30,128,128,&mut largest,|_,_| { reads+=1; Some(SHALLOW_ID) });
+        assert_eq!(reads,4*128);
+        assert!(largest.iter().all(|&id|id==SHALLOW_ID));
+
+        // Sand and shelf meet with the shallow cell visited before the sand.
+        let mut row=[DEEP_ID,SHALLOW_ID,SAND_ID,40];
+        decorate(5,30,30,4,1,&mut row,|_,_|None);
+        assert_eq!(row[0],DEEP_ID);
+        assert_eq!(row[1],SHELF_FIRST_ID+7);
+        assert!(is_shore(row[2]));
+        assert_eq!(row[3],40);
+        let mut crop=[SHALLOW_ID,SAND_ID];
+        decorate(5,31,30,2,1,&mut crop,|x,y| (x==30 && y==30).then_some(DEEP_ID));
+        assert_eq!(crop,row[1..3]);
+    }
+
+    #[test]
+    fn shelf_gradients_near_deep_water_and_wrap_along_straight_banks() {
+        let delta=|a:[u8;3],b:[u8;3]| ->usize {
+            (0..3).map(|i|usize::from(a[i].abs_diff(b[i]))).sum()
+        };
+        for y in 0..TILE {
+            let near = shelf_shade(0,y,8);
+            let far = shelf_shade(TILE-1,y,8);
+            assert!(delta(near,terrain_atlas::shelf_pigment(0,y,255)) < 18);
+            assert_eq!(far,terrain_atlas::shelf_pigment(TILE-1,y,0));
+        }
+        let along = (0..TILE).map(|x|delta(shelf_shade(x,0,8),shelf_shade(x,TILE-1,8))).sum::<usize>();
+        assert!(along < TILE*12,"straight shelf wrap discontinuity: {along}");
+        // Adjacent north+west mask keeps its two gradient cross-sections.
+        assert_eq!(shelf_shade(3,15,9),shelf_shade(3,15,8));
+        assert_eq!(shelf_shade(15,3,9),shelf_shade(15,3,1));
+    }
+
+    #[test]
+    fn coastline_keeps_sand_and_water_without_eligible_neighbors_plain() {
         let x=36;
         let y=24;
         for d in 0..4 {

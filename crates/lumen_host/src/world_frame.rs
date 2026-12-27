@@ -857,7 +857,7 @@ impl WorldView {
                     }
                 }
             }
-            // Read the same post-Lab material when a shore neighbour is just
+            // Read the same post-Lab material when a shore/depth neighbour is just
             // outside the viewport; pan/zoom boundaries must not change style.
             let terrain_state = &self.terrain_state;
             let surface = self.surface.as_ref();
@@ -1438,6 +1438,35 @@ mod tests {
         let mut reopened=WorldView::new(9);
         assert!(reopened.restore_edits(&saved));
         assert_eq!(reopened.frame_for_viewport(p1).unwrap().terrain_ids,[edge]);
+    }
+
+    #[test]
+    fn shelf_follows_post_drain_depth_and_replays_in_a_smaller_view() {
+        use crate::shoreline_atlas::{SHELF_FIRST_ID,SHALLOW_ID};
+        let mut world=WorldView::new(4507);
+        let (x,y)=(244,244);
+        world.terrain_state.paint((y-2..=y+2).flat_map(|yy|(x-2..=x+3).map(move |xx|(xx,yy))),Biome::Grass).unwrap();
+        world.terrain_state.paint([(x,y)],Biome::Shallows).unwrap();
+        assert_eq!(world.rain_surface(x+1,y),Some(true));
+        for _ in 0..2 { assert_eq!(world.inject_surface(x+1,y,SurfaceInput::Water),Some(true)); }
+        let big=viewport(x-1,y-1,5,3,-3.,-2.);
+        let crop=viewport(x,y,1,1,0.,0.);
+        let before=world.snapshot_edits().unwrap();
+        let flood=world.frame_for_viewport(big).unwrap().terrain_ids.to_vec();
+        assert_eq!((flood[6],flood[7]),(SHELF_FIRST_ID+1,32));
+        assert_eq!(world.frame_for_viewport(crop).unwrap().terrain_ids,[flood[6]]);
+        assert_eq!(world.snapshot_edits().unwrap(),before);
+        assert!(world.drain_surface(x+1,y).unwrap().removed>0);
+        let drained=world.snapshot_edits().unwrap();
+        let wide=world.frame_for_viewport(big).unwrap().terrain_ids.to_vec();
+        assert_eq!(wide[6],SHALLOW_ID);
+        assert_ne!(wide[7],32);
+        assert_eq!(world.frame_for_viewport(crop).unwrap().terrain_ids,[SHALLOW_ID]);
+        assert_eq!(world.snapshot_edits().unwrap(),drained);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Shallows));
+        let mut reopened=WorldView::new(9);
+        assert!(reopened.restore_edits(&drained));
+        assert_eq!(reopened.frame_for_viewport(crop).unwrap().terrain_ids,[SHALLOW_ID]);
     }
 
     #[test]
