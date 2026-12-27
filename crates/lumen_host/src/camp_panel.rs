@@ -482,6 +482,13 @@ pub(crate) fn compose_supply(
         draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals, founder_gap, 0);
         0
     } else { population_change };
+    let founder_gap = if count.count > limit && founder_gap.is_some() {
+        // The preview is useful, but never at the cost of the original
+        // hazard/status, routes, or resource rows in a tight shared packet.
+        count.count = 0;
+        draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals, None, population_change);
+        None
+    } else { founder_gap };
     if count.count > limit { return 0; }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
     draw(&mut writer, population, houses, food, wood, status, traces, placement, growth_meals, founder_gap, population_change);
@@ -496,6 +503,22 @@ fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn founder_meals_never_evict_the_existing_compact_camp_card() {
+        use demiurge_core::settlement::{CampSupply::NoResidents, CampSupplyTraces};
+        let mut base = [[0.;16];MAX_QUADS];
+        let traces = Some(CampSupplyTraces {food:NoResidents,wood:NoResidents});
+        let n = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,None,0,&mut base);
+        let mut full = base;
+        let built = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(0),0,&mut full);
+        assert!(n > 0 && built > n && built <= MAX_QUADS);
+        let mut tight = [[-1.;16];MAX_QUADS];
+        let limited = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(0),0,&mut tight[..n]);
+        assert_eq!(limited,n);
+        assert_eq!(tight[..n],base[..n]);
+        assert_eq!(tight[n],[ -1.;16]);
+    }
 
     #[test]
     fn home_timber_caption_is_exact_and_has_no_build_prediction() {
