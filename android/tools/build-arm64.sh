@@ -107,7 +107,7 @@ esac
     fail 'this retired switch is only supported at the isolated-trial source revision'
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 42 --version-name 0.1.40-canopy-weave \
+    --version-code 43 --version-name 0.1.41-rainward \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
