@@ -52,7 +52,7 @@ The goal is a world that keeps changing when you look away, with a visual identi
 | **Named seeded worlds** | Generate a separate copy from a seed and inspect it before choosing to activate it. Opening **Previous World** is read-only; changing the active world requires confirmation. |
 | **Live settlements and wildlife** | Camps explain when food is more urgent than timber and can salvage reachable crops threatened by fire. A selected animal has a ground marker. |
 
-[Main source](https://github.com/ShamelesAbyss/DEMIURGE/commit/ccc5a0b4780ed96ad50b6a035e6c85d51b3629b4)
+[Clockwork source](https://github.com/ShamelesAbyss/DEMIURGE/commit/ccc5a0b4780ed96ad50b6a035e6c85d51b3629b4)
 passed **197 Rust tests** and hosted JVM, native packet and provenance checks.
 A separate native fixture generated a genuine First Life save, reopened it
 paused byte-for-byte, and matched the next simulation Step. These are host
@@ -69,6 +69,18 @@ DEMIURGE still owns gameplay state; neural inhabitants, the resident ledger,
 and multi-region authority are not active in this build. The
 [Omnisphere pilot](https://github.com/ShamelesAbyss/DEMIURGE/pull/58)
 is a separate host experiment, not a game mode.
+
+### After Clockwork · development source
+
+| Change | What you can do in current source |
+| :--- | :--- |
+| [Canopy Weave](https://github.com/ShamelesAbyss/DEMIURGE/pull/101) | Explore forests with softer tile seams and less repetitive canopy shapes. |
+| [Meteor aiming guide](https://github.com/ShamelesAbyss/DEMIURGE/pull/102) | See where to strike before and after opening a Surface Lab. |
+| [Timber Salvage](https://github.com/ShamelesAbyss/DEMIURGE/pull/103) | Watch settlers reroute to nearby timber threatened by fire, without increasing their harvest limit. |
+| [Wet Rations](https://github.com/ShamelesAbyss/DEMIURGE/pull/105) and [water outlines](https://github.com/ShamelesAbyss/DEMIURGE/pull/106) | See exactly where Rain or Drain changed water; a flooded camp can show a usable food route while timber work remains blocked. |
+| [Quench](https://github.com/ShamelesAbyss/DEMIURGE/pull/108) | Select the cyan **Q** and tap inside the Surface Lab to extinguish nearby flames without flooding the ground or advancing time. Fire can spread back. |
+
+These changes are not in the signed First Life download or the frozen Clockwork signing candidate. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is a reproducible unsigned checkpoint from an earlier source revision, not an installer. Host tests cover gameplay and save replay; these features have not been verified in a signed Android build.
 
 ## Build and verify
 
