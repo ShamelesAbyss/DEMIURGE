@@ -2,9 +2,10 @@
 import importlib.util
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 
 def load_checker():
@@ -87,6 +88,63 @@ class ShaderGate(unittest.TestCase):
         self.package(machine=b"\x3e\x00")
         with self.assertRaisesRegex(ValueError, "ARM64 ELF"):
             checker.verify(self.apk, self.root, VERSION, PIN)
+
+
+class ZipMemberModes(unittest.TestCase):
+    def test_reproducible_members_under_private_umask(self):
+        helper = Path(__file__).with_name("add-apk-members.sh").resolve()
+        members = {
+            "classes.dex": 0o644,
+            "lib/arm64-v8a/libdemiurge.so": 0o755,
+            "META-INF/LICENSE-EIDOLITH.txt": 0o644,
+            "META-INF/NOTICE-EIDOLITH.txt": 0o644,
+            "META-INF/EIDOLITH-DOWNSTREAM.json": 0o644,
+            "META-INF/EIDOLITH-FOREGROUND-PARTICLE.patch": 0o644,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archives = []
+            for label, mask in (("legacy", "022"), ("default", "022"), ("private", "077")):
+                parent = root / label
+                pkg = parent / "pkg"
+                pkg.mkdir(parents=True, mode=0o700)
+                unrelated = pkg / "private-scratch"
+                unrelated.touch(mode=0o600)
+                for name, mode in members.items():
+                    p = pkg / name
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(name.encode())
+                    p.chmod(mode & ~int(mask, 8))
+                archive = parent / "base.apk"
+                with ZipFile(archive, "w") as base:
+                    base.writestr(ZipInfo("AndroidManifest.xml"), b"manifest")
+                archive.chmod(0o644 & ~int(mask, 8))
+                if label == "legacy":
+                    subprocess.run(
+                        ["bash", "-c",
+                         'export LC_ALL=C TZ=UTC; touch -t 198001010000 -- "${@:2}"; '
+                         'zip -q -X -0 "$1" "${@:2}"', "test", str(archive), *members],
+                        cwd=pkg, check=True,
+                    )
+                else:
+                    subprocess.run(
+                        ["bash", "-c", 'umask "$1"; bash "$2" "$3" "$4"', "test",
+                         mask, str(helper), str(pkg), str(archive)], check=True,
+                    )
+                self.assertEqual(pkg.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(unrelated.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(archive.stat().st_mode & 0o777, 0o644 & ~int(mask, 8))
+                with ZipFile(archive) as apk:
+                    self.assertEqual(apk.namelist(), ["AndroidManifest.xml", *members])
+                    self.assertEqual(apk.read("AndroidManifest.xml"), b"manifest")
+                    for name, mode in members.items():
+                        info = apk.getinfo(name)
+                        self.assertEqual((info.external_attr >> 16) & 0o777, mode)
+                        self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+                        self.assertEqual(apk.read(name), name.encode())
+                archives.append(archive.read_bytes())
+            self.assertEqual(archives[0], archives[1])
+            self.assertEqual(archives[1], archives[2])
 
 
 if __name__ == "__main__":

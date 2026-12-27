@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Build the owner-private native Android development candidate. Never signs or uploads.
 set -euo pipefail
-umask 022
 export LC_ALL=C TZ=UTC
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -113,9 +112,7 @@ cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
 printf 'EIDOLITH AION v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
-touch -t 198001010000 "$STAGE/pkg/classes.dex" "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so" \
-    "$STAGE/pkg/META-INF/"*
-(cd "$STAGE/pkg" && zip -q -X -0 "$STAGE/base.apk" classes.dex lib/arm64-v8a/libdemiurge.so META-INF/*.txt META-INF/EIDOLITH-DOWNSTREAM.json META-INF/EIDOLITH-FOREGROUND-PARTICLE.patch)
+bash "$ROOT/android/tools/add-apk-members.sh" "$STAGE/pkg" "$STAGE/base.apk"
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/base.apk" "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 "$BUILD_TOOLS/zipalign" -c -P 16 4 "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 unzip -tq "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
