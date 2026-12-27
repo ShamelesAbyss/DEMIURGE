@@ -1208,6 +1208,84 @@ mod tests {
     }
 
     #[test]
+    fn native_ignite_and_step_sends_a_grazer_to_safer_forage_and_replays_after_reload() {
+        use demiurge_core::{lab_snapshot, surface_region::{REGION_SIDE,SurfaceRegion},
+            terrain_edits::TerrainEdits, wildlife_grid::{AnimalId,WildlifeGrid}};
+        const W:i32=800;
+        const H:i32=800;
+        let (x,y)=(264_u16,264_u16);
+        let mut terrain=TerrainEdits::new(901);
+        terrain.paint((y-3..=y+3).flat_map(|yy|(x-3..=x+3).map(move|xx|(xx,yy))),Biome::Grass).unwrap();
+        terrain.paint([(x+2,y),(x+3,y)],Biome::Forest).unwrap();
+        let surface=SurfaceRegion::new(&terrain,x,y).unwrap();
+        let (ox,oy)=surface.origin();
+        let (lx,ly)=(x-ox,y-oy);
+        let side=usize::from(REGION_SIDE);
+        let mut food=vec![0;side*side];
+        food[usize::from(ly)*side+usize::from(lx+1)]=14;
+        food[usize::from(ly)*side+usize::from(lx-1)]=8;
+        let mut fauna=WildlifeGrid::new(terrain.seed(),REGION_SIDE,REGION_SIDE,food).unwrap();
+        let id=fauna.spawn(Species::Grazer,lx,ly,32,|_,_|true).unwrap();
+        assert_eq!(id,AnimalId(1));
+        let initial=lab_snapshot::snapshot(&terrain,&surface,&fauna).unwrap();
+
+        unsafe {
+            let restore=|bytes:&[u8]| {
+                let view=dm_world_create();
+                assert_eq!(dm_world_restore(view,bytes.as_ptr(),bytes.len() as i32),1);
+                assert_eq!((&*view).snapshot_edits().as_deref(),Some(bytes));
+                view
+            };
+            let touch=|world:*mut WorldView,x:u16,y:u16| {
+                let v=(&*world).viewport(W,H).unwrap();
+                let px=(f32::from(x-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x);
+                let py=(f32::from(y-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y);
+                assert_eq!(pick_world_tile(&v,W,H,px,py),Some((x,y)));
+                dm_world_tap(world,W,H,px,py)
+            };
+            let choose=|world:*mut WorldView,tool| {
+                let (px,py)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(tool))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(world,W,H,px,py),2);
+            };
+            let quiet=restore(&initial);
+            let fire=restore(&initial);
+            choose(fire,terrain_toolbar::TOOL_IGNITE);
+            assert_eq!(touch(fire,x+3,y),3);
+            let lit=(&*fire).snapshot_edits().unwrap();
+            let replay=restore(&lit);
+            for view in [quiet,fire,replay] {
+                choose(view,terrain_toolbar::TOOL_STEP);
+                assert_eq!(touch(view,x,y),3);
+            }
+            let report=|view:*const WorldView| {
+                let d=lab_snapshot::restore(&(&*view).snapshot_edits().unwrap()).unwrap();
+                let (lab,grid)=d.experiment.unwrap();
+                let actor=grid.animals().iter().find(|a|a.id==id).unwrap();
+                (lab,(ox+actor.x,oy+actor.y), actor.energy)
+            };
+            let (heated,safe,energy)=report(fire);
+            assert!(heated.tile(x+2,y).unwrap().burning);
+            assert!(!heated.tile(x+1,y).unwrap().burning); // Tempting forage is still legal.
+            assert_eq!(report(quiet).1,(x+1,y));
+            assert_eq!(safe,(x-1,y));
+            assert_eq!(energy,report(quiet).2); // Both ate the same bounded ration.
+            assert_eq!((&*replay).snapshot_edits(),(&*fire).snapshot_edits());
+            let sprite=|view:*const WorldView| {
+                let mut q=[[0f32;16];1]; let mut flags=[0;1];
+                assert_eq!((&*view).emit_wildlife(W,H,&mut q,&mut flags),1);
+                assert_eq!(flags[0],crate::fauna_quad::FAUNA_QUAD_FLAG);
+                q[0]
+            };
+            let v=(&*fire).viewport(W,H).unwrap();
+            assert!((sprite(quiet)[0]-sprite(fire)[0]-2.*v.tile_pitch).abs()<1.);
+            for view in [quiet,fire,replay] { dm_world_destroy(view); }
+        }
+    }
+
+    #[test]
     fn pan_tap_native_inspection_follows_id_after_movement_and_compaction() {
         use demiurge_core::{lab_snapshot, surface_region::{REGION_SIDE,SurfaceRegion},
             terrain_edits::TerrainEdits, wildlife_grid::{AnimalId,WildlifeGrid}};

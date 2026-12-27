@@ -137,7 +137,8 @@ impl RegionWildlife {
     pub fn step(&mut self, region: &SurfaceRegion) -> Option<WildlifeTick> {
         if region.origin() != self.origin { return None; }
         let origin = self.origin;
-        let result = self.grid.step(|x,y| passable(origin,region,x,y))?;
+        let result = self.grid.step_with_heat(|x,y| passable(origin,region,x,y),
+            |x,y| region.tile(origin.0+x,origin.1+y).is_some_and(|tile| tile.burning || tile.lava > 0))?;
         self.update_display();
         Some(result)
     }
