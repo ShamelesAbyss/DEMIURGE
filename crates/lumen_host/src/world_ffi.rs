@@ -3203,6 +3203,42 @@ mod tests {
             assert_eq!((&*world).observatory_tab(), crate::observatory_panel::ObservatoryTab::Overview);
             assert!((&*world).observatory_citizen().is_none());
 
+            // Content actually emitted to DMR2 must stay clear of the
+            // toolbar in either posture, and the visible economy tab
+            // must hit through the public native tap path.
+            for (w, h) in [(288, 220), (320, 240), (2076, 2152), (2152, 2076)] {
+                use crate::observatory_panel::{
+                    ObservatoryHit, ObservatoryTab, hit_settlement_observatory,
+                };
+                let mut expected = vec![[0.0; 16]; crate::observatory_panel::MAX_OBSERVATORY_QUADS];
+                let card_len = (&*world).emit_observatory(w, h, &mut expected);
+                assert!(card_len > 0);
+                let toolbar_top = terrain_toolbar::panel_top_y(w, h).unwrap() as f32;
+                assert!(expected[..card_len].iter().all(|q| q[3] <= toolbar_top - 4.0));
+                let mut quads = vec![[0.0f32; 16]; 2048];
+                let mut flags = vec![0; 2048];
+                let n = dm_world_scene_v2(world, w, h, quads.as_mut_ptr().cast(),
+                    flags.as_mut_ptr(), 2048, core::ptr::null_mut()) as usize;
+                assert!(n >= card_len);
+                assert_eq!(&quads[n - card_len..n], &expected[..card_len]);
+                assert!(flags[n - card_len..n].iter().all(|flag|
+                    *flag == crate::titanheart_budget::QUAD_FLAG_CRITICAL));
+
+                for tab in [ObservatoryTab::Econ, ObservatoryTab::Overview] {
+                    let (x, y) = (8..toolbar_top as i32).find_map(|y| {
+                        (0..w).find_map(|x| {
+                            let p = (x as f32 + 0.5, y as f32 + 0.5);
+                            (hit_settlement_observatory(w, h, p.0, p.1, true)
+                                == Some(ObservatoryHit::SwitchTab(tab))).then_some(p)
+                        })
+                    }).expect("visible tab");
+                    assert_eq!(terrain_toolbar::hit(w, h, x, y), None);
+                    let _ = dm_world_tap(world, w, h, x, y);
+                    assert_eq!((&*world).observatory_tab(), tab);
+                    assert_eq!(snap(world), two);
+                }
+            }
+
             let step_arm = dm_world_create();
             assert_eq!(dm_world_restore(step_arm, two.as_ptr(), two.len() as i32), 1);
             for w in [world, step_arm] {
