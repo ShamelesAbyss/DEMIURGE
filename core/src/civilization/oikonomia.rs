@@ -798,10 +798,11 @@ fn step_trader(
     if civ.inhabitants[idx].goal == ActionGoal::TradeReturn {
         if cx.abs_diff(site.0) + cy.abs_diff(site.1) <= 1 {
             if let (Some(kind), amt) = (civ.inhabitants[idx].carry.kind, civ.inhabitants[idx].carry.amount) {
-                if let Some(s) = civ.polis.get_mut(sid) {
-                    let stored = s.deposit(kind, u32::from(amt));
-                    s.stats.trade_in = s.stats.trade_in.saturating_add(stored);
-                }
+                let Some(s) = civ.polis.get_mut(sid) else { return; };
+                let amount = u32::from(amt);
+                if s.storage_room(kind) < amount { return; }
+                let stored = s.deposit(kind, amount);
+                s.stats.trade_in = s.stats.trade_in.saturating_add(stored);
             }
             civ.inhabitants[idx].carry.clear();
             civ.inhabitants[idx].goal = ActionGoal::Idle;
@@ -863,39 +864,35 @@ fn step_trader(
 
     if civ.inhabitants[idx].goal == ActionGoal::TradeOutbound {
         if cx.abs_diff(target_site.0) + cy.abs_diff(target_site.1) <= 1 {
-            // Deliver outbound goods and load fair return surplus if available.
-            let mut returned_kind = None;
-            let mut returned_amt = 0u32;
+            // Wait for room for the whole delivery. A caravan has only one
+            // cargo slot, so never replace a rejected remainder with return goods.
             let delivered_amt = u32::from(civ.inhabitants[idx].carry.amount);
-            if let Some(k) = civ.inhabitants[idx].carry.kind {
-                if let Some(dst) = civ.polis.get_mut(target_sid) {
-                    let stored = dst.deposit(k, delivered_amt);
-                    dst.stats.trade_in = dst.stats.trade_in.saturating_add(stored);
-                    // Fair exchange: return a complementary surplus commodity.
-                    if k != ResourceKind::Food && dst.inventory.food > u32::from(dst.population_count) * 4 + 4 {
-                        returned_amt = dst.inventory.take(ResourceKind::Food, 3);
-                        returned_kind = Some(ResourceKind::Food);
-                    } else if k != ResourceKind::Stone && dst.inventory.stone >= 4 {
-                        returned_amt = dst.inventory.take(ResourceKind::Stone, 3);
-                        returned_kind = Some(ResourceKind::Stone);
-                    } else if k != ResourceKind::Wood && dst.inventory.wood >= 6 {
-                        returned_amt = dst.inventory.take(ResourceKind::Wood, 3);
-                        returned_kind = Some(ResourceKind::Wood);
-                    }
-                    if returned_amt > 0 {
-                        dst.stats.trade_out = dst.stats.trade_out.saturating_add(returned_amt);
-                    }
-                }
-            }
+            let Some(k) = civ.inhabitants[idx].carry.kind else { return; };
+            let Some(dst) = civ.polis.get_mut(target_sid) else { return; };
+            if delivered_amt == 0 || dst.storage_room(k) < delivered_amt { return; }
+            let stored = dst.deposit(k, delivered_amt);
+            dst.stats.trade_in = dst.stats.trade_in.saturating_add(stored);
+            // Fair exchange starts only after a committed delivery.
+            let (returned_kind, returned_amt) =
+                if k != ResourceKind::Food && dst.inventory.food > u32::from(dst.population_count) * 4 + 4 {
+                    (Some(ResourceKind::Food), dst.inventory.take(ResourceKind::Food, 3))
+                } else if k != ResourceKind::Stone && dst.inventory.stone >= 4 {
+                    (Some(ResourceKind::Stone), dst.inventory.take(ResourceKind::Stone, 3))
+                } else if k != ResourceKind::Wood && dst.inventory.wood >= 6 {
+                    (Some(ResourceKind::Wood), dst.inventory.take(ResourceKind::Wood, 3))
+                } else {
+                    (None, 0)
+                };
+            dst.stats.trade_out = dst.stats.trade_out.saturating_add(returned_amt);
             civ.inhabitants[idx].carry.kind = returned_kind;
             civ.inhabitants[idx].carry.amount = returned_amt as u16;
             civ.inhabitants[idx].goal = ActionGoal::TradeReturn;
             civ.inhabitants[idx].memories.remember(MemoryBank::TradeRoute, target_site.0, target_site.1, 60, tick);
 
             let pair = civ.diplomacy.ensure(sid, target_sid);
-            pair.trade_volume = pair.trade_volume.saturating_add(delivered_amt + returned_amt);
+            pair.trade_volume = pair.trade_volume.saturating_add(stored + returned_amt);
             pair.adjust_trust(4);
-            civ.chronicle.record(tick, EventKind::TradeCompleted, Some(sid), Some(target_sid), Some(civ.inhabitants[idx].id), delivered_amt);
+            civ.chronicle.record(tick, EventKind::TradeCompleted, Some(sid), Some(target_sid), Some(civ.inhabitants[idx].id), stored);
         } else if let Some((nx, ny)) = next_step_towards(surface, bridges, (cx, cy), target_site, bfs_budget) {
             move_citizen(&mut civ.inhabitants[idx], nx, ny);
             civ.ledger.record_traffic(surface, nx, ny);
