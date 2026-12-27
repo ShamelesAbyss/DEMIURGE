@@ -2,6 +2,8 @@
 //! Base climates and hydraulics retain IDs 32–34; only the display packet varies.
 
 use crate::{ATLAS_BYTES, ATLAS_HEIGHT, ATLAS_WIDTH, PADDING, STRIDE, TILE, terrain_atlas};
+use crate::surface_overlay::{COOLED_STONE_ID, EMBER_FAULT_FIRST};
+const LAVA_ID: i16 = 40;
 
 const DEEP_ID: i16 = 32;
 pub(crate) const SAND_ID: i16 = 34;
@@ -136,8 +138,9 @@ fn profile_seed(seed: u64,x: u16,y: u16) -> u64 {
 
 /// The main slice contains final authoritative atlas IDs before presentation.
 /// Decorate sand alongside actual shallows, and shallows alongside actual deep
-/// water. Only boundary reads use `outside`, which must reflect the same surface
-/// state. A shelf still counts as shallow for sand; it never counts as deep.
+/// water, and cooled basalt alongside lava. Only boundary reads use `outside`,
+/// which must reflect the same surface state. A shelf still counts as shallow
+/// for sand; it never counts as deep.
 pub(crate) fn decorate(
     seed: u64,x0: u16,y0: u16,cols: u16,rows: u16,ids: &mut [i16],
     mut outside: impl FnMut(u16,u16)->Option<i16>,
@@ -147,7 +150,8 @@ pub(crate) fn decorate(
     debug_assert!(w>0 && h>0 && ids.len()==w*h);
     for i in 0..ids.len() {
         let is_sand = ids[i] == SAND_ID;
-        if !is_sand && ids[i] != SHALLOW_ID { continue; }
+        let is_crust = ids[i] == COOLED_STONE_ID;
+        if !is_sand && !is_crust && ids[i] != SHALLOW_ID { continue; }
         let a=(i%w) as i16;
         let b=(i/w) as i16;
         let x=x0+a as u16;
@@ -163,6 +167,8 @@ pub(crate) fn decorate(
             };
             let border = if is_sand {
                 neighbour.is_some_and(is_shallow_display)
+            } else if is_crust {
+                neighbour == Some(LAVA_ID)
             } else {
                 neighbour == Some(DEEP_ID)
             };
@@ -170,7 +176,7 @@ pub(crate) fn decorate(
         }
         if mask == 0 { continue; }
         if !is_sand {
-            ids[i] = SHELF_FIRST_ID+i16::from(mask)-1;
+            ids[i] = (if is_crust { EMBER_FAULT_FIRST } else { SHELF_FIRST_ID }) + i16::from(mask)-1;
             continue;
         }
         let n=profile_seed(seed,x,y);
@@ -304,6 +310,31 @@ mod tests {
         let mut crop=[SHALLOW_ID,SAND_ID];
         decorate(5,31,30,2,1,&mut crop,|x,y| (x==30 && y==30).then_some(DEEP_ID));
         assert_eq!(crop,row[1..3]);
+    }
+
+    #[test]
+    fn fault_respects_only_real_lava_and_same_world_neighborhood() {
+        use crate::surface_overlay::{ASH_ID,FIRE_ID,FIRE_DISPLAY_IDS,is_crust_display};
+        let mut inert=[FIRE_ID, ASH_ID, FIRE_DISPLAY_IDS[2], 35, 39, LAVA_ID];
+        let old=inert;
+        decorate(7,45,46,6,1,&mut inert,|_,_|panic!("no surface edge to inspect"));
+        assert_eq!(inert,old);
+        let mut full=[COOLED_STONE_ID;128*128];
+        let mut read=0;
+        decorate(7,45,46,128,128,&mut full,|_,_|{read+=1;Some(FIRE_ID)});
+        assert_eq!(read,512);
+        assert!(full.iter().all(|&id|id==COOLED_STONE_ID));
+
+        let mut strip=[LAVA_ID,COOLED_STONE_ID,FIRE_ID,COOLED_STONE_ID,ASH_ID];
+        decorate(7,45,46,5,1,&mut strip,|_,_|None);
+        assert_eq!(strip,[LAVA_ID,EMBER_FAULT_FIRST+7,FIRE_ID,COOLED_STONE_ID,ASH_ID]);
+        let mut crop=[COOLED_STONE_ID];
+        decorate(7,46,46,1,1,&mut crop,|x,y|(x==45 && y==46).then_some(LAVA_ID));
+        assert_eq!(crop,[strip[1]]);
+        assert!(is_crust_display(crop[0]));
+        let mut next=[COOLED_STONE_ID;2];
+        decorate(7,45,46,2,1,&mut next,|_,_|None);
+        assert_eq!(next,[COOLED_STONE_ID;2],"last molten side cooled away");
     }
 
     #[test]

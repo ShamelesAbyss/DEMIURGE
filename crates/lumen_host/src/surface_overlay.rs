@@ -8,6 +8,15 @@ pub const ASH_ID: i16 = 42;
 pub const ASH_DISPLAY_IDS: [i16; 4] = [ASH_ID, 91, 92, 93];
 pub const COOLED_STONE_ID: i16 = 43;
 
+// Display-only cooled basalt aliases. These do not imply a temperature.
+pub(crate) const EMBER_FAULT_FIRST: i16 = 136;
+pub(crate) const EMBER_FAULT_LAST: i16 = EMBER_FAULT_FIRST + 14;
+
+#[cfg(test)]
+pub(crate) const fn is_crust_display(id: i16) -> bool {
+    id == COOLED_STONE_ID || (id >= EMBER_FAULT_FIRST && id <= EMBER_FAULT_LAST)
+}
+
 pub fn visible_tile(base: &SurfaceTile, now: &SurfaceTile) -> Option<i16> {
     if now.burning { return Some(FIRE_ID); }
     if now.lava > 0 && (now.lava != base.lava || now.water != base.water) {
@@ -109,6 +118,39 @@ fn quench_crust(x: usize, y: usize, grain: u8) -> [u8;4] {
     [color[0],color[1],color[2],255]
 }
 
+/// A glassy lip and broken copper fractures on the cool side of a mapped
+/// lava boundary. Uniformly indexed at startup, with no flicker or emission.
+fn ember_fault(x: usize, y: usize, grain: u8, mask: u8) -> [u8;4] {
+    const WARM: [i32;8] = [102,126,111,84,63,44,24,10];
+    let base=quench_crust(x,y,grain);
+    let depths=[y,23-x,23-y,x];
+    let best=(0..4).filter(|&i|mask&(1<<i)!=0).map(|i|depths[i]).min().expect("nonempty fault mask");
+    let Some(&warm)=WARM.get(best) else { return base; };
+    let plate=[base[0],base[1],base[2]];
+    let glass=blend(plate,[31,24,27],(96-best as i32*23).max(0));
+    let mut color=blend(glass,[118,59,39],warm);
+    // Evaluate the strongest eligible cut so adjacent masks share their lip
+    // without a double-bright corner. Both tangent fields wrap at 24 px.
+    let mut fracture=0;
+    for (i,&distance) in depths.iter().enumerate() {
+        if mask&(1<<i)==0 || distance>5 { continue; }
+        let along=if i%2==0 {x} else {y};
+        // The crack phase and amplitude agree at both visible ends of a
+        // straight bank, even when warm fractures cross a repeated tile edge.
+        let tangent=if along==23 {0} else {along};
+        let phase=field(tangent,0,8,0x2f78);
+        let grain_field=field(tangent,distance,6,0x7744);
+        let depth=1+(phase/51) as usize;
+        if distance==depth && grain_field>81 {
+            fracture=fracture.max((102+(grain_field-81)/2).min(179));
+        } else if distance==depth+1 && grain_field>148 {
+            fracture=fracture.max(42);
+        }
+    }
+    color=blend(color,[234,139,61],fracture);
+    [color[0],color[1],color[2],255]
+}
+
 /// A bank of wind-leaning tongues over a dark, irregular bed of embers.
 /// Atlas synthesis uses only integer coordinates; this is not a new flame tick.
 fn wildfire(x: usize, y: usize, grain: u8, v: usize) -> [u8; 4] {
@@ -153,13 +195,13 @@ fn wildfire(x: usize, y: usize, grain: u8, v: usize) -> [u8; 4] {
     [c[0],c[1],c[2],255]
 }
 
-/// Patterned opaque texture cells for burning, ash and cooled lava. The
+/// Patterned opaque texture cells for burning, ash and cooled lava edges. The
 /// normal biome painter's footprints and all other atlas space are untouched.
 pub fn compose(rgba: &mut [u8]) -> bool {
     const W: usize = 448;
     const H: usize = 420;
     if rgba.len() != W * H * 4 { return false; }
-    for id in [FIRE_ID, ASH_ID, COOLED_STONE_ID, 91, 92, 93].into_iter().chain(FIRE_DISPLAY_IDS) {
+    for id in [FIRE_ID, ASH_ID, COOLED_STONE_ID, 91, 92, 93].into_iter().chain(FIRE_DISPLAY_IDS).chain(EMBER_FAULT_FIRST..=EMBER_FAULT_LAST) {
         let idu = id as usize;
         let ox = idu % 16 * 28;
         let oy = idu / 16 * 28;
@@ -175,6 +217,7 @@ pub fn compose(rgba: &mut [u8]) -> bool {
                     ASH_ID => ash_ground(x,y,grain),
                     COOLED_STONE_ID => quench_crust(x,y,grain),
                     91..=93 => ash_scrub(x,y,grain,(id - 91) as usize),
+                    EMBER_FAULT_FIRST..=EMBER_FAULT_LAST => ember_fault(x,y,grain,(id-EMBER_FAULT_FIRST+1) as u8),
                     _ => wildfire(x,y,grain,(id-FIRE_DISPLAY_IDS[0]) as usize),
                 };
                 let offset = ((oy + ay) * W + ox + ax) * 4;
@@ -229,6 +272,55 @@ mod tests {
                 }
             }
             assert!(values.into_iter().filter(|&x| x).count() >= 24);
+        }
+    }
+
+    #[test]
+    fn ember_fault_owns_unused_slots_keeps_quiet_far_side_and_extrudes_edges() {
+        let mut page=vec![0x6d;448*420*4];
+        assert!(crate::terrain_atlas::compose_terrain_atlas(&mut page));
+        assert!(crate::fauna_atlas::compose_fauna_atlas(&mut page));
+        assert!(crate::settlement_atlas::compose_settlement_atlas(&mut page));
+        assert!(crate::shoreline_atlas::compose(&mut page));
+        let offset=|id:i16,x:usize,y:usize| ((id as usize/16*28+y)*448+id as usize%16*28+x)*4;
+        for id in EMBER_FAULT_FIRST..=EMBER_FAULT_LAST { for x in 0..28 { for y in 0..28 {
+            let p=offset(id,x,y);
+            assert_eq!(&page[p..p+4],&[0x6d;4]);
+        }}}
+        assert!(compose(&mut page));
+        for id in EMBER_FAULT_FIRST..=EMBER_FAULT_LAST { for x in 0..28 { for y in 0..28 {
+            let p=offset(id,x,y);
+            let q=offset(id,x.clamp(2,25),y.clamp(2,25));
+            assert_eq!(&page[p..p+4],&page[q..q+4]);
+            assert_eq!(page[p+3],255);
+            if (10..=17).contains(&x) && (10..=17).contains(&y) {
+                let cold=offset(COOLED_STONE_ID,x,y);
+                assert_eq!(&page[p..p+4],&page[cold..cold+4]);
+            }
+        }}}
+        // A genuinely copper fracture exists on every single cardinal edge.
+        for mask in [1,2,4,8] {
+            let id=EMBER_FAULT_FIRST+mask-1;
+            assert!((2..26).any(|y|(2..26).any(|x| {
+                let p=offset(id,x,y);
+                i16::from(page[p])-i16::from(page[p+2])>36
+            })));
+        }
+        // The overlay must not sharpen the native crust's tangential jump.
+        // Sample all four straight banks, including the nearly flat east edge.
+        for (d,mask) in [1,2,4,8].into_iter().enumerate() {
+            let jump=|id| (0..8).map(|q| {
+                let (x,y,xx,yy)=match d {
+                    0=>(0,q,23,q), 1=>(23-q,0,23-q,23),
+                    2=>(0,23-q,23,23-q), _=>(q,0,q,23),
+                };
+                let a=offset(id,x+2,y+2);
+                let b=offset(id,xx+2,yy+2);
+                (0..3).map(|i|usize::from(page[a+i].abs_diff(page[b+i]))).sum::<usize>()
+            }).sum::<usize>();
+            let heated=jump(EMBER_FAULT_FIRST+mask-1);
+            let plain=jump(COOLED_STONE_ID);
+            assert!(heated<=plain+8,"fault sharpened bank {d}: {heated}>{plain}");
         }
     }
 
