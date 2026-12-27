@@ -1,0 +1,101 @@
+name: Android ARM64 static verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm64-static:
+    if: github.repository_id == '1511897599' && toJSON(github.event.repository.private) == 'false' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact dispatched commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify unsigned ARM64 packaging (no artifact upload)
+        run: |
+          set -euo pipefail
+          umask 077
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 must be present on the runner}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?runner Android SDK is missing}}"
+          export ANDROID_SDK_ROOT="$sdk"
+          export ANDROID_NDK_ROOT="$sdk/ndk/27.2.12479018"
+          export ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$sdk/cmdline-tools/12.0/bin/sdkmanager"
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$sdk" --channel=0 \
+            'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' </dev/null
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup target add --toolchain 1.100.1 aarch64-linux-android
+          export RUSTUP_TOOLCHAIN=1.100.1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          work="$(mktemp -d "${RUNNER_TEMP:?}/demiurge-android-verify.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export EIDOLITH_ROOT="$work/engine" DEMIURGE_ANDROID_OUT="$work/out"
+          pin=2fd856309ec4ab59da8cbd4d62896404790d1c62
+          git init -q "$EIDOLITH_ROOT"
+          git -C "$EIDOLITH_ROOT" fetch --depth=1 --no-tags https://github.com/ShamelesAbyss/EIDOLITH.git "$pin"
+          git -C "$EIDOLITH_ROOT" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$EIDOLITH_ROOT" rev-parse HEAD)" = "$pin"
+          bash android/tools/build-arm64.sh
+          apk="$DEMIURGE_ANDROID_OUT/Demiurge-wildlife-arm64-unsigned.apk"
+          bt="$ANDROID_BUILD_TOOLS"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/aapt2" dump badging "$apk" > "$work/badging"
+          grep -q "^package: name='com.shamelessabyss.demiurge' versionCode='[1-9][0-9]*'" "$work/badging"
+          grep -Fxq "native-code: 'arm64-v8a'" "$work/badging"
+          if grep -q '^application-debuggable' "$work/badging"; then
+            echo 'Unexpected debuggable APK.' >&2
+            exit 1
+          fi
+          python3 - "$apk" <<'PY'
+          from pathlib import Path
+          import struct
+          import sys
+          from zipfile import ZipFile, ZIP_STORED
+
+          apk = Path(sys.argv[1])
+          with ZipFile(apk) as z:
+              assert len(z.namelist()) == len(set(z.namelist())), "duplicate ZIP member"
+              assert not any(n.upper().startswith("META-INF/") and
+                             n.upper().endswith((".RSA", ".DSA", ".EC", ".SF"))
+                             for n in z.namelist()), "unexpected JAR signature"
+              with apk.open("rb") as f:
+                  f.seek(z.start_dir - 16)
+                  assert f.read(16) != b"APK Sig Block 42", "unexpected APK signature block"
+              path = "lib/arm64-v8a/libdemiurge.so"
+              assert z.getinfo(path).compress_type == ZIP_STORED
+              elf = z.read(path)
+          assert elf[:6] == b"\x7fELF\x02\x01"
+          assert struct.unpack_from("<H", elf, 18)[0] == 183
+          off = struct.unpack_from("<Q", elf, 32)[0]
+          size, count = struct.unpack_from("<HH", elf, 54)
+          assert size == 56 and off + size * count <= len(elf)
+          loads = 0
+          for i in range(count):
+              typ, flags, offset, vaddr, paddr, filesz, memsz, align = struct.unpack_from(
+                  "<IIQQQQQQ", elf, off + size * i)
+              if typ == 1:
+                  assert align >= 16384 and (vaddr - offset) % 16384 == 0, "ELF PT_LOAD alignment"
+                  loads += 1
+          assert loads, "no ELF PT_LOAD segments"
+          PY
+          digest="$(sha256sum "$apk" | cut -d' ' -f1)"
+          {
+            echo '### Unsigned Android ARM64 static verification passed'
+            printf 'Source: `%s` · EIDOLITH: `%s`\n\n' "$GITHUB_SHA" "$pin"
+            printf 'APK SHA-256: `%s`\n\n' "$digest"
+            echo 'SDK 35, ARM64, non-debug, unsigned, 16 KiB ZIP and ELF alignment, and pinned native shader provenance.'
+            echo 'No upload, release, signing, installation, or device verification.'
+          } >> "$GITHUB_STEP_SUMMARY"
