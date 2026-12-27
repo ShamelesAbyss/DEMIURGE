@@ -423,7 +423,7 @@ pub(crate) fn compose_wildlife(
 /// base biome, never from an atlas decoration ID.
 pub(crate) fn compose_survey(
     width: i32, height: i32, x: u16, y: u16, biome: demiurge_core::biome_field::Biome,
-    water: Option<u16>, out: &mut [[f32;16]],
+    water: Option<u16>, elevation: Option<u8>, out: &mut [[f32;16]],
 ) -> usize {
     use demiurge_core::biome_field::Biome;
     let Some(l) = Layout::new(width, height, SURVEY_H) else { return 0; };
@@ -438,28 +438,46 @@ pub(crate) fn compose_survey(
         Biome::Snow => b"SNOW",
         Biome::Lava => b"LAVA",
     };
-    let draw = |w: &mut Writer<'_>| {
+    let draw = |w: &mut Writer<'_>, elevation: Option<u8>| {
         let (right,bottom) = l.pt(CELLS_W, SURVEY_H);
         w.quad([l.x,l.y,right,bottom],BORDER);
         w.quad([l.x+1,l.y+1,right-1,bottom-1],PANEL);
         w.word(4,2,b"BASE BIOME",LABEL);
         w.word(46,2,label,VALUE);
-        w.cells(4,9,80,1,[0.22,0.27,0.28,1.0]);
-        w.word(4,12,b"X",LABEL);
-        w.number(19,12,x);
-        w.word(24,12,b"Y",LABEL);
-        w.number(39,12,y);
-        if let Some(water) = water {
-            w.word(44,12,b"WATER",TOOL_HINT);
-            w.number(84,12,water);
+        if let (Some(water),Some(elevation)) = (water,elevation) {
+            w.word(4,8,b"X",LABEL);
+            w.number(19,8,x);
+            w.word(24,8,b"Y",LABEL);
+            w.number(39,8,y);
+            w.word(44,8,b"WATER",TOOL_HINT);
+            w.number(84,8,water);
+            w.word(4,14,b"ELEV",LABEL);
+            w.number(39,14,u16::from(elevation));
         } else {
-            w.word(44,12,b"OUT OF LAB",LABEL);
+            w.cells(4,9,80,1,[0.22,0.27,0.28,1.0]);
+            w.word(4,12,b"X",LABEL);
+            w.number(19,12,x);
+            w.word(24,12,b"Y",LABEL);
+            w.number(39,12,y);
+            if let Some(water) = water {
+                w.word(44,12,b"WATER",TOOL_HINT);
+                w.number(84,12,water);
+            } else {
+                w.word(44,12,b"OUT OF LAB",LABEL);
+            }
         }
     };
     let mut count = Writer { layout:l, out:None, count:0 };
-    draw(&mut count);
-    if count.count>MAX_SURVEY_QUADS || count.count>out.len() { return 0; }
-    draw(&mut Writer { layout:l, out:Some(out), count:0 });
+    let cap = MAX_SURVEY_QUADS.min(out.len());
+    let mut shown = elevation.filter(|_| water.is_some());
+    draw(&mut count,shown);
+    if shown.is_some() && count.count>cap {
+        shown = None;
+        count.count = 0;
+        draw(&mut count,shown);
+    }
+    if count.count>cap { return 0; }
+    draw(&mut Writer { layout:l, out:Some(out), count:0 },shown);
     count.count
 }
 
@@ -643,7 +661,7 @@ mod tests {
             let mut quads=[[0.;16];MAX_SURVEY_QUADS];
             for biome in [DeepOcean,Shallows,Sand,Grass,Forest,Hills,Mountain,Snow,Lava] {
                 for water in [None,Some(0),Some(u16::MAX)] {
-                    let n=compose_survey(w,h,488,488,biome,water,&mut quads);
+                    let n=compose_survey(w,h,488,488,biome,water,None,&mut quads);
                     assert!(n>0 && n<=MAX_SURVEY_QUADS);
                     assert_eq!(quads[..n].iter().any(|q| q[8..12]==TOOL_HINT),water.is_some());
                     let p=quads[0];
@@ -653,7 +671,7 @@ mod tests {
                 }
             }
             let mut too_short=[[77.;16];40];
-            assert_eq!(compose_survey(w,h,1,2,Forest,Some(4),&mut too_short),0);
+            assert_eq!(compose_survey(w,h,1,2,Forest,Some(4),Some(88),&mut too_short),0);
             assert_eq!(too_short,[[77.;16];40]);
         }
     }
