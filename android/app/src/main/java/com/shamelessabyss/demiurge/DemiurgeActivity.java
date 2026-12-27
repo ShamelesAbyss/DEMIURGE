@@ -153,7 +153,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean posted;
     private boolean submitNeeded;
     private boolean proofPending;
-    private boolean centerLabDrawQueued;
+    private final WorldControlRefresh controlRefresh = new WorldControlRefresh();
     private boolean tapSceneReady;
     private boolean blockedTouchStream;
     private final WorldGestureGate worldGesture = new WorldGestureGate();
@@ -229,8 +229,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                 + " generation=" + generation + " count=" + count
                                 + " (not panel timing or pixel proof)");
                     }
-                    if (centerLabDrawQueued) {
-                        centerLabDrawQueued = false;
+                    if (controlRefresh.consumeQueued()) {
                         requestDraw();
                         return;
                     }
@@ -309,6 +308,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return false;
                         }
                         float x = event.getX() * surfaceScaleX(), y = event.getY() * surfaceScaleY();
+                        boolean wasSowArmed = sowMode(host, isolated, -1, 0, 0) == 1;
                         int result = isolated ? IsolatedNative.worldTap(host, width, height, x, y)
                                 : tapWorld(host, x, y);
                         worldEvidence.onTapReceipt(result);
@@ -404,11 +404,13 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                         }
                         if (result == 5) {
-                            if (WorldBackupInspector.needsCompactWorldActions(measuredFileRowHeight)) {
-                                openCompactWorldActions();
-                            } else {
-                                chooseBackupDestination();
-                            }
+                            controlRefresh.beforeFiles(wasSowArmed, () -> refreshWorldControls(true), () -> {
+                                if (WorldBackupInspector.needsCompactWorldActions(measuredFileRowHeight)) {
+                                    openCompactWorldActions();
+                                } else {
+                                    chooseBackupDestination();
+                                }
+                            });
                             return true;
                         }
                         if (result == 4) {
@@ -420,8 +422,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             flushWorldSave();
                         }
                         if (result > 0) {
-                            describeRenderer(rendererDescription);
-                            requestDraw();
+                            if (wasSowArmed) refreshWorldControls(true);
+                            else {
+                                describeRenderer(rendererDescription);
+                                requestDraw();
+                            }
                         }
                         return result > 0;
                     }
@@ -684,8 +689,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         dialog.dismiss();
                         // Don't replace an in-flight isolated proof. The next armed
                         // surface also requests a fresh frame after dialog focus returns.
-                        if (isolated && proofPending && drawable()) centerLabDrawQueued = true;
-                        else requestDraw();
+                        refreshWorldControls(false);
                     }
                 }
             });
@@ -707,9 +711,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             ? "Sow armed. Tap one safe grass or forest tile inside the Lab. Pan cancels."
                             : sow == -3 ? "There’s no room for the Sow indicator. Try a taller view."
                             : "Select Step and tap the map to open a Surface Lab first.";
-                    describeRenderer(rendererDescription);
+                    if (sow == 1) refreshWorldControls(true);
                     Toast.makeText(this, guide, Toast.LENGTH_LONG).show();
-                    requestDraw();
                 }).setNegativeButton("Close", null).show();
     }
 
@@ -1564,6 +1567,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         if (host != 0 && !retirementBlocked) describeRenderer("DEMIURGE world surface unavailable");
     }
 
+    private void refreshWorldControls(boolean describe) {
+        if (describe) describeRenderer(rendererDescription);
+        controlRefresh.request(drawable(), isolated && proofPending, this::requestDraw);
+    }
+
     private void requestDraw() { requestDraw(false); }
 
     private void requestDraw(boolean simulationOnly) {
@@ -1652,7 +1660,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void cancelFrames() {
-        centerLabDrawQueued = false;
+        controlRefresh.clear();
         stopSimulationPump();
         invalidateWorldGesture();
         simulationDirty = false;

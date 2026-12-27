@@ -1546,6 +1546,16 @@ mod tests {
                 assert_eq!(dm_world_tap(w,W,H,hx,hy),0);
                 assert_eq!(save(w),initial);
                 assert_eq!(dm_world_sow_mode(w,-1,W,H),1);
+                let (fx,fy)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(terrain_toolbar::ACTION_BACKUP))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(w,W,H,fx,fy),5);
+                assert_eq!(dm_world_sow_mode(w,-1,W,H),0);
+                assert!(!after_draw(w,&mut quads,&mut flags));
+                assert_ne!(hit(w,x,y),8);
+                assert_eq!(save(w),initial);
+                assert_eq!(dm_world_sow_mode(w,1,W,H),1);
                 choose(w,0); // Same selected Pan still cancels the separate armed mode.
                 assert_eq!(dm_world_sow_mode(w,-1,W,H),0);
                 assert_eq!(dm_world_sow_mode(w,1,W,H),1);
