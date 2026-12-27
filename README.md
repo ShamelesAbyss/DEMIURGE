@@ -6,7 +6,7 @@
 
 **Shape a world. See what lives.**
 
-DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. Rust owns the simulation and EIDOLITH draws the world through native Vulkan. The signed First Life download uses **v0.4.0 LEVIATHAN**; current development source has moved its renderer to **v0.5.0 NOOSPHERE**.
+DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. Rust owns the simulation and EIDOLITH draws the world through native Vulkan. The signed First Life download uses **v0.4.0 LEVIATHAN**; current development source pins its Vulkan renderer to **v0.6.0 AION**.
 
 **First Life is the first playable release, not the finished civilization simulator.** Genesis Ascendant is the work to take it from one active patch of terrain to an evolving world.
 
@@ -39,7 +39,7 @@ The goal is a world that keeps changing when you look away, with a visual identi
 | **Omnisphere · World-scale simulation** | Persistent regions, cross-chunk water and migration, and deterministic updates off-camera. Larger maps and populations earn their place through benchmarks. |
 | **Anthropos · The Awakening of Minds** | Distinct inhabitants with local senses, needs, memory, and compact, adaptive neural controllers written in Rust. The planned **Neural Observatory** will show their actual activations and decisions. Deterministic game rules still own movement, resources, and saves. |
 | **Aesthera · Procedural art** | Less repetitive forests, distinct ash and basalt, more organic edges, readable settlements, and animation driven by what the simulation actually does. |
-| **Titanheart · NOOSPHERE integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
+| **Titanheart · AION integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
 | **Divinity · Interface and worlds** | A coherent game UI, more legible controls, safe confirmed restore, and eventually multiple worlds without silently overwriting a save. |
 
 ### Clockwork · on main, not in the First Life download
@@ -64,7 +64,7 @@ Static packaging verified the exact NOOSPHERE renderer/shader provenance and
 the only signed download. No current-build Android pixels, physical Fold
 behavior or performance have been measured.
 
-The new pin builds EIDOLITH's LUMEN renderer from the official release.
+This Clockwork checkpoint builds the NOOSPHERE LUMEN renderer from its official release.
 DEMIURGE still owns gameplay state; neural inhabitants, the resident ledger,
 and multi-region authority are not active in this build. The
 [Omnisphere pilot](https://github.com/ShamelesAbyss/DEMIURGE/pull/58)
@@ -83,9 +83,15 @@ is a separate host experiment, not a game mode.
 
 These changes are not in the signed First Life download or the frozen Clockwork signing candidate. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is a reproducible unsigned checkpoint from an earlier source revision, not an installer. Host tests cover gameplay and save replay; these features have not been verified in a signed Android build.
 
+### AION · renderer upgrade on main
+
+[Android build 44](https://github.com/ShamelesAbyss/DEMIURGE/pull/111) compiles the released AION Vulkan renderer and its exact bundled shaders. The unsigned ARM64 package passed the native and alignment checks, and the archived First Life world reopened and replayed its next Step exactly in the host test. No signed Android or physical Fold test has been run for this build.
+
+DEMIURGE still owns its simulation and saves. The renderer pin does not turn on AION's new population, streaming, scheduling, or other simulation modules, and the presence of new shader code does not activate new effects by itself.
+
 ## Build and verify
 
-- **Engine:** [EIDOLITH v0.5.0 · NOOSPHERE](https://github.com/ShamelesAbyss/EIDOLITH/tree/8be5e885e94770352b965be508c9e097e6425de0) on main; First Life remains on the separately verified LEVIATHAN release
+- **Engine:** [EIDOLITH v0.6.0 · AION](https://github.com/ShamelesAbyss/EIDOLITH/tree/2fd856309ec4ab59da8cbd4d62896404790d1c62) on main; First Life remains on the separately verified LEVIATHAN release
 - **Runtime:** Rust owns world state and simulation; C++17 and JNI connect the Android host to the native Vulkan renderer. The package verifies the pinned LUMEN II shaders and a narrow, documented foreground-particle patch.
 - **Art:** The game generates its terrain and sprites in code. See the [nine-biome art plan](docs/OBJECTIVE.md#nine-biome-art-plan). This README’s banner and release capture are documentation, not game assets.
 
