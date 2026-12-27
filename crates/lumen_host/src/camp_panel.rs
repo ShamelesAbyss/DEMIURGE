@@ -256,7 +256,7 @@ fn shelter_site(condition: CampCondition, houses: u8) -> (&'static [u8], [f32; 4
 }
 
 fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
-    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition, growth_meals: Option<u16>, population_change: i8) {
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition, growth_meals: Option<u16>, founder_gap: Option<u16>, population_change: i8) {
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, CAMP_H);
     w.quad([l.x, l.y, right, bottom], BORDER);
@@ -312,7 +312,14 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
     if let Some(missing) = deficit { w.number(84, 35, missing); }
     let (site, site_color) = shelter_site(placement, houses);
     w.word(4, 42, site, site_color);
-    if let Some(required) = growth_meals {
+    if let Some(gap) = founder_gap {
+        if gap == 0 {
+            w.word(44, 42, b"CAMP READY", SAFE);
+        } else {
+            w.word(44, 42, b"MEAL GAP", HAZARD);
+            w.number(84, 42, gap);
+        }
+    } else if let Some(required) = growth_meals {
         let gap = required.saturating_sub(food);
         if gap == 0 {
             w.word(44, 42, b"FOOD SET", SAFE);
@@ -458,6 +465,7 @@ pub(crate) fn compose_supply(
     traces: Option<demiurge_core::settlement::CampSupplyTraces>,
     placement: CampCondition,
     growth_meals: Option<u16>,
+    founder_gap: Option<u16>,
     population_change: i8,
     out: &mut [[f32; 16]],
 ) -> usize {
@@ -465,29 +473,52 @@ pub(crate) fn compose_supply(
         return 0;
     };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals, population_change);
+    draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals, founder_gap, population_change);
     let limit = MAX_QUADS.min(out.len());
     let population_change = if count.count > limit && population_change != 0 {
         // Keep warnings and resource data even when the shared packet has
         // room for the original card but not the optional tick badge.
         count.count = 0;
-        draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals, 0);
+        draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals, founder_gap, 0);
         0
     } else { population_change };
+    let founder_gap = if count.count > limit && founder_gap.is_some() {
+        // The preview is useful, but never at the cost of the original
+        // hazard/status, routes, or resource rows in a tight shared packet.
+        count.count = 0;
+        draw(&mut count, population, houses, food, wood, status, traces, placement, growth_meals, None, population_change);
+        None
+    } else { founder_gap };
     if count.count > limit { return 0; }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw(&mut writer, population, houses, food, wood, status, traces, placement, growth_meals, population_change);
+    draw(&mut writer, population, houses, food, wood, status, traces, placement, growth_meals, founder_gap, population_change);
     writer.count
 }
 
 #[cfg(test)]
 fn compose(width: i32, height: i32, population: u8, houses: u8, food: u16, wood: u16, status: &[u8], out: &mut [[f32; 16]]) -> usize {
-    compose_supply(width, height, population, houses, food, wood, status, None, CampCondition::Safe, None, 0, out)
+    compose_supply(width, height, population, houses, food, wood, status, None, CampCondition::Safe, None, None, 0, out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn founder_meals_never_evict_the_existing_compact_camp_card() {
+        use demiurge_core::settlement::{CampSupply::NoResidents, CampSupplyTraces};
+        let mut base = [[0.;16];MAX_QUADS];
+        let traces = Some(CampSupplyTraces {food:NoResidents,wood:NoResidents});
+        let n = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,None,0,&mut base);
+        let mut full = base;
+        let built = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(0),0,&mut full);
+        assert!(n > 0 && built > n && built <= MAX_QUADS);
+        let mut tight = [[-1.;16];MAX_QUADS];
+        let limited = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(0),0,&mut tight[..n]);
+        assert_eq!(limited,n);
+        assert_eq!(tight[..n],base[..n]);
+        assert_eq!(tight[n],[ -1.;16]);
+    }
 
     #[test]
     fn home_timber_caption_is_exact_and_has_no_build_prediction() {
@@ -532,7 +563,7 @@ mod tests {
                 for a in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
                     for b in [FloodCut, SupplyCut, NoStock, SiteUnsafe] {
                         let n=compose_supply(288,220,population,houses,196,10,status,
-                            Some(CampSupplyTraces {food:a,wood:b}),placement,Some(24),-2,&mut out);
+                            Some(CampSupplyTraces {food:a,wood:b}),placement,Some(24),None,-2,&mut out);
                         assert!(n > 0 && n <= MAX_QUADS);
                     }
                 }
@@ -666,7 +697,7 @@ mod tests {
         let mut quads = [[0.;16];MAX_QUADS];
         for a in options {
             for b in options {
-                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),CampCondition::Safe,Some(24),1,&mut quads);
+                let count=compose_supply(288,220,8,3,196,196,b"CAMP SAFE",Some(CampSupplyTraces {food:a,wood:b}),CampCondition::Safe,Some(24),None,1,&mut quads);
                 assert!(count>100 && count <= MAX_QUADS);
                 let panel=quads[0];
                 assert!(quads[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
@@ -687,7 +718,7 @@ mod tests {
         }
         for (width,height) in [(288,220),(320,640),(1076,1635),(2076,2152),(2400,320)] {
             let mut out = [[0.;16]; MAX_QUADS];
-            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,CampCondition::Safe,Some(24),-8,&mut out);
+            let size = compose_supply(width,height,188,188,58_888,58_888,b"CAMP SAFE",wet,CampCondition::Safe,Some(24),None,-8,&mut out);
             assert!(size > 0 && size <= MAX_QUADS);
             let panel = out[0];
             let layout = Layout::new(width,height,CAMP_H).unwrap();
