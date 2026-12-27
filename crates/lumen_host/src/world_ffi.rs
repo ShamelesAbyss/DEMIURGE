@@ -141,7 +141,7 @@ fn map_brush(radius: u8) -> Brush {
 /// the Rain footprint accepts no more water, -9 for no ignition, 6 for
 /// a Meteor strike, -10 for a Meteor outside the Lab, -11 for a Meteor
 /// without capacity or new fuel, -13 when a palette stroke overlaps the
-/// active Lab, or 0 for other no-ops.
+/// active Lab, 7 to announce Quench selection, -14 for Quench on a fire-free target, or 0 for other no-ops.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -162,7 +162,9 @@ pub unsafe extern "C" fn dm_world_tap(
         if tool == Some(terrain_toolbar::ACTION_TIME) {
             return if world.cycle_clock() { 4 } else { -3 };
         }
-        return if tool.is_some_and(|t| world.select_tool(t)) { 2 } else { 0 };
+        return if tool.is_some_and(|t| world.select_tool(t)) {
+            if tool == Some(terrain_toolbar::TOOL_QUENCH) { 7 } else { 2 }
+        } else { 0 };
     }
     // The guide isn't a target: never strike through the on-screen prompt.
     if visible_tool == terrain_toolbar::TOOL_METEOR
@@ -218,6 +220,7 @@ pub unsafe extern "C" fn dm_world_tap(
     let weather_change = match tool {
         terrain_toolbar::TOOL_RAIN => Some((world.rain_surface(x, y), -8)),
         terrain_toolbar::TOOL_IGNITE => Some((world.inject_surface(x, y, SurfaceInput::Ignite), -9)),
+        terrain_toolbar::TOOL_QUENCH => Some((world.quench_surface(x,y), -14)),
         _ => None,
     };
     if let Some((changed, no_effect)) = weather_change {
@@ -603,6 +606,55 @@ mod tests {
         assert_eq!(inspect(&payload[..last], &mut untouched), 0);
         assert_eq!(inspect(&payload, &mut untouched[..length]), 0);
         assert_eq!(untouched, [0x55u8; 256]);
+    }
+
+    #[test]
+    fn quench_native_toolbar_tap_reopens_and_replays() {
+        use demiurge_core::{lab_snapshot, terrain_edits::TerrainEdits};
+        let (w,h)=(588,1174);
+        let tap=(294.,587.);
+        let mut edits = TerrainEdits::new(4507);
+        edits.paint((254..=258).flat_map(|y|(254..=258).map(move|x|(x,y))),Biome::Forest).unwrap();
+        let initial=edits.snapshot();
+        unsafe {
+            let world=dm_world_create();
+            assert_eq!(dm_world_restore(world,initial.as_ptr(),initial.len() as i32),1);
+            let choose=|world,tool| {
+                let p=(0..h).rev().step_by(3).find_map(|y|(0..w).step_by(3).find_map(|x|
+                    (terrain_toolbar::hit(w,h,x as f32,y as f32)==Some(Some(tool)))
+                        .then_some((x as f32,y as f32)))).unwrap();
+                let code=if tool==terrain_toolbar::TOOL_QUENCH {7} else {2};
+                assert_eq!(dm_world_tap(world,w,h,p.0,p.1),code);
+            };
+            let hit=|world|dm_world_tap(world,w,h,tap.0,tap.1);
+            choose(world,terrain_toolbar::TOOL_QUENCH);
+            assert_eq!(hit(world),-4);
+            assert_eq!((&*world).snapshot_edits().unwrap(),initial);
+            choose(world,terrain_toolbar::TOOL_STEP);
+            assert_eq!(hit(world),3);
+            choose(world,terrain_toolbar::TOOL_IGNITE);
+            assert_eq!(hit(world),3);
+            let burning=(&*world).snapshot_edits().unwrap();
+            let (old_lab,_)=lab_snapshot::restore(&burning).unwrap().experiment.unwrap();
+            assert!(old_lab.tile(256,256).unwrap().burning);
+            choose(world,terrain_toolbar::TOOL_QUENCH);
+            assert_eq!(hit(world),3);
+            let quenched=(&*world).snapshot_edits().unwrap();
+            let (new_lab,_)=lab_snapshot::restore(&quenched).unwrap().experiment.unwrap();
+            let mut expected=*old_lab.tile(256,256).unwrap();
+            expected.burning=false;
+            assert_eq!(*new_lab.tile(256,256).unwrap(),expected);
+            assert_eq!(new_lab.tick_count(),old_lab.tick_count());
+            assert_eq!(hit(world),-14);
+            assert_eq!((&*world).snapshot_edits().unwrap(),quenched);
+            let reopened=dm_world_create();
+            assert_eq!(dm_world_restore(reopened,quenched.as_ptr(),quenched.len() as i32),1);
+            assert_eq!((&*reopened).snapshot_edits().unwrap(),quenched);
+            for p in [world,reopened] { choose(p,terrain_toolbar::TOOL_STEP); assert_eq!(hit(p),3); }
+            assert_eq!((&*world).snapshot_edits(),(&*reopened).snapshot_edits());
+            dm_world_destroy(reopened);
+            dm_world_destroy(world);
+        }
     }
 
     #[test]

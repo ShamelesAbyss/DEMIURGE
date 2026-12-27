@@ -314,6 +314,19 @@ impl SurfaceRegion {
         Some(receipt)
     }
 
+    /// Extinguish burning cells in the clipped radius-one cross. No energy,
+    /// fuel, fluid, or clock changes; later fire can spread back normally.
+    pub fn quench(&mut self, x: u16, y: u16) -> Option<u8> {
+        self.local(x,y)?;
+        let mut changed = 0;
+        for cell in Self::water_brush().tiles(Tile { x,y }).expect("bounded center") {
+            if let Some((lx,ly)) = self.local(cell.x,cell.y) {
+                changed += u8::from(self.grid.extinguish(lx,ly).expect("valid local cell"));
+            }
+        }
+        Some(changed)
+    }
+
     /// Impact the selected tile and attempt ignition of its four cardinal
     /// neighbors. Existing fuel, water and lava-capacity rules still apply.
     /// This changes no elevation and consumes no simulation tick.
@@ -357,6 +370,31 @@ impl SurfaceRegion {
 mod tests {
     use super::*;
     use crate::{lab_snapshot, surface_dynamics::FLUID_CAPACITY, wildlife_grid::WildlifeGrid};
+
+    #[test]
+    fn quench_changes_only_flames_and_fire_can_spread_back_next_tick() {
+        let mut world = TerrainEdits::new(1);
+        world.paint((78..=83).flat_map(|y|(78..=83).map(move|x|(x,y))), Biome::Forest).unwrap();
+        let mut lab = SurfaceRegion::new(&world,80,80).unwrap();
+        for (x,y) in [(80,80),(81,80),(82,80),(81,81)] {
+            assert_eq!(lab.inject(x,y,SurfaceInput::Ignite,1).unwrap().accepted,1);
+        }
+        let before = lab.clone();
+        assert_eq!(lab.quench(63,80),None);
+        assert_eq!(lab,before);
+        assert_eq!(lab.quench(80,80),Some(2));
+        assert_eq!(lab.quench(80,80),Some(0));
+        assert_eq!(lab.tick_count(),0);
+        for y in 64..96 {
+            for x in 64..96 {
+                let mut expected = *before.tile(x,y).unwrap();
+                if (x,y)==(80,80) || (x,y)==(81,80) { expected.burning=false; }
+                assert_eq!(*lab.tile(x,y).unwrap(),expected);
+            }
+        }
+        lab.step(Weather::default()).unwrap();
+        assert!(lab.tile(81,80).unwrap().burning);
+    }
 
     #[test]
     fn aligned_seeded_patch_keeps_exact_original_raster() {

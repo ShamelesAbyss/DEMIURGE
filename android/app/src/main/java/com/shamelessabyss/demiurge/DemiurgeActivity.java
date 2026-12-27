@@ -43,7 +43,7 @@ import org.json.JSONObject;
 public final class DemiurgeActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DEMIURGE";
     private static final String WORLD_DESCRIPTION =
-            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup, Drain. Paint radius appears when Water, Forest or Lava is selected; it does not change Surface Lab fluid inputs.";
+            "DEMIURGE world surface. Bottom toolbar: Pan, Water, Forest, Lava, Step, Grazer, Prowler, Time, Rain, Ignite, Camp, Backup, Drain, Meteor, Quench. Paint radius appears when Water, Forest or Lava is selected; it does not change Surface Lab fluid inputs.";
     private static final int REQUEST_BACKUP = 1009;
     private static final int REQUEST_INSPECT_BACKUP = 1010;
     private static final String INSPECT_PICKER_OPEN = "demiurge.inspect_picker_open";
@@ -330,7 +330,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             } else {
                                 String warning = result == -3
                                         ? "Choose Step and tap the map to start a Surface Lab."
-                                        : "Rain, Ignite, and Drain only work inside the amber Lab boundary.";
+                                        : "Rain, Ignite, Drain, and Quench only work inside the amber Lab boundary.";
                                 Toast.makeText(DemiurgeActivity.this, warning, Toast.LENGTH_SHORT).show();
                             }
                             return true;
@@ -362,6 +362,15 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     : "No new fire. Ignite needs dry fuel that isn't already burning.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
+                        }
+                        if (result == -14) {
+                            Toast.makeText(DemiurgeActivity.this, "No fire in this Quench area.", Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                        if (result == 7) {
+                            Toast.makeText(DemiurgeActivity.this,
+                                    "Quench selected. Tap inside the Lab to put out nearby flames. Fire can spread back.",
+                                    Toast.LENGTH_LONG).show();
                         }
                         if (result == -10 || result == -11) {
                             Toast.makeText(DemiurgeActivity.this, result == -10
