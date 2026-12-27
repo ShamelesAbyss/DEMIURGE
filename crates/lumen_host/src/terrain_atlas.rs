@@ -312,25 +312,21 @@ fn coastal_deep(x: usize, y: usize, grain: i32) -> Color {
 }
 
 fn coastal_shallow(x: usize, y: usize, grain: i32) -> Color {
-    const CELLS: [(i32,i32);7] = [(2,3),(10,1),(18,5),(5,12),(14,13),(21,16),(8,21)];
-    let (mut first,mut second)=(i32::MAX,i32::MAX);
-    for (cx,cy) in CELLS {
-        let dx=(x as i32-cx+12).rem_euclid(24)-12;
-        let dy=(y as i32-cy+12).rem_euclid(24)-12;
-        let d=dx*dx+dy*dy;
-        if d<first { second=first; first=d; }
-        else if d<second { second=d; }
-    }
-    let tide=field(x,y,8,915);
-    let sediment=field(x,y,6,992);
-    let paint=blend([28,107,120],[81,166,150],(2*tide+sediment)/3+(grain-128)/20);
-    let delta=second-first;
-    // A broken refracted seam revealing the bottom, not surface foam.
-    if delta<=5 && tide>103 {
-        blend(paint,[154,208,171],(61-5*delta+(tide-103)/4).min(83))
-    } else if delta<=13 {
-        blend(paint,[124,189,166],(14-delta)*3)
-    } else { paint }
+    // Break the cellular highlight lattice into long, low crests. Everything
+    // is toroidal at 24 px; this is pigment, not fluid direction or animation.
+    let tide = field(x,y,8,915);
+    let bed = field(x,y,12,992);
+    let wash = blend([35,109,123],[77,165,148],
+        (tide+bed*3)/4 + 22 + (grain-128)/38);
+    let flow = field(x,0,8,1272);
+    let drift = flow/8 - 16;
+    let arc = (y as i32*8 + drift - 11).rem_euclid(96);
+    let distance = arc.min(96-arc);
+    let gaps = field(x,y,6,1307);
+    let crest = ((18-distance).max(0) * (gaps-78).max(0) / 53).min(46);
+    let trough = ((20-(distance-25).abs()).max(0) * (156-bed).max(0) / 115).min(22);
+    let paint = blend(wash,[29,104,122],trough);
+    blend(paint,[139,199,172],crest)
 }
 
 fn coastal_sand(x: usize,y: usize,grain: i32) -> Color {
@@ -527,6 +523,28 @@ mod tests {
         let mut out = vec![0; 4 * WIDTH * HEIGHT];
         assert!(compose_terrain_atlas(&mut out));
         out
+    }
+
+    #[test]
+    fn shallow_ribbons_keep_undertow_without_high_contrast_cells() {
+        let page=atlas();
+        let delta=|a:&[u8],b:&[u8]| -> usize {
+            (0..3).map(|i|usize::from(a[i].abs_diff(b[i]))).sum()
+        };
+        let mut sum=0;
+        let mut peak=0;
+        let mut green=(255,0);
+        for y in 0..24 { for x in 0..24 {
+            let p=tile_sample(&page,33,x+2,y+2);
+            green=(green.0.min(p[1]),green.1.max(p[1]));
+            for (xx,yy) in [((x+1)%24,y),(x,(y+1)%24)] {
+                let d=delta(p,tile_sample(&page,33,xx+2,yy+2));
+                sum+=d;
+                peak=peak.max(d);
+            }
+        }}
+        assert!(green.1-green.0>=24, "washed out shallow texture: {green:?}");
+        assert!(sum<24*24*2*7 && peak<=32, "strong shallow-water lattice: {sum}, {peak}");
     }
 
     #[test]
