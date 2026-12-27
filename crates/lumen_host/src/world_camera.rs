@@ -51,6 +51,13 @@ impl WorldCamera {
         Some(Self { center_x: f64::from(x), center_y: f64::from(y), ..Self::default() })
     }
 
+    pub(crate) fn recenter(&mut self, x: u16, y: u16) -> bool {
+        let Some(center) = Self::centered_on(x, y) else { return false; };
+        self.center_x = center.center_x;
+        self.center_y = center.center_y;
+        true
+    }
+
     fn valid(self) -> bool {
         (0.0..=WORLD_MAX).contains(&self.center_x)
             && (0.0..=WORLD_MAX).contains(&self.center_y)

@@ -127,6 +127,20 @@ pub unsafe extern "C" fn dm_world_biome_brush_shape(view: *mut WorldView, reques
     }
 }
 
+/// Query (false) or center the camera on the active Lab (true).
+///
+/// # Safety
+/// Non-null view must be a live, exclusively accessed pointer from create.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_center_lab(view: *mut WorldView, apply: i32) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
+    i32::from(match apply {
+        0 => world.region_origin().is_some(),
+        1 => world.center_lab(),
+        _ => false,
+    })
+}
+
 fn map_brush(radius: u8) -> Brush {
     let mode = if radius == 0 { BrushMode::Single } else { BrushMode::Circle };
     Brush::new(mode, radius).expect("bounded paint radius")
@@ -894,6 +908,55 @@ mod tests {
             choose(terrain_toolbar::TOOL_IGNITE);
             assert_eq!(tap(), -9);
             assert_eq!(state(), saturated);
+            dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn center_lab_native_control_preserves_zoom_clock_and_save_across_fold() {
+        unsafe {
+            const W: i32 = 588;
+            const H: i32 = 1174;
+            let view = dm_world_create();
+            let viewport = |w,h| (&*view).viewport(w,h).unwrap();
+            let initial = viewport(W,H);
+            let pristine = (&*view).snapshot_edits().unwrap();
+            assert_eq!(dm_world_center_lab(view, 0), 0);
+            assert_eq!(dm_world_center_lab(view, 1), 0);
+            assert_eq!(viewport(W,H), initial);
+            assert_eq!((&*view).snapshot_edits().unwrap(), pristine);
+
+            let step = (0..H).rev().step_by(4).find_map(|y| (0..W).step_by(4).find_map(|x|
+                (terrain_toolbar::hit(W,H,x as f32,y as f32) == Some(Some(terrain_toolbar::TOOL_STEP)))
+                    .then_some((x as f32,y as f32)))).unwrap();
+            assert_eq!(dm_world_tap(view,W,H,step.0,step.1),2);
+            assert_eq!(dm_world_tap(view,W,H,294.,587.),3);
+            let (lab_x,lab_y) = (&*view).region_origin().unwrap();
+            assert_eq!(dm_world_select_clock_rate(view, 5), 5);
+            let saved = (&*view).snapshot_edits().unwrap();
+            assert_eq!(dm_world_zoom(view, 1.6, 294.,587., W,H),1);
+            let pitch = viewport(W,H).tile_pitch;
+            assert_eq!(dm_world_pan(view, 700.,-620.,W,H),1);
+            let moved = viewport(W,H);
+            let frame_revision = |w,h| {
+                let mut packet = MaybeUninit::<DmWorldPacket>::uninit();
+                assert_eq!(dm_world_frame(view,w,h,packet.as_mut_ptr()),1);
+                packet.assume_init().revision
+            };
+            // World packet revision is viewport-data-specific, not the save version.
+            let before = frame_revision(W,H);
+            assert_eq!(dm_world_center_lab(view, 0),1);
+            assert_eq!(dm_world_center_lab(view, -1),0);
+            assert_eq!(viewport(W,H), moved);
+            assert_eq!(dm_world_center_lab(view, 1),1);
+            assert!(frame_revision(W,H) > before);
+            assert_eq!(viewport(W,H).tile_pitch, pitch);
+            for (w,h) in [(W,H),(2076,2152),(2152,2076)] {
+                assert_eq!(pick_world_tile(&viewport(w,h),w,h,w as f32/2.,h as f32/2.),
+                    Some((lab_x + 16,lab_y + 16)));
+            }
+            assert_eq!(dm_world_clock_rate(view),5);
+            assert_eq!((&*view).snapshot_edits().unwrap(), saved);
             dm_world_destroy(view);
         }
     }

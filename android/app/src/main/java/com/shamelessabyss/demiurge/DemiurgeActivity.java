@@ -84,6 +84,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native byte[] detachedSeedWorld(long seedBits);
     private static native int biomeBrush(long host, boolean isolated, int request);
     private static native int biomeBrushShape(long host, boolean isolated, int request);
+    private static native boolean centerLab(long host, boolean isolated, boolean apply);
     private static native int selectClockRate(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
     // Consumes a prepared native object exactly once; a null host discards it.
@@ -629,14 +630,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 .setNeutralButton("Controls", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (catalogDialog != dialog || !canShowWorldCatalog()) return;
-                        catalogDialog = new AlertDialog.Builder(DemiurgeActivity.this)
-                                .setTitle("World controls")
-                                .setMessage(WorldBackupInspector.editorControlsGuide())
-                                .setPositiveButton("Lab speed", new DialogInterface.OnClickListener() {
-                                    @Override public void onClick(DialogInterface controls, int action) {
-                                        if (catalogDialog == controls && canShowWorldCatalog()) openLabSpeed();
-                                    }
-                                }).setNegativeButton("Close", null).show();
+                        showWorldControls();
                     }
                 })
                 .setPositiveButton("Biome brush", new DialogInterface.OnClickListener() {
@@ -644,6 +638,30 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         if (catalogDialog == dialog && canShowWorldCatalog()) openBiomeBrush();
                     }
                 }).setNegativeButton("Close", null).show();
+    }
+
+    private void showWorldControls() {
+        final long owner = host;
+        final long session = saveSession;
+        AlertDialog.Builder controls = new AlertDialog.Builder(this)
+                .setTitle("World controls")
+                .setMessage(WorldBackupInspector.editorControlsGuide())
+                .setPositiveButton("Lab speed", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog == dialog && canShowWorldCatalog()) openLabSpeed();
+                    }
+                }).setNegativeButton("Close", null);
+        if (centerLab(owner, isolated, false)) {
+            controls.setNeutralButton("Center Lab", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dialog, int which) {
+                    if (catalogDialog == dialog && canShowWorldCatalog()
+                            && host == owner && saveSession == session) {
+                        centerLab(owner, isolated, true);
+                    }
+                }
+            });
+        }
+        catalogDialog = controls.show();
     }
 
     private void openLabSpeed() {
