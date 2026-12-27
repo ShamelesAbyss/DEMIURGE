@@ -986,7 +986,7 @@ mod tests {
     }
 
     #[test]
-    fn native_drain_exposes_wet_rations_only_when_a_dry_exit_exists() {
+    fn prepared_shallow_flood_native_drain_shows_rations_and_exact_tile_feedback() {
         use crate::{terrain_toolbar as tb, world_ffi as ffi};
         use demiurge_core::settlement::CampSupply;
         const W:i32 = 588;
@@ -1000,10 +1000,12 @@ mod tests {
         world.found_camp(x,y).unwrap();
         for _ in 0..3 { world.step_surface(x,y).unwrap(); }
         assert_eq!(world.camp.as_ref().unwrap().houses(),1);
+        // Prepared shallow-flood QA world. This is deliberately below the
+        // ordinary native Rain button's 32 units; the scenario starts here.
         world.surface.as_mut().unwrap().rain(x,y,6).unwrap();
         let traces=|world:&WorldView| world.camp.as_ref().unwrap().supply_traces(world.surface.as_ref().unwrap());
         assert!(!matches!(traces(&world).food,CampSupply::Open(_)));
-        let footer=|world:&WorldView| {
+        let packet=|world:&WorldView| {
             let mut q=[[0f32;16];1024];
             let mut flags=[0;1024];
             let n=unsafe { ffi::dm_world_toolbar(world,W,H,q.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) } as usize;
@@ -1012,33 +1014,86 @@ mod tests {
             let quads=q[..n].iter().filter(|q| q[1]>=panel[1]+27.*scale
                 && q[3]<=panel[1]+32.*scale && q[0]>=panel[0] && q[2]<=panel[2]
                 && q[8..12]==[1.,0.67,0.48,1.]).copied().collect::<Vec<_>>();
+            let marks=q[..n].iter().zip(flags).filter_map(|(q,flag)| {
+                (q[8..12] == DRAIN_MARK).then(|| {
+                    assert_eq!(flag,0);
+                    *q
+                })
+            }).collect::<Vec<_>>();
             assert!(!quads.is_empty());
-            quads
+            (quads,marks)
         };
+        let terrain=|world:&mut WorldView| {
+            let v=world.viewport(W,H).unwrap();
+            let mut frame=core::mem::MaybeUninit::<ffi::DmWorldPacket>::uninit();
+            assert_eq!(unsafe { ffi::dm_world_frame(world,W,H,frame.as_mut_ptr()) },1);
+            let frame=unsafe { frame.assume_init() };
+            let ids=unsafe { core::slice::from_raw_parts(frame.terrain,(frame.cols*frame.rows) as usize) };
+            let tile=|x| ids[usize::from(y-v.offset_y)*frame.cols as usize+usize::from(x-v.offset_x)];
+            (tile(x),tile(x+1),tile(x+2))
+        };
+        let before=terrain(&mut world);
         let sealed=world.snapshot_edits();
-        let sealed_footer=footer(&world);
+        let (sealed_footer,sealed_marks)=packet(&world);
+        assert!(sealed_marks.is_empty());
         assert_eq!(world.snapshot_edits(),sealed);
 
-        let (drain_x,drain_y)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
-            let p=(px as f32,py as f32);
-            (tb::hit(W,H,p.0,p.1)==Some(Some(tb::TOOL_DRAIN))).then_some(p)
-        })).unwrap();
-        assert_eq!(unsafe {ffi::dm_world_tap(&mut world,W,H,drain_x,drain_y)},2);
-        let v=world.viewport(W,H).unwrap();
-        let px=v.origin_x+(f32::from(x+2-v.offset_x)+0.5)*v.tile_pitch;
-        let py=v.origin_y+(f32::from(y-v.offset_y)+0.5)*v.tile_pitch;
-        assert_eq!(unsafe {ffi::dm_world_tap(&mut world,W,H,px,py)},3);
+        let select=|world:&mut WorldView, tool| {
+            let (px,py)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                let p=(px as f32,py as f32);
+                (tb::hit(W,H,p.0,p.1)==Some(Some(tool))).then_some(p)
+            })).unwrap();
+            assert_eq!(unsafe {ffi::dm_world_tap(world,W,H,px,py)},2);
+        };
+        let tap=|world:&mut WorldView, x:u16, y:u16| {
+            let v=world.viewport(W,H).unwrap();
+            let px=v.origin_x+(f32::from(x-v.offset_x)+0.5)*v.tile_pitch;
+            let py=v.origin_y+(f32::from(y-v.offset_y)+0.5)*v.tile_pitch;
+            unsafe {ffi::dm_world_tap(world,W,H,px,py)}
+        };
+        select(&mut world,tb::TOOL_DRAIN);
+        assert_eq!(tap(&mut world,x+2,y),3);
         let lab=world.surface.as_ref().unwrap();
         assert_eq!(lab.tile(x,y).unwrap().water,6);
         assert!(matches!(traces(&world).food,CampSupply::Open(_)));
         assert_eq!(traces(&world).wood,CampSupply::SiteUnsafe);
-        let open=world.snapshot_edits();
-        assert_ne!(footer(&world),sealed_footer);
-        assert_eq!(world.snapshot_edits(),open);
+        let open=world.snapshot_edits().unwrap();
+        let after=terrain(&mut world);
+        assert_eq!(after.0,before.0,"camp anchor terrain stays flooded");
+        assert_ne!(after.1,before.1,"the east exit is drained");
+        assert_eq!(after.2,before.2,"dry brush-center neighbor is untouched");
 
+        let (open_footer,marks)=packet(&world);
+        assert_ne!(open_footer,sealed_footer);
+        assert_eq!(marks.len(),4,"all four sides of just the changed exit");
+        let v=world.viewport(W,H).unwrap();
+        let left=f32::from(x+1-v.offset_x).mul_add(v.tile_pitch,v.origin_x).floor();
+        let right=f32::from(x+2-v.offset_x).mul_add(v.tile_pitch,v.origin_x).floor();
+        let top=f32::from(y-v.offset_y).mul_add(v.tile_pitch,v.origin_y).floor();
+        let bottom=f32::from(y+1-v.offset_y).mul_add(v.tile_pitch,v.origin_y).floor();
+        assert!(marks.iter().all(|q|q[0]>=left && q[2]<=right && q[1]>=top && q[3]<=bottom));
+        assert_eq!(world.snapshot_edits().as_deref(),Some(open.as_slice()));
+
+        let mut reopened=WorldView::default();
+        assert_eq!(unsafe { ffi::dm_world_restore(&mut reopened,open.as_ptr(),open.len() as i32) },1);
+        assert_eq!(reopened.snapshot_edits().as_deref(),Some(open.as_slice()));
+        assert_eq!(tap(&mut reopened,x,y),2);
+        assert!(packet(&reopened).1.is_empty());
+        assert_eq!(traces(&world),traces(&reopened));
+        select(&mut world,tb::TOOL_STEP);
+        assert_eq!(packet(&world),(open_footer,Vec::new()));
+        select(&mut reopened,tb::TOOL_STEP);
+        assert_eq!(tap(&mut world,x,y),3);
+        assert_eq!(tap(&mut reopened,x,y),3);
+        assert_eq!(world.snapshot_edits(),reopened.snapshot_edits());
+        assert!(packet(&world).1.is_empty());
+
+        // Return to the validated pre-Step checkpoint for the deep-water control.
+        assert_eq!(unsafe { ffi::dm_world_restore(&mut world,open.as_ptr(),open.len() as i32) },1);
+        assert_eq!(tap(&mut world,x,y),2);
         world.surface.as_mut().unwrap().inject(x,y,SurfaceInput::Water,12).unwrap();
         assert_eq!(traces(&world).food,CampSupply::SiteUnsafe);
-        assert_eq!(footer(&world),sealed_footer);
+        assert_eq!(packet(&world),(sealed_footer,Vec::new()));
     }
 
     #[test]
