@@ -8,13 +8,14 @@
 
 DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. Rust owns the simulation and EIDOLITH draws the world through native Vulkan. The current signed Android release uses **EIDOLITH v0.6.0 AION** for its Vulkan renderer.
 
-## Download AION v0.0.2
+## Download Pantheon v0.0.3
 
-[**Download the signed Android ARM64 APK**](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.2/DEMIURGE-AION-code44-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.2)
+[**Download the signed Android ARM64 APK**](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.3/DEMIURGE-Pantheon-code46-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.3) · [Previous AION release](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.2)
 
-- **Build:** `0.1.42-aion` (Android code 44) · [Released source](https://github.com/ShamelesAbyss/DEMIURGE/commit/988511824518ae25d2709b4a50c03adf9a3a2bb7)
-- **APK SHA-256:** `9de85bd0cbd225b6f2de59514ba97121a55c84477c854480ede8abfab2743361`
-- **Verification:** ARM64 non-debug, 16 KiB alignment, Android v2/v3 signatures matching First Life, and all eight APK payload entries matched the approved unsigned input. AION has not been run on a phone or Fold for this release; an in-place Android upgrade and device performance have not been verified.
+- **Build:** `0.1.44-pantheon` (Android code 46) · [Released source](https://github.com/ShamelesAbyss/DEMIURGE/commit/03a5db9c71f3507c78fd4c589a0747768b7b52f5)
+- **APK SHA-256:** `6e1dd8029055239deef29ccd73fe4a013763f6058b78dadca126dc0f2195d7fb`
+- **Verification:** 251 Rust tests, archived AION save migration, unsigned ARM64 packaging, production signing continuity and public APK checksum. Physical Android/Fold testing is still unverified.
+- **Upgrade:** Back up your AION world first and install over the existing app. Keep the old copy separately; worlds migrated to Pantheon's DME4 cannot reopen in AION.
 
 ## Start playing
 
@@ -83,7 +84,7 @@ is a separate host experiment, not a game mode.
 | [Wet Rations](https://github.com/ShamelesAbyss/DEMIURGE/pull/105) and [water outlines](https://github.com/ShamelesAbyss/DEMIURGE/pull/106) | See exactly where Rain or Drain changed water; a flooded camp can show a usable food route while timber work remains blocked. |
 | [Quench](https://github.com/ShamelesAbyss/DEMIURGE/pull/108) | Select the cyan **Q** and tap inside the Surface Lab to extinguish nearby flames without flooding the ground or advancing time. Fire can spread back. |
 | [Wildlife heat avoidance](https://github.com/ShamelesAbyss/DEMIURGE/pull/109) | Watch animals choose routes farther from fire and lava; grazers still prioritize avoiding immediate threats from predators. |
-### On main only · not in the v0.0.2 APK
+### After AION · now in Pantheon
 
 Development after the AION release source snapshot, starting with [#114](https://github.com/ShamelesAbyss/DEMIURGE/pull/114), is separate from the signed code 44 package. This includes the later work in [#126](https://github.com/ShamelesAbyss/DEMIURGE/pull/126) and [#127](https://github.com/ShamelesAbyss/DEMIURGE/pull/127).
 
@@ -94,9 +95,9 @@ Development after the AION release source snapshot, starting with [#114](https:/
 | [Camp population change](https://github.com/ShamelesAbyss/DEMIURGE/pull/121) | Inspect a camp to see its real population gain or loss from the last completed turn. |
 | [Center Lab](https://github.com/ShamelesAbyss/DEMIURGE/pull/122) | Open **Active World Info → Controls → Center Lab** to return the camera to the active Lab without changing zoom, speed, or the save. |
 
-These source changes have not been packaged in the signed release. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is an earlier unsigned checkpoint, not an installer.
+These changes are included in Pantheon, not the older AION APK. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is an earlier unsigned checkpoint, not an installer.
 
-### Pantheon · code 46 development candidate
+### Pantheon · code 46
 
 Two settlements can now take root inside one active Surface Lab. Their people
 burn through their own supplies, build, and trade. A caravan that reaches a full
@@ -105,12 +106,11 @@ or citizen, then switch tabs in the Observatory to read what happened. **World
 controls → Visual settings** lets you preview day/night and choose a graphics budget
 without changing the saved world.
 
-[Candidate notes and verification gates](docs/releases/pantheon-candidate.md) ·
-[Integration draft](https://github.com/ShamelesAbyss/DEMIURGE/pull/142) ·
+[Pantheon release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.3) ·
+[Integration PR](https://github.com/ShamelesAbyss/DEMIURGE/pull/142) ·
 [Procedural settlement stages](docs/media/pantheon/settlement-progression-stages.png)
 
-The gallery shows host-rendered output, not a phone screenshot. Pantheon is not
-a signed release; the AION download above is unchanged.
+The gallery shows host-rendered output, not a phone screenshot.
 
 ### AION · what the engine upgrade changes
 
