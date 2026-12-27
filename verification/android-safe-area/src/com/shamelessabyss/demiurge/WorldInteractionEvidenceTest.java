@@ -21,6 +21,15 @@ public final class WorldInteractionEvidenceTest {
         require(resized.contains("not swapchain dimensions, pixel proof, or frame-rate data"));
         info.onTapReceipt(-8);
         require(info.summary(2076, 2152).contains("Rain: the target tiles are full."));
+        info.onTapReceipt(8);
+        require(info.summary(2076, 2152).contains("Sow Forage accepted: wildlife rations added."));
+        info.onTapReceipt(2);
+        require(info.summary(2076, 2152).contains("Sow Forage accepted"));
+        info.onTapReceipt(-15);
+        require(info.summary(2076, 2152).contains("Sow Forage rejected"));
+        info.onTapReceipt(-16);
+        require(info.summary(2076, 2152).contains("wildlife forage is already full here."));
+        require(info.summary(2076, 2152).contains("1076 × 1635 px"));
         info.onPresent(2076, 2152);
         info.onPresent(0, 2152);
         require(info.summary(0, 0).contains("Android surface when last Vulkan acceptance was observed: 2076 × 2152 px"));

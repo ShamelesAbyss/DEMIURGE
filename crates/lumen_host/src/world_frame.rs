@@ -137,6 +137,7 @@ pub struct WorldView {
     composited_surface_revision: u64,
     camera: WorldCamera,
     selected_tool: u8,
+    sow_armed: bool,
     biome_brush: Option<Biome>,
     biome_brush_square: bool,
     paint_radius: u8,
@@ -171,6 +172,7 @@ impl WorldView {
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
             selected_tool: 0,
+            sow_armed: false,
             biome_brush: None,
             biome_brush_square: false,
             paint_radius: 1,
@@ -231,6 +233,7 @@ impl WorldView {
         self.surface_revision = 0;
         self.clock = SimClock::default();
         self.water_mark = None;
+        self.sow_armed = false;
         self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
         self.paint_radius = 1;
         self.biome_brush = None;
@@ -531,6 +534,31 @@ impl WorldView {
 
     pub(crate) fn selected_tool(&self) -> u8 { self.selected_tool }
 
+    pub(crate) fn sow_armed(&self) -> bool { self.sow_armed }
+
+    pub(crate) fn arm_sow(&mut self) -> bool {
+        if self.surface.is_none() || self.wildlife.is_none() { return false; }
+        self.selected_tool = 0;
+        self.biome_brush = None;
+        self.water_mark = None;
+        self.terrain_survey = None;
+        self.camp_inspector_open = false;
+        self.wildlife_inspection = None;
+        self.sow_armed = true;
+        true
+    }
+
+    pub(crate) fn cancel_sow(&mut self) -> bool {
+        core::mem::take(&mut self.sow_armed)
+    }
+
+    pub(crate) fn apply_sow(&mut self, x: u16, y: u16) -> Option<u16> {
+        if !self.sow_armed { return None; }
+        let amount = self.wildlife.as_mut()?.sow_forage(self.surface.as_ref()?, x, y)?;
+        if amount != 0 { self.cancel_sow(); }
+        Some(amount)
+    }
+
     pub(crate) fn biome_brush(&self) -> Option<Biome> { self.biome_brush }
 
     pub(crate) fn biome_brush_square(&self) -> bool { self.biome_brush_square }
@@ -540,6 +568,7 @@ impl WorldView {
     }
 
     pub(crate) fn set_biome_brush(&mut self, biome: Biome) {
+        self.cancel_sow();
         self.water_mark = None;
         self.terrain_survey = None;
         self.biome_brush = Some(biome);
@@ -562,11 +591,12 @@ impl WorldView {
 
     pub(crate) fn select_tool(&mut self, tool: u8) -> bool {
         if !crate::terrain_toolbar::is_selectable(tool)
-            || (self.selected_tool == tool && self.biome_brush.is_none()) {
+            || (self.selected_tool == tool && self.biome_brush.is_none() && !self.sow_armed) {
             return false;
         }
         self.water_mark = None;
         self.terrain_survey = None;
+        self.cancel_sow();
         self.selected_tool = tool;
         self.biome_brush = None;
         true

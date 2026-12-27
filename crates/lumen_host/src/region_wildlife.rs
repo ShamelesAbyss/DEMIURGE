@@ -75,6 +75,29 @@ impl RegionWildlife {
         self.grid.forage().get(idx).copied()
     }
 
+    /// Adds at most four wildlife food units at a single safe Lab tile.
+    /// Saturation is a no-op; baseline habitat supply is the upper bound.
+    pub(crate) fn sow_forage(&mut self, region: &SurfaceRegion, x: u16, y: u16) -> Option<u16> {
+        if self.origin != region.origin() { return None; }
+        let before = self.forage_at_tile(x, y)?;
+        let cap: u16 = match region.baseline_biome(x, y)? {
+            Biome::Grass => 28,
+            Biome::Forest => 50,
+            _ => return None,
+        };
+        let tile = region.tile(x, y)?;
+        let base = region.baseline_tile(x, y)?;
+        if tile.burning || tile.lava != 0 || tile.water > 4
+            || tile.fuel != base.fuel || tile.stone != base.stone
+            || heat_exposure(region, x, y).is_some()
+        { return None; }
+        let added = cap.saturating_sub(before).min(4);
+        if added != 0 && !self.grid.set_forage(x - self.origin.0, y - self.origin.1, before + added) {
+            return None;
+        }
+        Some(added)
+    }
+
     /// Select by the actual occupied world tile, not an atlas pixel or a
     /// potentially stale pose. This is only called when Pan is tapped.
     pub(crate) fn id_at_tile(&self, world_x: u16, world_y: u16) -> Option<AnimalId> {
@@ -344,5 +367,47 @@ mod tests {
         let region = SurfaceRegion::new(&land, 0, 0).unwrap();
         let state = RegionWildlife::new(4507, &region).unwrap();
         assert!(state.grid.animals().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod sow_foraging {
+    use super::*;
+    use demiurge_core::{surface_dynamics::Weather, terrain_edits::TerrainEdits};
+
+    #[test]
+    fn sow_is_bounded_and_an_actual_grazer_eats_the_restored_supply() {
+        let terrain = TerrainEdits::new(42);
+        let mut region = SurfaceRegion::new(&terrain,256,256).unwrap();
+        let (ox,oy)=region.origin();
+        let (x,y)=(oy..oy+REGION_SIDE).flat_map(|y|(ox..ox+REGION_SIDE).map(move |x|(x,y)))
+            .find(|&(x,y)| matches!(region.baseline_biome(x,y), Some(Biome::Grass | Biome::Forest))
+                && region.tile(x,y).is_some_and(|c|c.water==0)).unwrap();
+        let mut wildlife = RegionWildlife::empty(42,&region).unwrap();
+        assert_eq!(wildlife.sow_forage(&region,x,y),Some(0));
+        assert_eq!(wildlife.sow_forage(&region,ox-1,oy),None);
+        // Model an exhausted forage stock via the existing typed restore initializer.
+        let mut state=wildlife.grid.checkpoint();
+        state.forage.fill(0);
+        wildlife=RegionWildlife::restore(WildlifeGrid::from_checkpoint(state).unwrap(),&region).unwrap();
+        let id=wildlife.spawn(&region,Species::Grazer,x,y).unwrap();
+        let mut control=RegionWildlife::restore(WildlifeGrid::from_checkpoint(wildlife.grid.checkpoint()).unwrap(),&region).unwrap();
+        assert_eq!(wildlife.sow_forage(&region,x,y),Some(4));
+        assert_eq!(wildlife.grid.tick_count(),0);
+        let bytes=demiurge_core::lab_snapshot::snapshot(&terrain,&region,&wildlife.grid).unwrap();
+        let saved=demiurge_core::lab_snapshot::restore(&bytes).unwrap();
+        let (mut restored_surface, restored_grid)=saved.experiment.unwrap();
+        assert_eq!(demiurge_core::lab_snapshot::snapshot(&saved.terrain,&restored_surface,&restored_grid).unwrap(),bytes);
+        let mut restored=RegionWildlife::restore(restored_grid,&restored_surface).unwrap();
+        region.step(Weather::default()).unwrap();
+        let a=wildlife.step(&region).unwrap();
+        restored_surface.step(Weather::default()).unwrap();
+        let b=restored.step(&restored_surface).unwrap();
+        assert_eq!(demiurge_core::lab_snapshot::snapshot(&terrain,&region,&wildlife.grid).unwrap(),
+            demiurge_core::lab_snapshot::snapshot(&saved.terrain,&restored_surface,&restored.grid).unwrap());
+        let c=control.step(&region).unwrap();
+        assert_eq!((a.forage_eaten,b.forage_eaten,c.forage_eaten),(4,4,0));
+        assert_eq!(wildlife.grid.checkpoint(),restored.grid.checkpoint());
+        assert!(wildlife.current_by_id(id).unwrap().energy > control.current_by_id(id).unwrap().energy);
     }
 }

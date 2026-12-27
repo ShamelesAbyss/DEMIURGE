@@ -85,6 +85,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native int biomeBrush(long host, boolean isolated, int request);
     private static native int biomeBrushShape(long host, boolean isolated, int request);
     private static native boolean centerLab(long host, boolean isolated, boolean apply);
+    private static native int sowMode(long host, boolean isolated, int request, int width, int height);
     private static native int selectClockRate(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
     // Consumes a prepared native object exactly once; a null host discards it.
@@ -152,7 +153,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean posted;
     private boolean submitNeeded;
     private boolean proofPending;
-    private boolean centerLabDrawQueued;
+    private final WorldControlRefresh controlRefresh = new WorldControlRefresh();
     private boolean tapSceneReady;
     private boolean blockedTouchStream;
     private final WorldGestureGate worldGesture = new WorldGestureGate();
@@ -228,8 +229,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                 + " generation=" + generation + " count=" + count
                                 + " (not panel timing or pixel proof)");
                     }
-                    if (centerLabDrawQueued) {
-                        centerLabDrawQueued = false;
+                    if (controlRefresh.consumeQueued()) {
                         requestDraw();
                         return;
                     }
@@ -308,9 +308,21 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return false;
                         }
                         float x = event.getX() * surfaceScaleX(), y = event.getY() * surfaceScaleY();
+                        boolean wasSowArmed = sowMode(host, isolated, -1, 0, 0) == 1;
                         int result = isolated ? IsolatedNative.worldTap(host, width, height, x, y)
                                 : tapWorld(host, x, y);
                         worldEvidence.onTapReceipt(result);
+                        if (result == -15 || result == -16) {
+                            Toast.makeText(DemiurgeActivity.this, result == -15
+                                    ? "Sow armed. Choose safe, unscorched grass or forest inside the Lab."
+                                    : "Forage is full here. Sow remains armed for another tile.",
+                                    Toast.LENGTH_LONG).show();
+                            return true;
+                        }
+                        if (result == 8) {
+                            Toast.makeText(DemiurgeActivity.this, "Forage sown. Sow disarmed.",
+                                    Toast.LENGTH_SHORT).show();
+                        }
                         if (result == -1) {
                             Toast.makeText(DemiurgeActivity.this,
                                     "Tap inside the amber experiment boundary to advance it.",
@@ -392,22 +404,30 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     Toast.LENGTH_SHORT).show();
                         }
                         if (result == 5) {
-                            if (WorldBackupInspector.needsCompactWorldActions(measuredFileRowHeight)) {
-                                openCompactWorldActions();
-                            } else {
-                                chooseBackupDestination();
-                            }
+                            controlRefresh.beforeFiles(wasSowArmed, () -> refreshWorldControls(true), () -> {
+                                if (WorldBackupInspector.needsCompactWorldActions(measuredFileRowHeight)) {
+                                    openCompactWorldActions();
+                                } else {
+                                    chooseBackupDestination();
+                                }
+                            });
                             return true;
                         }
                         if (result == 4) {
                             updateSimulationSpeed(isolated ? IsolatedNative.worldRate(host) : simulationRate(host));
                             if (simulationSpeed == 0) flushWorldSave();
                         }
-                        if (result == 1 || result == 3 || result == 6) {
+                        if (result == 1 || result == 3 || result == 6 || result == 8) {
                             saveDirty = true;
                             flushWorldSave();
                         }
-                        if (result > 0) requestDraw();
+                        if (result > 0) {
+                            if (wasSowArmed) refreshWorldControls(true);
+                            else {
+                                describeRenderer(rendererDescription);
+                                requestDraw();
+                            }
+                        }
                         return result > 0;
                     }
                 });
@@ -507,7 +527,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         rendererDescription = description;
         String speed = simulationSpeed == 0 ? "paused" : simulationSpeed + "x";
         view.setContentDescription(description + " Simulation " + speed + "."
-                + (saveWarning == null ? "" : " " + saveWarning));
+                + (saveWarning == null ? "" : " " + saveWarning)
+                + (host != 0 && sowMode(host, isolated, -1, 0, 0) == 1
+                    ? " Sow Forage armed. Tap one safe grass or forest tile in the Lab." : ""));
     }
 
     private void disableAutosave(String warning) {
@@ -652,9 +674,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         AlertDialog.Builder controls = new AlertDialog.Builder(this)
                 .setTitle("World controls")
                 .setMessage(WorldBackupInspector.editorControlsGuide())
-                .setPositiveButton("Lab speed", new DialogInterface.OnClickListener() {
+                .setPositiveButton("Lab actions", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
-                        if (catalogDialog == dialog && canShowWorldCatalog()) openLabSpeed();
+                        if (catalogDialog == dialog && canShowWorldCatalog()) showLabActions();
                     }
                 }).setNegativeButton("Close", null);
         if (centerLab(owner, isolated, false)) {
@@ -667,13 +689,31 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         dialog.dismiss();
                         // Don't replace an in-flight isolated proof. The next armed
                         // surface also requests a fresh frame after dialog focus returns.
-                        if (isolated && proofPending && drawable()) centerLabDrawQueued = true;
-                        else requestDraw();
+                        refreshWorldControls(false);
                     }
                 }
             });
         }
         catalogDialog = controls.show();
+    }
+
+    private void showLabActions() {
+        final long owner = host;
+        final long session = saveSession;
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Lab actions")
+                .setItems(new String[] {"Lab speed", "Sow Forage"}, (dialog, which) -> {
+                    if (catalogDialog != dialog || owner != host || session != saveSession
+                            || !canShowWorldCatalog()) return;
+                    if (which == 0) { openLabSpeed(); return; }
+                    catalogDialog = null;
+                    int sow = sowMode(owner, isolated, 1, width, height);
+                    String guide = sow == 1
+                            ? "Sow armed. Tap one safe grass or forest tile inside the Lab. Pan cancels."
+                            : sow == -3 ? "There’s no room for the Sow indicator. Try a taller view."
+                            : "Select Step and tap the map to open a Surface Lab first.";
+                    if (sow == 1) refreshWorldControls(true);
+                    Toast.makeText(this, guide, Toast.LENGTH_LONG).show();
+                }).setNegativeButton("Close", null).show();
     }
 
     private void openLabSpeed() {
@@ -1438,6 +1478,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     protected void onPause() {
+        if (host != 0) sowMode(host, isolated, 0, 0, 0);
         if (compactWorldActionsDialog != null) compactWorldActionsDialog.dismiss();
         compactWorldActionsDialog = null;
         if (catalogDialog != null) catalogDialog.dismiss();
@@ -1479,6 +1520,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        if (host != 0 && (w != width || h != height)) sowMode(host, isolated, 0, 0, 0);
         if (w != width || h != height) {
             // The current detector stream was measured against the old buffer.
             // A new present can unlock the next contact, never this one.
@@ -1501,6 +1543,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        if (host != 0) sowMode(host, isolated, 0, 0, 0);
         traceSurface("surface destroyed");
         cancelFrames();
         if (isolated) {
@@ -1522,6 +1565,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         width = 0;
         height = 0;
         if (host != 0 && !retirementBlocked) describeRenderer("DEMIURGE world surface unavailable");
+    }
+
+    private void refreshWorldControls(boolean describe) {
+        if (describe) describeRenderer(rendererDescription);
+        controlRefresh.request(drawable(), isolated && proofPending, this::requestDraw);
     }
 
     private void requestDraw() { requestDraw(false); }
@@ -1612,7 +1660,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void cancelFrames() {
-        centerLabDrawQueued = false;
+        controlRefresh.clear();
         stopSimulationPump();
         invalidateWorldGesture();
         simulationDirty = false;

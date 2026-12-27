@@ -296,8 +296,11 @@ pub(crate) fn compose_paint_chip(width: i32, height: i32, selected: u8, radius: 
 }
 
 fn meteor_guide(width: i32, height: i32, active_lab: bool) -> Option<(Rect, i32, &'static [u8])> {
+    guide_layout(width, height, if active_lab { b"AIM INSIDE AMBER LAB" } else { b"TAP MAP TO STRIKE" })
+}
+
+fn guide_layout(width: i32, height: i32, words: &'static [u8]) -> Option<(Rect, i32, &'static [u8])> {
     let l = layout(width, height)?;
-    let words: &[u8] = if active_lab { b"AIM INSIDE AMBER LAB" } else { b"TAP MAP TO STRIKE" };
     let available = l.panel.x1 - l.panel.x0;
     let text_cells = words.len() as i32 * 6 - 1;
     let scale = ((available - 16) / text_cells).clamp(0, 3);
@@ -319,7 +322,26 @@ pub(crate) fn hit_meteor_guide(width: i32, height: i32, active_lab: bool, x: f32
 pub(crate) fn compose_meteor_guide(width: i32, height: i32, active_lab: bool,
     out: Option<&mut [[f32; 16]]>) -> usize
 {
-    let Some((b, scale, words)) = meteor_guide(width, height, active_lab) else { return 0; };
+    compose_guide(meteor_guide(width, height, active_lab), out)
+}
+
+fn sow_guide(width:i32,height:i32)->Option<(Rect,i32,&'static [u8])> {
+    let (r, scale, words)=guide_layout(width,height,b"SOW ARMED")?;
+    let l=layout(width,height)?;
+    (!l.buttons.iter().any(|b| r.x0<b.x1 && b.x0<r.x1 && r.y0<b.y1 && b.y0<r.y1))
+        .then_some((r,scale,words))
+}
+
+pub(crate) fn hit_sow_guide(width:i32,height:i32,x:f32,y:f32)->bool {
+    sow_guide(width,height).is_some_and(|(b,_,_)| b.contains(x,y))
+}
+
+pub(crate) fn compose_sow_guide(width:i32,height:i32,out:Option<&mut [[f32;16]]>)->usize {
+    compose_guide(sow_guide(width,height),out)
+}
+
+fn compose_guide(layout:Option<(Rect,i32,&[u8])>,out:Option<&mut [[f32;16]]>)->usize {
+    let Some((b, scale, words)) = layout else { return 0; };
     let emit = |p: &mut Writer<'_>| {
         p.solid(b, AMBER);
         p.solid(b.inset(1), PANEL);
@@ -359,6 +381,23 @@ pub fn compose(width:i32,height:i32,selected:u8,rate:Option<SimRate>,out:&mut [[
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sow_guide_never_intercepts_existing_toolbar_buttons() {
+        for (w,h) in [(220,288),(288,640),(320,240),(588,1174),(1076,1635),(2076,2152),(2400,320)] {
+            if let Some((r,_,_))=sow_guide(w,h) {
+                assert!(compose_sow_guide(w,h,None)>2);
+                for y in r.y0..r.y1 {
+                    for x in r.x0..r.x1 {
+                        assert!(hit_sow_guide(w,h,x as f32,y as f32));
+                        assert!(hit(w,h,x as f32,y as f32).is_none());
+                    }
+                }
+            }
+        }
+        assert!(compose_sow_guide(588,1174,None)>2);
+        assert_eq!(compose_sow_guide(1,1,None),0);
+    }
+
     fn border(b:Rect)->[f32;4] {[b.x0 as f32,b.y0 as f32,b.x1 as f32,b.y1 as f32]}
 
     #[test]
