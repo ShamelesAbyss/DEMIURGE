@@ -26,6 +26,7 @@ def load_spirv(header, variable):
 KNOWN_RELEASES = {
     "0.4.0": ("LEVIATHAN", "df648a1e032a4903f7773ceb5f142f5d1baca695"),
     "0.5.0": ("NOOSPHERE", "8be5e885e94770352b965be508c9e097e6425de0"),
+    "0.6.0": ("AION", "2fd856309ec4ab59da8cbd4d62896404790d1c62"),
 }
 
 
