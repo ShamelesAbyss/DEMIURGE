@@ -846,6 +846,57 @@ mod tests {
     }
 
     #[test]
+    fn first_rain_tap_anchors_a_tick_zero_lab_and_replays_exactly() {
+        use demiurge_core::{
+            lab_snapshot, surface_region::SurfaceRegion, terrain_edits::TerrainEdits,
+        };
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        const SEED: u64 = crate::world_frame::DEFAULT_WORLD_SEED;
+        unsafe {
+            let run = || {
+                let view = dm_world_create();
+                let viewport = (&*view).viewport(W, H).unwrap();
+                let target = (W as f32 / 2., H as f32 / 2.);
+                let (x, y) = pick_world_tile(&viewport, W, H, target.0, target.1).unwrap();
+                assert!((&*view).snapshot_edits().unwrap().starts_with(b"DME1"));
+                let choose = |tool| {
+                    let (sx, sy) = (0..H).rev().step_by(4).find_map(|sy|
+                        (0..W).step_by(4).find_map(|sx|
+                            (terrain_toolbar::hit(W, H, sx as f32, sy as f32)
+                                == Some(Some(tool))).then_some((sx as f32, sy as f32))
+                        )).unwrap();
+                    assert_eq!(dm_world_tap(view, W, H, sx, sy), 2);
+                };
+                choose(terrain_toolbar::TOOL_RAIN);
+                assert_eq!(dm_world_tap(view, W, H, target.0, target.1), 3);
+                let bytes = (&*view).snapshot_edits().unwrap();
+                let (surface, wildlife) = lab_snapshot::restore(&bytes).unwrap().experiment.unwrap();
+                let mut expected = SurfaceRegion::new(&TerrainEdits::new(SEED), x, y).unwrap();
+                let receipt = expected.rain(x, y, 32).unwrap();
+                assert_eq!(receipt.changed_cells, 3); // Clipped at the anchored patch corner.
+                assert_eq!(surface, expected);
+                assert_eq!(surface.tick_count(), 0);
+                assert!(wildlife.animals().is_empty());
+                assert_eq!((&*view).emit_water_mark(W, H, &mut [[0.; 16]; 20]),
+                    usize::from(receipt.changed_cells) * 4);
+                assert_eq!(dm_world_restore(view, bytes.as_ptr(), bytes.len() as i32), 1);
+                assert_eq!((&*view).snapshot_edits().unwrap(), bytes);
+                assert!(!(&*view).has_water_mark());
+                choose(terrain_toolbar::TOOL_STEP);
+                assert_eq!(dm_world_tap(view, W, H, target.0, target.1), 3);
+                let stepped = (&*view).snapshot_edits().unwrap();
+                let (after, _) = lab_snapshot::restore(&stepped).unwrap().experiment.unwrap();
+                expected.step(Default::default()).unwrap();
+                assert_eq!(after, expected);
+                dm_world_destroy(view);
+                (bytes, stepped)
+            };
+            assert_eq!(run(), run());
+        }
+    }
+
+    #[test]
     fn weather_receipts_distinguish_no_effect_from_committed_terrain() {
         const W: i32 = 588;
         const H: i32 = 1174;
@@ -868,7 +919,7 @@ mod tests {
                 (p.revision, core::slice::from_raw_parts(p.terrain, (p.cols * p.rows) as usize).to_vec(),
                     (&*view).snapshot_edits().unwrap())
             };
-            choose(terrain_toolbar::TOOL_RAIN);
+            choose(terrain_toolbar::TOOL_DRAIN);
             let empty = state();
             assert!(empty.2.starts_with(b"DME1"));
             assert_eq!(tap(), -4);
@@ -1528,6 +1579,69 @@ mod tests {
     }
 
     #[test]
+    fn prowler_native_inspector_counts_open_cardinal_prey_then_updates_after_rain() {
+        use demiurge_core::{lab_snapshot, surface_region::{SurfaceRegion,REGION_SIDE,REGION_TILES},
+            terrain_edits::TerrainEdits, wildlife_grid::WildlifeGrid};
+        use crate::camp_panel::WildlifeFoodCue;
+        const W:i32=588;
+        const H:i32=1174;
+        let (x,y)=(80u16,79u16);
+        let mut terrain=TerrainEdits::new(1);
+        terrain.paint((y-3..=y+3).flat_map(|yy|(x-3..=x+3).map(move|xx|(xx,yy))),Biome::Forest).unwrap();
+        let lab=SurfaceRegion::new(&terrain,x,y).unwrap();
+        let (ox,oy)=lab.origin();
+        let mut grid=WildlifeGrid::new(1,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let id=grid.spawn(Species::Predator,x-ox,y-oy,50,|_,_|true).unwrap();
+        grid.spawn(Species::Grazer,x+1-ox,y-oy,50,|_,_|true).unwrap(); // counted
+        grid.spawn(Species::Grazer,x+1-ox,y+1-oy,50,|_,_|true).unwrap(); // diagonal
+        grid.spawn(Species::Predator,x-1-ox,y-oy,50,|_,_|true).unwrap(); // not prey
+        let snapshot=lab_snapshot::snapshot(&terrain,&lab,&grid).unwrap();
+        unsafe {
+            let world=dm_world_create();
+            assert_eq!(dm_world_restore(world,snapshot.as_ptr(),snapshot.len() as i32),1);
+            let choose=|id| {
+                let (px,py)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(id))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(world,W,H,px,py),2);
+            };
+            let tap=|x,y| {
+                let v=(&*world).viewport(W,H).unwrap();
+                let p=((f32::from(x-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x),
+                    (f32::from(y-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y));
+                assert_eq!(pick_world_tile(&v,W,H,p.0,p.1),Some((x,y)));
+                dm_world_tap(world,W,H,p.0,p.1)
+            };
+            let card=|prey| {
+                let save=(&*world).snapshot_edits().unwrap();
+                if (&*world).inspected_wildlife().is_none() { assert_eq!(tap(x,y),2); } // ordinary Pan
+                let (selected,record)=(&*world).inspected_wildlife().unwrap();
+                assert_eq!(selected,id);
+                for (w,h) in [(288,220),(W,H),(2076,2152)] {
+                    let mut expected=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
+                    let n=crate::camp_panel::compose_wildlife(w,h,id,record,None,
+                        Some(WildlifeFoodCue::AdjacentPrey(prey)),&mut expected);
+                    let mut quads=[[0.;16];1024];
+                    let mut flags=[0;1024];
+                    let used=dm_world_toolbar(world,w,h,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) as usize;
+                    assert!(n>0 && n<=used);
+                    assert_eq!(&quads[used-n..used],&expected[..n]);
+                    assert!(flags[used-n..used].iter().all(|&f|f==0));
+                }
+                assert_eq!((&*world).snapshot_edits().unwrap(),save);
+            };
+            card(1);
+            assert_eq!((&*world).snapshot_edits().unwrap(),snapshot);
+            choose(terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(x+2,y),3); // Flood east prey but leave hunter tile open.
+            choose(0);
+            card(0);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
     fn native_ignite_and_step_sends_a_grazer_to_safer_forage_and_replays_after_reload() {
         use demiurge_core::{lab_snapshot, surface_region::{REGION_SIDE,SurfaceRegion},
             terrain_edits::TerrainEdits, wildlife_grid::{AnimalId,WildlifeGrid}};
@@ -1695,7 +1809,7 @@ mod tests {
                 let (id,current)=(&*world).inspected_wildlife().unwrap();
                 let real=(&*world).snapshot_edits().unwrap();
                 let mut expected=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
-                let count=crate::camp_panel::compose_wildlife(W,H,id,current,None,Some(forage),&mut expected);
+                let count=crate::camp_panel::compose_wildlife(W,H,id,current,None,Some(crate::camp_panel::WildlifeFoodCue::Forage(forage)),&mut expected);
                 assert!(count>0);
                 let mut quads=[[0.;16];1024];
                 let mut flags=[0;1024];
@@ -2425,7 +2539,7 @@ mod tests {
             let bytes = || (&*view).snapshot_edits().unwrap();
             let decode = || demiurge_core::lab_snapshot::restore(&bytes())
                 .unwrap().experiment.unwrap().0;
-            choose(terrain_toolbar::TOOL_RAIN);
+            choose(terrain_toolbar::TOOL_IGNITE);
             let original = bytes();
             assert_eq!(tap(center), -4);
             assert_eq!(bytes(), original);

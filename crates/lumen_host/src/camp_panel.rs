@@ -333,8 +333,14 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
 pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
 use crate::region_wildlife::HeatExposure;
 
+#[derive(Clone, Copy)]
+pub(crate) enum WildlifeFoodCue {
+    Forage(u16),
+    AdjacentPrey(u16),
+}
+
 fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
-    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>, forage: Option<u16>) {
+    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>, food: Option<WildlifeFoodCue>) {
     use demiurge_core::wildlife_grid::{MAX_ENERGY, Species};
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, WILDLIFE_H);
@@ -372,15 +378,20 @@ fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
         w.number(58, 18, a.energy);
         w.word(63, 18, b"/", LABEL);
         w.number(83, 18, MAX_ENERGY);
-        if let (Species::Grazer, Some(forage)) = (a.species, forage) {
+        let food_row = match (a.species, food) {
+            (Species::Grazer, Some(WildlifeFoodCue::Forage(amount))) => Some((&b"FORAGE"[..], amount)),
+            (Species::Predator, Some(WildlifeFoodCue::AdjacentPrey(amount))) => Some((&b"ADJ PREY"[..], amount)),
+            _ => None,
+        };
+        if let Some((label,amount)) = food_row {
             // Reuse the coordinate row and existing card/hit geometry.
             w.word(4, 26, b"X", LABEL);
             w.number(19, 26, a.x);
             w.word(24, 26, b"Y", LABEL);
             w.number(39, 26, a.y);
             w.cells(43, 25, 1, 7, [0.22, 0.27, 0.28, 1.0]);
-            w.word(47, 26, b"FORAGE", TOOL_HINT);
-            w.number(84, 26, forage);
+            w.word(47, 26, label, TOOL_HINT);
+            w.number(84, 26, amount);
         } else {
             w.word(4, 26, b"TILE X", LABEL);
             w.number(39, 26, a.x);
@@ -397,14 +408,14 @@ fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
 pub(crate) fn compose_wildlife(
     width: i32, height: i32, id: demiurge_core::wildlife_grid::AnimalId,
     animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>,
-    forage: Option<u16>, out: &mut [[f32; 16]],
+    food: Option<WildlifeFoodCue>, out: &mut [[f32; 16]],
 ) -> usize {
     let Some(layout) = Layout::new(width, height, WILDLIFE_H) else { return 0; };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw_wildlife(&mut count, id, animal, heat, forage);
+    draw_wildlife(&mut count, id, animal, heat, food);
     if count.count > MAX_WILDLIFE_QUADS || count.count > out.len() { return 0; }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw_wildlife(&mut writer, id, animal, heat, forage);
+    draw_wildlife(&mut writer, id, animal, heat, food);
     writer.count
 }
 
@@ -656,8 +667,8 @@ mod tests {
             let mut full=[[0.;16];MAX_WILDLIFE_QUADS];
             let mut zero=[[0.;16];MAX_WILDLIFE_QUADS];
             let heat=Some(HeatExposure::Adjacent);
-            let rich=compose_wildlife(width,height,grazer.id,Some(grazer),heat,Some(MAX_FORAGE),&mut full);
-            let empty=compose_wildlife(width,height,grazer.id,Some(grazer),heat,Some(0),&mut zero);
+            let rich=compose_wildlife(width,height,grazer.id,Some(grazer),heat,Some(WildlifeFoodCue::Forage(MAX_FORAGE)),&mut full);
+            let empty=compose_wildlife(width,height,grazer.id,Some(grazer),heat,Some(WildlifeFoodCue::Forage(0)),&mut zero);
             assert!(rich>0 && empty>0 && rich<=MAX_WILDLIFE_QUADS);
             assert_ne!(&full[..rich],&zero[..empty]);
             assert_eq!(full[0],zero[0]);
@@ -667,8 +678,13 @@ mod tests {
             assert!(contains_wildlife(width,height,x0,y0));
             assert!(!contains_wildlife(width,height,x1,y1));
             let n=compose_wildlife(width,height,prowler.id,Some(prowler),heat,None,&mut full);
-            let n2=compose_wildlife(width,height,prowler.id,Some(prowler),heat,Some(MAX_FORAGE),&mut zero);
+            let n2=compose_wildlife(width,height,prowler.id,Some(prowler),heat,Some(WildlifeFoodCue::Forage(MAX_FORAGE)),&mut zero);
             assert_eq!(&full[..n],&zero[..n2]);
+            let hunt=compose_wildlife(width,height,prowler.id,Some(prowler),heat,
+                Some(WildlifeFoodCue::AdjacentPrey(4)),&mut full);
+            assert!(hunt>0 && hunt<=MAX_WILDLIFE_QUADS);
+            assert!(full[..hunt].iter().all(|q| q[0]>=x0 && q[1]>=y0 && q[2]<=x1 && q[3]<=y1));
+            assert!(full[..hunt].iter().any(|q| q[8..12]==TOOL_HINT));
         }
     }
 

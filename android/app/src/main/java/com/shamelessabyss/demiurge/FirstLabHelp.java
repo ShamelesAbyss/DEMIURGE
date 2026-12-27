@@ -3,9 +3,9 @@ package com.shamelessabyss.demiurge;
 /** One-time, in-session help for a verified missing Lab, not a tutorial save. */
 final class FirstLabHelp {
     private static final String START =
-            "1. Choose Step in the toolbar.\n"
+            "1. Choose Step or Rain in the toolbar.\n"
             + "2. Tap the map to start a local simulation.\n"
-            + "3. Try Rain, Ignite or Drain inside the amber boundary. To advance time, choose Step and tap inside the Lab.\n\n"
+            + "3. Rain can start a paused Lab. Ignite and Drain need an active Lab. To advance time, choose Step and tap inside the amber boundary.\n\n"
             + "Painting changes terrain; it does not advance time.";
 
     private boolean shown;

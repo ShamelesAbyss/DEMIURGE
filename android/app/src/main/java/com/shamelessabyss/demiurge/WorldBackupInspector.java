@@ -115,7 +115,7 @@ final class WorldBackupInspector {
                 + "R0 paints one tile; R1 paints up to 5; R2 paints up to 13. "
                 + "Water and Lava still affect one tile inside the Lab."
                 + "\n\nSURFACE LAB\nChoose Step and tap the map to start the Lab. Tap inside its amber boundary to advance one tick. "
-                + "Use the clock to run or pause time. Rain, Ignite and Drain only act inside the amber boundary."
+                + "Use the clock to run or pause time. Rain can start a paused Lab. With a Lab active, Rain, Ignite and Drain stay inside its amber boundary."
                 + "\n\nMETEOR\nSelect Meteor and tap the map. It adds hot lava and can ignite dry fuel nearby. Step advances the aftermath.";
     }
 

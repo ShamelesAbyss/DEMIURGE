@@ -399,9 +399,16 @@ impl WorldView {
         let Some((id, animal)) = self.inspected_wildlife() else { return 0; };
         let heat = animal.and_then(|a|
             crate::region_wildlife::heat_exposure(self.surface.as_ref()?, a.x, a.y));
-        let forage = animal.filter(|a| a.species == Species::Grazer).and_then(|a|
-            self.wildlife.as_ref()?.forage_at_tile(a.x, a.y));
-        crate::camp_panel::compose_wildlife(width, height, id, animal, heat, forage, out)
+        use crate::camp_panel::WildlifeFoodCue;
+        let food = animal.and_then(|a| {
+            let wildlife=self.wildlife.as_ref()?;
+            match a.species {
+                Species::Grazer => wildlife.forage_at_tile(a.x,a.y).map(WildlifeFoodCue::Forage),
+                Species::Predator => wildlife.adjacent_prey_at_tile(self.surface.as_ref()?,a.x,a.y)
+                    .map(WildlifeFoodCue::AdjacentPrey),
+            }
+        });
+        crate::camp_panel::compose_wildlife(width, height, id, animal, heat, food, out)
     }
 
     pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }
@@ -679,10 +686,27 @@ impl WorldView {
         Some(changed)
     }
 
+    /// The first effective Rain tap can start a paused, tick-zero Lab.
+    /// It never moves or resets an already active Lab.
     pub(crate) fn rain_surface(&mut self, x: u16, y: u16) -> Option<bool> {
         const RAIN_PER_CELL: u16 = 32;
         self.water_mark = None;
         let revision = self.surface_revision.checked_add(1)?;
+        if self.surface.is_none() {
+            let mut region = SurfaceRegion::new(&self.terrain_state, x, y)?;
+            let before = water_before(&region, Tile { x, y })?;
+            if region.rain(x, y, RAIN_PER_CELL)?.changed_cells == 0 {
+                return Some(false);
+            }
+            let wildlife = crate::region_wildlife::RegionWildlife::empty(
+                self.terrain_state.seed(), &region,
+            )?;
+            self.water_mark = WaterMark::changed(&region, before, RAIN_MARK);
+            self.surface = Some(region);
+            self.wildlife = Some(wildlife);
+            self.surface_revision = revision;
+            return Some(true);
+        }
         let region = self.surface.as_mut()?;
         let before = water_before(region, Tile { x, y })?;
         let changed = region.rain(x, y, RAIN_PER_CELL)?.changed_cells != 0;
