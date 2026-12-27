@@ -986,6 +986,62 @@ mod tests {
     }
 
     #[test]
+    fn native_drain_exposes_wet_rations_only_when_a_dry_exit_exists() {
+        use crate::{terrain_toolbar as tb, world_ffi as ffi};
+        use demiurge_core::settlement::CampSupply;
+        const W:i32 = 588;
+        const H:i32 = 1174;
+        let mut world=WorldView::default();
+        let (x,y)=(264,264);
+        world.terrain_state.paint((y-4..=y+4)
+            .flat_map(|yy| (x-4..=x+4).map(move |xx| (xx,yy))),Biome::Sand).unwrap();
+        world.terrain_state.paint([(x+1,y)],Biome::Forest).unwrap();
+        world.terrain_state.paint([(x+2,y)],Biome::Grass).unwrap();
+        world.found_camp(x,y).unwrap();
+        for _ in 0..3 { world.step_surface(x,y).unwrap(); }
+        assert_eq!(world.camp.as_ref().unwrap().houses(),1);
+        world.surface.as_mut().unwrap().rain(x,y,6).unwrap();
+        let traces=|world:&WorldView| world.camp.as_ref().unwrap().supply_traces(world.surface.as_ref().unwrap());
+        assert!(!matches!(traces(&world).food,CampSupply::Open(_)));
+        let footer=|world:&WorldView| {
+            let mut q=[[0f32;16];1024];
+            let mut flags=[0;1024];
+            let n=unsafe { ffi::dm_world_toolbar(world,W,H,q.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) } as usize;
+            let panel=q[..n].iter().find(|q|q[8..12]==[0.67,0.53,0.31,1.]).unwrap();
+            let scale=(panel[2]-panel[0])/88.;
+            let quads=q[..n].iter().filter(|q| q[1]>=panel[1]+27.*scale
+                && q[3]<=panel[1]+32.*scale && q[0]>=panel[0] && q[2]<=panel[2]
+                && q[8..12]==[1.,0.67,0.48,1.]).copied().collect::<Vec<_>>();
+            assert!(!quads.is_empty());
+            quads
+        };
+        let sealed=world.snapshot_edits();
+        let sealed_footer=footer(&world);
+        assert_eq!(world.snapshot_edits(),sealed);
+
+        let (drain_x,drain_y)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+            let p=(px as f32,py as f32);
+            (tb::hit(W,H,p.0,p.1)==Some(Some(tb::TOOL_DRAIN))).then_some(p)
+        })).unwrap();
+        assert_eq!(unsafe {ffi::dm_world_tap(&mut world,W,H,drain_x,drain_y)},2);
+        let v=world.viewport(W,H).unwrap();
+        let px=v.origin_x+(f32::from(x+2-v.offset_x)+0.5)*v.tile_pitch;
+        let py=v.origin_y+(f32::from(y-v.offset_y)+0.5)*v.tile_pitch;
+        assert_eq!(unsafe {ffi::dm_world_tap(&mut world,W,H,px,py)},3);
+        let lab=world.surface.as_ref().unwrap();
+        assert_eq!(lab.tile(x,y).unwrap().water,6);
+        assert!(matches!(traces(&world).food,CampSupply::Open(_)));
+        assert_eq!(traces(&world).wood,CampSupply::SiteUnsafe);
+        let open=world.snapshot_edits();
+        assert_ne!(footer(&world),sealed_footer);
+        assert_eq!(world.snapshot_edits(),open);
+
+        world.surface.as_mut().unwrap().inject(x,y,SurfaceInput::Water,12).unwrap();
+        assert_eq!(traces(&world).food,CampSupply::SiteUnsafe);
+        assert_eq!(footer(&world),sealed_footer);
+    }
+
+    #[test]
     fn real_camp_site_status_changes_on_rain_without_inventing_wood_or_mutating_save() {
         let mut world = WorldView::default();
         let (x,y) = (264,264);
