@@ -1826,6 +1826,30 @@ mod tests {
             for _ in 0..3 { assert_eq!(tap(view), 3); }
             let dry = save(view);
             assert!(dry.starts_with(b"DME3"));
+            // Native compact HUD: only signed glyphs occupy the badge gap.
+            let badge = |v| {
+                let mut quads = [0.; 16 * 1024];
+                let mut flags = [0; 1024];
+                let count = dm_world_toolbar(v, W, H, quads.as_mut_ptr(), flags.as_mut_ptr(), 1024);
+                assert!(count > 0);
+                let left = (W - 88 * 6) / 2;
+                let top = 19;
+                quads[..count as usize * 16].chunks_exact(16).filter(|q|
+                    (q[8..12] == [0.49, 0.91, 0.73, 1.0] || q[8..12] == [1.0, 0.67, 0.48, 1.0])
+                    && q[0] >= (left + 20 * 6) as f32 && q[2] <= (left + 31 * 6) as f32
+                    && q[1] >= (top + 3 * 6) as f32 && q[3] <= (top + 8 * 6) as f32
+                ).count()
+            };
+            assert_eq!(restore(&dry).unwrap().camp.unwrap().population(), 3);
+            choose(view, 0); // selecting Pan cannot produce or consume a report
+            assert_eq!(tap(view), 2); // inspect the existing camp after its tick
+            assert_eq!(badge(view), 6); // +1: three strokes each
+            let canonical = dm_world_create();
+            assert_eq!(dm_world_restore(canonical, dry.as_ptr(), dry.len() as i32), 1);
+            assert_eq!(tap(canonical), 2); // same camp reopened but no live report
+            assert_eq!(badge(canonical), 0);
+            assert_eq!(save(canonical), dry);
+            dm_world_destroy(canonical);
             let dry_camp = restore(&dry).unwrap().camp.unwrap();
             assert_eq!(dry_camp.site(), (256, 256));
             assert_eq!(dry_camp.ledger().food.stored, 12);
@@ -1844,6 +1868,7 @@ mod tests {
             choose(view, terrain_toolbar::TOOL_STEP);
             assert_eq!(tap(view), 3);
             let wet = save(view);
+            assert_eq!(badge(view), 0); // last completed tick had no birth or loss
             let wet_camp = restore(&wet).unwrap().camp.unwrap();
             assert_eq!(wet_camp.population(), 3);
             assert_eq!(wet_camp.ledger().food.harvested, dry_camp.ledger().food.harvested);

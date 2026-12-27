@@ -130,6 +130,7 @@ pub struct WorldView {
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
     camp: Option<Settlement>,
     camp_inspector_open: bool,
+    camp_population_change: i8,
     wildlife_inspection: Option<AnimalId>,
     terrain_survey: Option<(Tile, Biome)>,
     surface_revision: u64,
@@ -163,6 +164,7 @@ impl WorldView {
             wildlife: None,
             camp: None,
             camp_inspector_open: false,
+            camp_population_change: 0,
             wildlife_inspection: None,
             terrain_survey: None,
             surface_revision: 0,
@@ -221,6 +223,7 @@ impl WorldView {
         self.surface = prepared.surface;
         self.wildlife = prepared.wildlife;
         self.camp = prepared.camp;
+        self.camp_population_change = 0;
         self.camp_inspector_open = false;
         self.terrain_survey = None;
         self.wildlife_inspection = None; // Stable IDs are scoped to one loaded world.
@@ -276,6 +279,7 @@ impl WorldView {
             self.camp = Some(camp);
             self.surface_revision = revision;
         }
+        self.camp_population_change = 0;
         self.camp_inspector_open = true;
         self.terrain_survey = None;
         self.wildlife_inspection = None;
@@ -416,7 +420,7 @@ impl WorldView {
         let ledger = camp.ledger();
         crate::camp_panel::compose_supply(width, height, camp.population(), camp.houses(),
             ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), placement,
-            camp.next_resident_food_requirement(), out)
+            camp.next_resident_food_requirement(), self.camp_population_change, out)
     }
 
     pub(crate) fn emit_camp_routes(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
@@ -622,7 +626,12 @@ impl WorldView {
         surface.step(Weather::default())?;
         self.water_mark = None;
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
-        if let Some(camp) = &mut self.camp { camp.step(surface).ok()?; }
+        self.camp_population_change = if let Some(camp) = &mut self.camp {
+            let report = camp.step(surface).ok()?;
+            // Actual reports are bounded by settlement capacity; growth and losses
+            // cannot co-occur under the current rules (growth requires room and meals).
+            report.births as i8 - report.deaths as i8
+        } else { 0 };
         self.surface_revision = revision;
         Some(())
     }
