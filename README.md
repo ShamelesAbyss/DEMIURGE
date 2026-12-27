@@ -6,13 +6,17 @@
 
 **Shape a world. See what lives.**
 
-DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. Rust owns the simulation and EIDOLITH draws the world through native Vulkan. The signed First Life download uses **v0.4.0 LEVIATHAN**; current development source pins its Vulkan renderer to **v0.6.0 AION**.
+DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. Rust owns the simulation and EIDOLITH draws the world through native Vulkan. The current signed Android release uses **EIDOLITH v0.6.0 AION** for its Vulkan renderer.
 
-**First Life is the first playable release, not the finished civilization simulator.** Genesis Ascendant is the work to take it from one active patch of terrain to an evolving world.
+## Download AION v0.0.2
 
-[**Download First Life for Android ARM64**](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.1/DEMIURGE-v0.0.1-First-Life-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1) · [SHA-256](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.1/DEMIURGE-v0.0.1-First-Life-SHA256.txt)
+[**Download the signed Android ARM64 APK**](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.2/DEMIURGE-AION-code44-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.2)
 
-## Play First Life
+- **Build:** `0.1.42-aion` (Android code 44) · [Released source](https://github.com/ShamelesAbyss/DEMIURGE/commit/988511824518ae25d2709b4a50c03adf9a3a2bb7)
+- **APK SHA-256:** `9de85bd0cbd225b6f2de59514ba97121a55c84477c854480ede8abfab2743361`
+- **Verification:** ARM64 non-debug, 16 KiB alignment, Android v2/v3 signatures matching First Life, and all eight APK payload entries matched the approved unsigned input. AION has not been run on a phone or Fold for this release; an in-place Android upgrade and device performance have not been verified.
+
+## Start playing
 
 | Try this | What happens |
 | :--- | :--- |
@@ -26,7 +30,7 @@ DEMIURGE is an original god sandbox for Android. Shape the terrain, put life int
   <br><sub>First Life v0.0.1 on the hosted Android 15 test device. Actual game output, not a mockup.</sub>
 </p>
 
-**Release verification.** The production-signed APK installed and rendered on hosted Android 15 using SwiftShader Vulkan. Lava edits survived Home and a cold reopen; Rain changed the terrain; a camp could be founded; and a backup exported through Android’s picker opened read-only. Physical Fold transition behavior, GPU performance, battery, and sustained frame rate have not been qualified.
+**First Life v0.0.1 archive.** [ARM64 APK](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.1/DEMIURGE-v0.0.1-First-Life-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1) · [SHA-256](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.1/DEMIURGE-v0.0.1-First-Life-SHA256.txt). The historical LEVIATHAN APK installed and rendered on hosted Android 15 using SwiftShader Vulkan. Lava edits survived Home and a cold reopen; Rain changed the terrain; a camp could be founded; and a backup exported through Android’s picker opened read-only. Physical Fold transition behavior, GPU performance, battery, and sustained frame rate have not been qualified.
 
 **First Life limits.** The 32 × 32 Surface Lab is the active simulation, not the whole editable map. First Life does not have world import, multiple persistent settlements, kingdoms, neural inhabitants, or a finished world-management menu. The **Wet Glints** renderer path is for static markers, not animated rain.
 
@@ -42,7 +46,7 @@ The goal is a world that keeps changing when you look away, with a visual identi
 | **Titanheart · AION integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
 | **Divinity · Interface and worlds** | A coherent game UI, more legible controls, safe confirmed restore, and eventually multiple worlds without silently overwriting a save. |
 
-### Clockwork · on main, not in the First Life download
+### Clockwork · earlier source checkpoint
 
 | In current development source | What happens |
 | :--- | :--- |
@@ -60,9 +64,8 @@ results, not an Android in-place upgrade.
 
 **Clockwork code 41** is an unsigned internal ARM64 build of this source tree.
 Static packaging verified the exact NOOSPHERE renderer/shader provenance and
-16 KiB alignment. It was not installed, signed, or released. First Life remains
-the only signed download. No current-build Android pixels, physical Fold
-behavior or performance have been measured.
+16 KiB alignment. Clockwork was not installed, signed, or released. It is a
+historical checkpoint, not the current AION download.
 
 This Clockwork checkpoint builds the NOOSPHERE LUMEN renderer from its official release.
 DEMIURGE still owns gameplay state; neural inhabitants, the resident ledger,
@@ -70,9 +73,9 @@ and multi-region authority are not active in this build. The
 [Omnisphere pilot](https://github.com/ShamelesAbyss/DEMIURGE/pull/58)
 is a separate host experiment, not a game mode.
 
-### After Clockwork · development source
+### From Canopy Weave to AION · in v0.0.2
 
-| Change | What you can do in current source |
+| Change | What you can do |
 | :--- | :--- |
 | [Canopy Weave](https://github.com/ShamelesAbyss/DEMIURGE/pull/101) | Explore forests with softer tile seams and less repetitive canopy shapes. |
 | [Meteor aiming guide](https://github.com/ShamelesAbyss/DEMIURGE/pull/102) | See where to strike before and after opening a Surface Lab. |
@@ -80,22 +83,28 @@ is a separate host experiment, not a game mode.
 | [Wet Rations](https://github.com/ShamelesAbyss/DEMIURGE/pull/105) and [water outlines](https://github.com/ShamelesAbyss/DEMIURGE/pull/106) | See exactly where Rain or Drain changed water; a flooded camp can show a usable food route while timber work remains blocked. |
 | [Quench](https://github.com/ShamelesAbyss/DEMIURGE/pull/108) | Select the cyan **Q** and tap inside the Surface Lab to extinguish nearby flames without flooding the ground or advancing time. Fire can spread back. |
 | [Wildlife heat avoidance](https://github.com/ShamelesAbyss/DEMIURGE/pull/109) | Watch animals choose routes farther from fire and lava; grazers still prioritize avoiding immediate threats from predators. |
+### On main only · not in the v0.0.2 APK
+
+Development after the AION release source snapshot, starting with [#114](https://github.com/ShamelesAbyss/DEMIURGE/pull/114), is separate from the signed code 44 package. This includes the later work in [#126](https://github.com/ShamelesAbyss/DEMIURGE/pull/126) and [#127](https://github.com/ShamelesAbyss/DEMIURGE/pull/127).
+
+| Change | What you can do in current source |
+| :--- | :--- |
 | [Terrain Survey](https://github.com/ShamelesAbyss/DEMIURGE/pull/118) | Tap vacant ground with Pan selected to see its base biome, coordinates and actual Lab water. |
 | [Grazer forage](https://github.com/ShamelesAbyss/DEMIURGE/pull/117) and [shallow-forest recovery](https://github.com/ShamelesAbyss/DEMIURGE/pull/120) | Inspect forage on a grazer’s current tile. Intact forest with very shallow water can slowly replenish surviving wildlife food. That does not regrow trees, fuel or camp timber. |
 | [Camp population change](https://github.com/ShamelesAbyss/DEMIURGE/pull/121) | Inspect a camp to see its real population gain or loss from the last completed turn. |
 | [Center Lab](https://github.com/ShamelesAbyss/DEMIURGE/pull/122) | Open **Active World Info → Controls → Center Lab** to return the camera to the active Lab without changing zoom, speed, or the save. |
 
-These changes are not in the signed First Life download or the frozen Clockwork signing candidate. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is a reproducible unsigned checkpoint from an earlier source revision, not an installer. Host tests cover gameplay and save replay; these features have not been verified in a signed Android build.
+These source changes have not been packaged in the signed release. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is an earlier unsigned checkpoint, not an installer.
 
-### AION · renderer upgrade on main
+### AION · what the engine upgrade changes
 
-[Android build 44](https://github.com/ShamelesAbyss/DEMIURGE/pull/111) compiles the released AION Vulkan renderer and its exact bundled shaders. The unsigned ARM64 package passed the native and alignment checks, and the archived First Life world reopened and replayed its next Step exactly in the host test. No signed Android or physical Fold test has been run for this build.
+[Android build 44](https://github.com/ShamelesAbyss/DEMIURGE/pull/111) compiles the released AION Vulkan renderer and its exact bundled shaders. The archived First Life world reopened and replayed its next Step exactly in the native host test. This is save compatibility evidence on the host, not an Android in-place upgrade.
 
 DEMIURGE still owns its simulation and saves. The renderer pin does not turn on AION's new population, streaming, scheduling, or other simulation modules, and the presence of new shader code does not activate new effects by itself.
 
 ## Build and verify
 
-- **Engine:** [EIDOLITH v0.6.0 · AION](https://github.com/ShamelesAbyss/EIDOLITH/tree/2fd856309ec4ab59da8cbd4d62896404790d1c62) on main; First Life remains on the separately verified LEVIATHAN release
+- **Engine:** [EIDOLITH v0.6.0 · AION](https://github.com/ShamelesAbyss/EIDOLITH/tree/2fd856309ec4ab59da8cbd4d62896404790d1c62) in v0.0.2 and on main; the archived First Life build uses LEVIATHAN
 - **Runtime:** Rust owns world state and simulation; C++17 and JNI connect the Android host to the native Vulkan renderer. The package verifies the pinned LUMEN II shaders and a narrow, documented foreground-particle patch.
 - **Art:** The game generates its terrain and sprites in code. See the [nine-biome art plan](docs/OBJECTIVE.md#nine-biome-art-plan). This README’s banner and release capture are documentation, not game assets.
 
