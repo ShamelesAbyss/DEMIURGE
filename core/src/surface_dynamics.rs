@@ -139,6 +139,13 @@ impl SurfaceGrid {
         Some(true)
     }
 
+    /// Extinguish one burning cell immediately without changing fuel or fluids.
+    pub(crate) fn extinguish(&mut self, x: u16, y: u16) -> Option<bool> {
+        if x >= self.width || y >= self.height { return None; }
+        let tile = &mut self.tiles[usize::from(x) + usize::from(y) * usize::from(self.width)];
+        Some(core::mem::replace(&mut tile.burning, false))
+    }
+
     pub fn step(&mut self, weather: Weather) -> SurfaceTick {
         let width = usize::from(self.width);
         let height = usize::from(self.height);

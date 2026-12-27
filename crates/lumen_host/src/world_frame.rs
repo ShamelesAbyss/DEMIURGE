@@ -626,6 +626,16 @@ impl WorldView {
         Some(receipt)
     }
 
+    pub(crate) fn quench_surface(&mut self, x: u16, y: u16) -> Option<bool> {
+        let revision = self.surface_revision.checked_add(1)?;
+        let changed = self.surface.as_mut()?.quench(x,y)? != 0;
+        if changed {
+            self.surface_revision = revision;
+            self.water_mark = None;
+        }
+        Some(changed)
+    }
+
     pub(crate) fn has_water_mark(&self) -> bool {
         self.water_mark.is_some()
     }

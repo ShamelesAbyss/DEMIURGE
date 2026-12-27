@@ -1,12 +1,12 @@
 //! Procedural LUMEN foreground toolbar. Each emitted solid quad uses flag zero.
 
-pub const TOOLBAR_MAX_QUADS: usize = 824;
+pub const TOOLBAR_MAX_QUADS: usize = 888;
 use demiurge_core::{biome_field::Biome, sim_clock::SimRate};
 
 /// Rendering-only sentinel: the terrain palette owns the active brush.
 pub(crate) const NO_QUICK_TOOL: u8 = u8::MAX;
 
-pub const TOOL_COUNT: u8 = 14;
+pub const TOOL_COUNT: u8 = 15;
 pub const ACTION_TIME: u8 = 7;
 pub const TOOL_STEP: u8 = 4;
 pub const TOOL_GRAZER: u8 = 5;
@@ -18,6 +18,7 @@ pub const TOOL_CAMP: u8 = 10;
 pub const ACTION_BACKUP: u8 = 11;
 pub const TOOL_DRAIN: u8 = 12;
 pub const TOOL_METEOR: u8 = 13;
+pub const TOOL_QUENCH: u8 = 14;
 
 pub(crate) fn is_selectable(tool: u8) -> bool {
     tool < TOOL_COUNT && !matches!(tool, ACTION_TIME | ACTION_BACKUP)
@@ -30,15 +31,15 @@ const BUTTON: [f32; 4] = [0.10, 0.13, 0.17, 1.0];
 const AMBER: [f32; 4] = [0.97, 0.69, 0.30, 1.0];
 const ACTIVE: [f32; 4] = [0.21, 0.15, 0.11, 1.0];
 const LABEL: [f32; 4] = [0.86, 0.91, 0.94, 1.0];
-const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP", b"BACKUP", b"DRAIN", b"METEOR"];
-const SHORT_NAMES: [&[u8]; COUNT] = [b"PAN", b"WTR", b"FOR", b"LVA", b"STP", b"GRZ", b"PRW", b"CLK", b"RAN", b"IGN", b"CMP", b"BAK", b"DRN", b"MET"];
+const NAMES: [&[u8]; COUNT] = [b"PAN", b"WATER", b"FOREST", b"LAVA", b"STEP", b"GRAZER", b"PROWLER", b"TIME", b"RAIN", b"IGNITE", b"CAMP", b"BACKUP", b"DRAIN", b"METEOR", b"Q"];
+const SHORT_NAMES: [&[u8]; COUNT] = [b"PAN", b"WTR", b"FOR", b"LVA", b"STP", b"GRZ", b"PRW", b"CLK", b"RAN", b"IGN", b"CMP", b"BAK", b"DRN", b"MET", b"Q"];
 const COLORS: [[f32; 4]; COUNT] = [
     [0.80, 0.90, 0.96, 1.0], [0.35, 0.78, 0.98, 1.0],
     [0.48, 0.85, 0.52, 1.0], [1.00, 0.46, 0.24, 1.0],
     [1.00, 0.75, 0.40, 1.0], [0.94, 0.82, 0.54, 1.0],
     [0.87, 0.60, 0.87, 1.0], [0.51, 0.81, 0.85, 1.0],
     [0.54, 0.84, 1.00, 1.0], [1.00, 0.66, 0.32, 1.0], [0.87, 0.71, 0.52, 1.0],
-    [0.60, 0.83, 0.89, 1.0], [0.51, 0.96, 0.78, 1.0], [1.0, 0.61, 0.48, 1.0],
+    [0.60, 0.83, 0.89, 1.0], [0.51, 0.96, 0.78, 1.0], [1.0, 0.61, 0.48, 1.0], [0.64, 0.92, 1.0, 1.0],
 ];
 const ICONS: [[u16; 9]; COUNT] = [
     [16,56,16,146,511,146,16,56,16],             // pan arrows
@@ -67,6 +68,7 @@ const ICONS: [[u16; 9]; COUNT] = [
     [0b100010000, 0b010100000, 0b001010000,    // diagonal streak into a hot rock
      0b001101000, 0b000111100, 0b000101110,
      0b000111111, 0b000011110, 0b000001100],
+    [16,16,16,16,511,16,16,16,16],            // cold pulse
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -93,7 +95,7 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
     // In compact portrait, the old two rows stay in their original places;
     // Drain and Meteor share the top row. Very short windows stay two rows.
     let compact = wide_bw < 48 && h >= 288;
-    let count = if wide_bw >= 48 { COUNT as i32 } else if compact { 6 } else { 7 };
+    let count = if wide_bw >= 48 { COUNT as i32 } else if compact { 6 } else if inner_width >= 128 { 8 } else { 7 };
     let rows = (COUNT as i32 + count - 1) / count;
     let gaps = (count-1)*gap;
     let bw = (inner_width - gaps) / count;
@@ -118,7 +120,8 @@ fn layout(w: i32, h: i32) -> Option<Layout> {
         // Keep Drain's previous centered hit target; new powers extend to
         // its right without displacing the twelve established buttons.
         let x0=if compact && i >= i32::from(TOOL_DRAIN) {
-            (w-bw)/2+(i-i32::from(TOOL_DRAIN))*(bw+gap)
+            let offset = if i == i32::from(TOOL_QUENCH) { -1 } else { i-i32::from(TOOL_DRAIN) };
+            (w-bw)/2+offset*(bw+gap)
         } else { (w-row_width)/2+col*(bw+gap) };
         let y0=panel.y0+pad+row*(bh+gap);
         Rect { x0, y0, x1:x0+bw, y1:y0+bh }
@@ -176,7 +179,7 @@ fn letter(c:u8)->[u16;7] {
         b'G'=>[14,17,16,23,17,17,15], b'Z'=>[31,1,2,4,8,16,31],
         b'V'=>[17,17,17,17,17,10,4], b'W'=>[17,17,17,21,21,21,10],
         b'I'=>[14,4,4,4,4,4,14], b'M'=>[17,27,21,21,17,17,17],
-        b'U'=>[17,17,17,17,17,17,14], b'X'=>[17,17,10,4,10,17,17],
+        b'Q'=>[14,17,17,17,21,18,13], b'U'=>[17,17,17,17,17,17,14], b'X'=>[17,17,10,4,10,17,17],
         b'0'=>[14,17,19,21,25,17,14], b'1'=>[4,12,4,4,4,4,14], b'2'=>[14,17,1,2,4,8,31], b'5'=>[31,16,30,1,1,17,14],
         _=>[0;7],
     }
