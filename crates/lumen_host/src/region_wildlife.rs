@@ -75,6 +75,13 @@ impl RegionWildlife {
         self.grid.forage().get(idx).copied()
     }
 
+    pub(crate) fn adjacent_prey_at_tile(&self, region: &SurfaceRegion, x: u16, y: u16) -> Option<u16> {
+        let local_x=x.checked_sub(self.origin.0)?;
+        let local_y=y.checked_sub(self.origin.1)?;
+        Some(self.grid.adjacent_prey_count(local_x,local_y,
+            |x,y| passable(self.origin,region,x,y)))
+    }
+
     /// Select by the actual occupied world tile, not an atlas pixel or a
     /// potentially stale pose. This is only called when Pan is tapped.
     pub(crate) fn id_at_tile(&self, world_x: u16, world_y: u16) -> Option<AnimalId> {

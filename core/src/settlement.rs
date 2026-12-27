@@ -425,14 +425,33 @@ impl Settlement {
             let Some(tile)=region.tile(cell.x,cell.y) else { return false; };
             if tile.water != 0 || tile.fuel == 0 || !passable(tile) { return false; }
             let (x,y)=(cell.x,cell.y);
-            [
-                x.checked_sub(1).map(|x| (x,y)),
-                x.checked_add(1).map(|x| (x,y)),
-                y.checked_sub(1).map(|y| (x,y)),
-                y.checked_add(1).map(|y| (x,y)),
-            ].into_iter().flatten().any(|(x,y)| region.tile(x,y).is_some_and(|source|
-                source.water == 0 && (source.lava != 0 || (source.burning && source.fuel != 0))))
+            Self::direct_heat(region, x, y)
         })
+    }
+
+    /// Live occupied and otherwise passable camp whose expansion is on hold.
+    /// This does not promise an immediate build or birth when heat clears.
+    pub fn heat_holds_expansion(&self, region: &SurfaceRegion) -> bool {
+        self.tick == region.tick_count()
+            && region.tile(self.site.0,self.site.1).is_some_and(|site| self.heat_hold_at(region, site))
+            && self.lab_matches(region)
+    }
+
+    fn heat_hold_at(&self, region: &SurfaceRegion, site: &SurfaceTile) -> bool {
+        self.population > 0 && passable(site)
+            && (self.houses < MAX_HOUSES || self.next_resident_food_requirement().is_some())
+            && Self::direct_heat(region, self.site.0, self.site.1)
+    }
+
+    // Only live orthogonal heat can hold off expansion; no diagonal forecast.
+    fn direct_heat(region: &SurfaceRegion, x: u16, y: u16) -> bool {
+        [
+            x.checked_sub(1).map(|x| (x,y)),
+            x.checked_add(1).map(|x| (x,y)),
+            y.checked_sub(1).map(|y| (x,y)),
+            y.checked_add(1).map(|y| (x,y)),
+        ].into_iter().flatten().any(|(x,y)| region.tile(x,y).is_some_and(|source|
+            source.water == 0 && (source.lava != 0 || (source.burning && source.fuel != 0))))
     }
 
     fn route_points(&self, parents: &[Option<usize>; CELLS], mut index: usize) -> CampRoute {
@@ -513,7 +532,11 @@ impl Settlement {
         self.food_used += u16::from(report.fed);
         self.population = report.fed;
 
-        if report.site_safe && self.population > 0 {
+        // Feed and bank supplies as usual; never spend timber or add
+        // residents beside a live heat source. Re-evaluate on each Step.
+        if report.site_safe && self.population > 0
+            && !self.heat_hold_at(region, site)
+        {
             let ledger = self.ledger();
             if report.deaths == 0 && self.houses < MAX_HOUSES && ledger.wood.stored >= WOOD_PER_HOUSE {
                 self.houses += 1;
