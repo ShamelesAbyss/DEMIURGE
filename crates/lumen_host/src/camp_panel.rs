@@ -215,7 +215,7 @@ fn drain_hint(status: &[u8], traces: Option<demiurge_core::settlement::CampSuppl
     use demiurge_core::settlement::CampSupply::FloodCut;
     if status == b"FLOODED" {
         Some(b"USE DRAIN")
-    } else if status == b"CAMP SAFE" && traces.is_some_and(|t| t.food == FloodCut || t.wood == FloodCut) {
+    } else if matches!(status, b"CAMP SAFE" | b"HEAT HOLD") && traces.is_some_and(|t| t.food == FloodCut || t.wood == FloodCut) {
         Some(b"DRAIN PATH")
     } else {
         None
@@ -295,7 +295,7 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
     let hint = if rations { Some(&b"DRAIN"[..]) } else { drain_hint(status, traces) };
     let (status, color) = if rations {
         (&b"WET RATIONS"[..], HAZARD)
-    } else if HAZARDS.contains(&status) {
+    } else if status == b"HEAT HOLD" || HAZARDS.contains(&status) {
         (status, HAZARD)
     } else {
         (&b"CAMP SAFE"[..], SAFE)
@@ -719,6 +719,7 @@ mod tests {
         let dry = Some(CampSupplyTraces { food: NoStock, wood: RouteCut });
         assert_eq!(drain_hint(b"FLOODED", None), Some(&b"USE DRAIN"[..]));
         assert_eq!(drain_hint(b"CAMP SAFE", wet), Some(&b"DRAIN PATH"[..]));
+        assert_eq!(drain_hint(b"HEAT HOLD", wet), Some(&b"DRAIN PATH"[..]));
         assert_eq!(drain_hint(b"CAMP SAFE", dry), None);
         for status in [b"FIRE".as_slice(), b"LAVA", b"NO STOCKS", b"ROUTE CUT", b"UNKNOWN"] {
             assert_eq!(drain_hint(status, wet), None);

@@ -1921,11 +1921,28 @@ mod tests {
             assert_eq!((before.houses(),control.houses()),(0,1));
             assert_eq!((before.ledger().wood.stored,before.ledger().wood.used),(WOOD_PER_HOUSE,0));
             assert_eq!(control.ledger().wood.used,WOOD_PER_HOUSE);
+            let check_compact_label=|w:*mut WorldView, title:&[u8]| {
+                let (live,camp)=read(w);
+                assert_eq!(camp.condition(&live),demiurge_core::settlement::CampCondition::Safe);
+                assert_eq!(camp.heat_holds_expansion(&live), title==b"HEAT HOLD");
+                let ledger=camp.ledger();
+                let mut expected=[[0.;16];crate::camp_panel::MAX_QUADS];
+                let mut actual=expected;
+                let count=crate::camp_panel::compose_supply(288,220,camp.population(),camp.houses(),
+                    ledger.food.stored,ledger.wood.stored,title,Some(camp.supply_traces(&live)),
+                    camp.condition(&live),camp.next_resident_food_requirement(),None,0,&mut expected);
+                assert!(count>0);
+                assert_eq!((&*w).emit_camp_inspector(288,220,&mut actual),count);
+                assert_eq!(actual[..count],expected[..count]);
+            };
             let checkpoint=save(hot);
             let replay=open(&checkpoint);
             for w in [hot,replay] {
+                assert!((&mut *w).toggle_camp_inspector_at_tile(x,y));
+                check_compact_label(w,b"HEAT HOLD");
                 choose(w,terrain_toolbar::TOOL_QUENCH,7);
                 hit(w,x+1,y);
+                check_compact_label(w,b"CAMP SAFE");
                 choose(w,terrain_toolbar::TOOL_STEP,2);
                 hit(w,x,y);
             }

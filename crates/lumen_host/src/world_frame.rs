@@ -413,6 +413,7 @@ impl WorldView {
         let (Some(camp), Some(region)) = (&self.camp, &self.surface) else { return 0; };
         let placement = camp.condition(region);
         let status: &[u8] = match placement {
+            CampCondition::Safe if camp.heat_holds_expansion(region) => b"HEAT HOLD",
             CampCondition::Safe => b"CAMP SAFE",
             CampCondition::Flooded => b"FLOODED",
             CampCondition::Fire => b"FIRE",
