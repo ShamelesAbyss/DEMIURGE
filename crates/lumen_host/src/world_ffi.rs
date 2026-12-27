@@ -1371,6 +1371,18 @@ mod tests {
             assert!(focus(gone,W,H).is_none());
             dm_world_destroy(gone);
 
+            let expected_forage_card=|world: *const WorldView, forage| {
+                let (id,current)=(&*world).inspected_wildlife().unwrap();
+                let real=(&*world).snapshot_edits().unwrap();
+                let mut expected=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
+                let count=crate::camp_panel::compose_wildlife(W,H,id,current,None,Some(forage),&mut expected);
+                assert!(count>0);
+                let mut quads=[[0.;16];1024];
+                let mut flags=[0;1024];
+                let used=dm_world_toolbar(world,W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) as usize;
+                assert_eq!(&quads[used-count..used],&expected[..count]);
+                assert_eq!((&*world).snapshot_edits().unwrap(),real);
+            };
             let (px,py)=screen(world,x,y);
             assert_eq!(dm_world_tap(world,W,H,px,py),2);
             assert_eq!((&*world).inspected_wildlife().unwrap().0,selected);
@@ -1379,7 +1391,13 @@ mod tests {
             let ring=focus(world,W,H).unwrap();
             assert!(focus(world,288,640).is_some());
             assert!(focus(world,2076,2152).is_some());
-            assert_eq!((&mut *world).step_surface(x,y),Some(()));
+            expected_forage_card(world,0);
+            let (step_x,step_y)=(0..H).rev().step_by(4).find_map(|sy| (0..W).step_by(4).find_map(|sx|
+                (terrain_toolbar::hit(W,H,sx as f32,sy as f32)==Some(Some(terrain_toolbar::TOOL_STEP)))
+                    .then_some((sx as f32,sy as f32)))).unwrap();
+            assert_eq!(dm_world_tap(world,W,H,step_x,step_y),2);
+            assert_eq!(dm_world_tap(world,W,H,px,py),3);
+            expected_forage_card(world,10);
             let (id,facts)=(&*world).inspected_wildlife().unwrap();
             let facts=facts.unwrap();
             assert_eq!(id,selected);
@@ -1401,7 +1419,8 @@ mod tests {
             assert_eq!(dm_world_pan(world,780.,0.,W,H),1);
             assert_eq!(focus(world,W,H),Some(moved));
 
-            assert_eq!((&mut *world).step_surface(x,y),Some(()));
+            assert_eq!(dm_world_tap(world,W,H,px,py),3);
+            expected_forage_card(world,6);
             let (id,new_facts)=(&*world).inspected_wildlife().unwrap();
             assert_eq!(id,selected);
             assert_eq!(new_facts.unwrap().energy,54);
@@ -1485,7 +1504,7 @@ mod tests {
             assert_ne!(after,source);
             for (width,height) in [(288,220),(W,H),(2076,2152)] {
                 let mut missing=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
-                let n=crate::camp_panel::compose_wildlife(width,height,AnimalId(1),None,None,&mut missing);
+                let n=crate::camp_panel::compose_wildlife(width,height,AnimalId(1),None,None,None,&mut missing);
                 let (q,f)=foreground(world,width,height);
                 assert!(n>0 && q.len()>=n);
                 assert_eq!(&q[q.len()-n..],&missing[..n]);

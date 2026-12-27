@@ -64,6 +64,17 @@ impl RegionWildlife {
 
     pub(crate) fn grid(&self) -> &WildlifeGrid { &self.grid }
 
+    /// Remaining conserved forage on one world tile, not food in the
+    /// wider habitat or a prediction of the animal's next action.
+    pub(crate) fn forage_at_tile(&self, x: u16, y: u16) -> Option<u16> {
+        let local_x = x.checked_sub(self.origin.0)?;
+        let local_y = y.checked_sub(self.origin.1)?;
+        let (width, height) = self.grid.dimensions();
+        if local_x >= width || local_y >= height { return None; }
+        let idx = usize::from(local_y) * usize::from(width) + usize::from(local_x);
+        self.grid.forage().get(idx).copied()
+    }
+
     /// Select by the actual occupied world tile, not an atlas pixel or a
     /// potentially stale pose. This is only called when Pan is tapped.
     pub(crate) fn id_at_tile(&self, world_x: u16, world_y: u16) -> Option<AnimalId> {
