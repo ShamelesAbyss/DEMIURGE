@@ -231,9 +231,13 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
     }
 }
 
-// The added Paint chip never splits, shifts, or overlaps an existing button.
-fn paint_chip(width: i32, height: i32, selected: u8) -> Option<Rect> {
-    if (!(1..=3).contains(&selected) && selected != NO_QUICK_TOOL) || width < 220 || height < 220 { return None; }
+// The radius chip never splits, shifts, or overlaps an existing button.
+pub(crate) fn is_water_radius_tool(selected: u8) -> bool {
+    matches!(selected, TOOL_RAIN | TOOL_DRAIN)
+}
+fn radius_chip(width: i32, height: i32, selected: u8) -> Option<Rect> {
+    if (!(1..=3).contains(&selected) && selected != NO_QUICK_TOOL
+        && !is_water_radius_tool(selected)) || width < 220 || height < 220 { return None; }
     let l = layout(width, height)?;
     let right_power = l.buttons[usize::from(TOOL_METEOR)];
     let (x0, y0, bw, bh) = if right_power.y1 <= l.buttons[0].y0 {
@@ -247,15 +251,36 @@ fn paint_chip(width: i32, height: i32, selected: u8) -> Option<Rect> {
     })
 }
 
-pub(crate) fn hit_paint_chip(width: i32, height: i32, selected: u8, x: f32, y: f32) -> bool {
-    paint_chip(width, height, selected).is_some_and(|b| b.contains(x, y))
+pub(crate) fn hit_radius_chip(width: i32, height: i32, selected: u8, x: f32, y: f32) -> bool {
+    radius_chip(width, height, selected).is_some_and(|b| b.contains(x, y))
 }
 
-fn emit_paint_chip(b: Rect, radius: u8, biome: Option<Biome>, writer: &mut Writer<'_>) {
+fn emit_radius_chip(b: Rect, selected: u8, radius: u8, biome: Option<Biome>, writer: &mut Writer<'_>) {
     writer.solid(b, AMBER);
     writer.solid(b.inset(1), BUTTON);
     let bw = b.x1 - b.x0;
     let bh = b.y1 - b.y0;
+    if is_water_radius_tool(selected) {
+        // Native HUD space is shared with the camp inspector. Keep the water
+        // label to a handful of strokes rather than a pixel per glyph bit.
+        let x = b.x0 + (bw - 26) / 2;
+        let y = b.y0 + (bh - 14) / 2;
+        for [l,t,r,bb] in [
+            [0,0,2,14], [2,0,8,2], [8,2,10,6], [2,6,8,8],
+            [6,8,8,10], [8,10,10,12], [10,12,12,14],
+        ] {
+            writer.solid(Rect { x0:x+l, y0:y+t, x1:x+r, y1:y+bb }, AMBER);
+        }
+        let segments: &[[i32; 4]] = match radius {
+            0 => &[[0,0,10,2], [0,2,2,12], [8,2,10,12], [0,12,10,14]],
+            1 => &[[2,2,4,4], [4,0,6,12], [2,12,8,14]],
+            _ => &[[0,0,10,2], [8,2,10,6], [0,6,10,8], [0,8,2,12], [0,12,10,14]],
+        };
+        for &[l,t,r,bb] in segments {
+            writer.solid(Rect { x0:x+16+l, y0:y+t, x1:x+16+r, y1:y+bb }, AMBER);
+        }
+        return;
+    }
     let upper: &[u8] = match biome {
         None => b"PAINT",
         Some(Biome::DeepOcean) => b"DEEP",
@@ -279,19 +304,19 @@ fn emit_paint_chip(b: Rect, radius: u8, biome: Option<Biome>, writer: &mut Write
     }
 }
 
-pub(crate) fn paint_chip_quads(width: i32, height: i32, selected: u8, radius: u8, biome: Option<Biome>) -> usize {
-    let Some(b) = paint_chip(width, height, selected) else { return 0; };
+pub(crate) fn radius_chip_quads(width: i32, height: i32, selected: u8, radius: u8, biome: Option<Biome>) -> usize {
+    let Some(b) = radius_chip(width, height, selected) else { return 0; };
     let mut writer = Writer { out: None, count: 0 };
-    emit_paint_chip(b, radius, biome, &mut writer);
+    emit_radius_chip(b, selected, radius, biome, &mut writer);
     writer.count
 }
 
-pub(crate) fn compose_paint_chip(width: i32, height: i32, selected: u8, radius: u8, biome: Option<Biome>,
+pub(crate) fn compose_radius_chip(width: i32, height: i32, selected: u8, radius: u8, biome: Option<Biome>,
     out: &mut [[f32;16]]) -> usize {
-    let Some(b) = paint_chip(width, height, selected) else { return 0; };
-    if out.len() < paint_chip_quads(width, height, selected, radius, biome) { return 0; }
+    let Some(b) = radius_chip(width, height, selected) else { return 0; };
+    if out.len() < radius_chip_quads(width, height, selected, radius, biome) { return 0; }
     let mut writer = Writer { out: Some(out), count: 0 };
-    emit_paint_chip(b, radius, biome, &mut writer);
+    emit_radius_chip(b, selected, radius, biome, &mut writer);
     writer.count
 }
 
@@ -362,24 +387,24 @@ mod tests {
     fn border(b:Rect)->[f32;4] {[b.x0 as f32,b.y0 as f32,b.x1 as f32,b.y1 as f32]}
 
     #[test]
-    fn paint_chip_retains_all_existing_hit_rectangles_and_stays_in_bounds() {
+    fn radius_chip_retains_all_existing_hit_rectangles_and_stays_in_bounds() {
         for (w,h) in [(220,288),(288,640),(320,240),(588,1174),(1076,1635),(2076,2152),(2400,320)] {
             let l = layout(w,h).unwrap();
-            let chip = paint_chip(w,h,1).unwrap();
+            let chip = radius_chip(w,h,1).unwrap();
             let x = (chip.x0+chip.x1) as f32 / 2.;
             let y = (chip.y0+chip.y1) as f32 / 2.;
-            assert!(hit_paint_chip(w,h,1,x,y));
-            assert!(!hit_paint_chip(w,h,0,x,y));
+            assert!(hit_radius_chip(w,h,1,x,y));
+            assert!(!hit_radius_chip(w,h,0,x,y));
             for (i,b) in l.buttons.iter().enumerate() {
                 assert!(chip.x1 <= b.x0 || chip.x0 >= b.x1 || chip.y1 <= b.y0 || chip.y0 >= b.y1);
                 assert_eq!(hit(w,h,(b.x0+b.x1) as f32/2.,(b.y0+b.y1) as f32/2.),Some(Some(i as u8)));
             }
             let mut a = [[0.;16];100];
             let mut b = a;
-            let n = compose_paint_chip(w,h,1,1,None,&mut a);
-            assert_eq!(n, paint_chip_quads(w,h,1,1,None));
+            let n = compose_radius_chip(w,h,1,1,None,&mut a);
+            assert_eq!(n, radius_chip_quads(w,h,1,1,None));
             assert!(n > 10);
-            let m = compose_paint_chip(w,h,1,2,None,&mut b);
+            let m = compose_radius_chip(w,h,1,2,None,&mut b);
             assert_ne!(&a[..n],&b[..m]);
             assert!(a[..n].iter().all(|q| q[0]>=0. && q[1]>=0. && q[2]<=w as f32 && q[3]<=h as f32));
         }
