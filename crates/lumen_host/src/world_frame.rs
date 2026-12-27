@@ -427,7 +427,7 @@ impl WorldView {
         crate::camp_panel::compose_supply(width, height, camp.population(), camp.houses(),
             ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), placement,
             camp.next_resident_food_requirement(),
-            (placement == CampCondition::Empty).then(|| camp.reoccupation_meal_gap(region)).flatten(),
+            (placement == CampCondition::Empty).then(|| camp.founder_meals(region)).flatten(),
             self.camp_population_change, out)
     }
 

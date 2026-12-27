@@ -196,6 +196,13 @@ fn capacity(biome: Biome, tile: &SurfaceTile) -> (u16, u16) {
     (food, wood)
 }
 
+/// Read-only requirements at a safe abandoned camp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FounderMeals {
+    pub missing: u16,
+    pub water_cut: bool,
+}
+
 impl Settlement {
     /// Initialize stocks from the actual activation baseline, then account
     /// immediately for any fire damage between activation and founding.
@@ -233,22 +240,34 @@ impl Settlement {
         }
     }
 
-    /// Founder meals still missing after current stores and reachable live
-    /// food are both counted. Only available for a safe abandoned camp.
-    pub fn reoccupation_meal_gap(&self, region: &SurfaceRegion) -> Option<u16> {
-        self.reoccupation_meal_plan(region).ok().map(|(missing, _)| missing)
+    /// Distinguishes a shortage reachable now from one that water alone
+    /// explains. This is not a prediction of the effect of any Drain action.
+    pub fn founder_meals(&self, region: &SurfaceRegion) -> Option<FounderMeals> {
+        let live = self.reoccupation_tiles(region).ok()?;
+        let (missing, _) = self.reoccupation_meal_plan(live, false);
+        let water_cut = missing > 0 && self.reoccupation_meal_plan(live, true).0 == 0;
+        Some(FounderMeals { missing, water_cut })
     }
 
-    fn reoccupation_meal_plan(&self, region: &SurfaceRegion)
-        -> Result<(u16, [u16; CELLS]), SettlementError>
+    fn reoccupation_tiles<'a>(&self, region: &'a SurfaceRegion)
+        -> Result<[Option<&'a SurfaceTile>; CELLS], SettlementError>
     {
         if !self.lab_matches(region) { return Err(SettlementError::WrongLab); }
         if self.tick != region.tick_count() { return Err(SettlementError::NonconsecutiveTick); }
         if self.population != 0 { return Err(SettlementError::AlreadyOccupied); }
         let live = self.cells.map(|cell| cell.and_then(|cell| region.tile(cell.x, cell.y)));
-        let reachable = Self::gathering_routes(live.map(|tile| tile.is_some_and(passable)));
-        if !reachable[CENTER] { return Err(SettlementError::Impassable); }
+        if !live[CENTER].is_some_and(passable) { return Err(SettlementError::Impassable); }
+        Ok(live)
+    }
 
+    fn reoccupation_meal_plan(&self, live: [Option<&SurfaceTile>; CELLS], ignore_water: bool)
+        -> (u16, [u16; CELLS])
+    {
+        let reachable = Self::gathering_routes(live.map(|tile| tile.is_some_and(|tile| {
+            let mut walkable = *tile;
+            if ignore_water { walkable.water = 0; }
+            passable(&walkable)
+        })));
         let mut missing = u16::from(FOUNDER_POP).saturating_sub(self.ledger().food.stored);
         let mut take = [0; CELLS];
         for (i, cell) in self.cells.iter().enumerate() {
@@ -259,14 +278,14 @@ impl Settlement {
                 missing -= take[i];
             }
         }
-        Ok((missing, take))
+        (missing, take)
     }
 
     /// Explicitly reopen the same abandoned site with two founders. Charge
     /// their first meals against real local stores and reachable finite forage;
     /// retain all previous structures and depletion. Rejection is atomic.
     pub fn reoccupy(&mut self, region: &SurfaceRegion) -> Result<(), SettlementError> {
-        let (missing, take) = self.reoccupation_meal_plan(region)?;
+        let (missing, take) = self.reoccupation_meal_plan(self.reoccupation_tiles(region)?, false);
         if missing != 0 { return Err(SettlementError::InsufficientFood); }
         self.observe_terrain(region, false);
         for (cell, amount) in self.cells.iter_mut().zip(take) {
@@ -620,6 +639,36 @@ mod tests {
     }
 
     #[test]
+    fn founder_water_cut_requires_enough_meals_without_ignoring_fire_or_lava() {
+        let mut terrain = TerrainEdits::new(77);
+        terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
+        terrain.paint([(X-1,Y),(X+1,Y)], Biome::Grass).unwrap();
+        let dry = SurfaceRegion::new(&terrain,X,Y).unwrap();
+        let mut camp = Settlement::found(&dry,X,Y).unwrap();
+        camp.population = 0;
+        camp.food_used = camp.cells.iter_mut().flatten().map(|cell| {
+            let keep = u16::from(cell.y == Y && cell.x.abs_diff(X) == 1);
+            cell.food.take(cell.food.remaining() - keep)
+        }).sum();
+        assert!(camp.validate());
+        let before = camp.checkpoint_bytes();
+        for blocker in [None, Some(SurfaceInput::Ignite), Some(SurfaceInput::Lava)] {
+            let mut lab = dry.clone();
+            assert_eq!(lab.inject(X-1,Y,SurfaceInput::Water,40).unwrap().accepted,40);
+            if let Some(kind) = blocker {
+                assert_eq!(lab.inject(X+1,Y,kind,1).unwrap().accepted,1);
+            }
+            let preview = camp.founder_meals(&lab).unwrap();
+            assert_eq!(preview.water_cut, blocker.is_none());
+            assert_eq!(preview.missing, if blocker.is_none() {1} else {2});
+            let before_region = lab.clone();
+            assert_eq!(camp.reoccupy(&lab),Err(SettlementError::InsufficientFood));
+            assert_eq!(camp.checkpoint_bytes(),before);
+            assert_eq!(lab,before_region);
+        }
+    }
+
+    #[test]
     fn abandoned_camp_previews_and_charges_the_same_reachable_founder_meals() {
         let mut terrain = TerrainEdits::new(77);
         terrain.paint((Y-4..=Y+4).flat_map(|y| (X-4..=X+4).map(move |x| (x,y))), Biome::Sand).unwrap();
@@ -640,7 +689,7 @@ mod tests {
             assert!(camp.validate());
             let before = camp.checkpoint_bytes();
             assert_eq!(camp.ledger().food.stored, 0);
-            assert_eq!(camp.reoccupation_meal_gap(&lab), Some(2-remaining));
+            assert_eq!(camp.founder_meals(&lab), Some(FounderMeals {missing: 2-remaining, water_cut: false}));
             assert_eq!(camp.checkpoint_bytes(), before);
             if remaining == 1 {
                 assert_eq!(camp.reoccupy(&lab), Err(SettlementError::InsufficientFood));
@@ -656,7 +705,7 @@ mod tests {
         let mut camp = Settlement::found(&lab,X,Y).unwrap();
         camp.population = 0;
         lab.inject(X,Y,SurfaceInput::Water,40).unwrap();
-        assert_eq!(camp.reoccupation_meal_gap(&lab),None);
+        assert_eq!(camp.founder_meals(&lab),None);
         assert_eq!(camp.reoccupy(&lab),Err(SettlementError::Impassable));
     }
 

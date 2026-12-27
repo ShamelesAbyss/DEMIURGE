@@ -2087,7 +2087,7 @@ mod tests {
                     && q[1] >= (19+42*6) as f32 && q[3] <= (19+47*6) as f32).count()
             };
             assert_eq!(tap(X,Y),2); // Pan remains inspection-only.
-            assert_eq!(camp.reoccupation_meal_gap(&lab), Some(2));
+            assert_eq!(camp.founder_meals(&lab), Some(demiurge_core::settlement::FounderMeals {missing:2,water_cut:true}));
             assert!(meal_label([1.0,0.67,0.48,1.0]) > 0);
             assert_eq!(bytes(),abandoned);
             choose(terrain_toolbar::TOOL_CAMP);
@@ -2098,7 +2098,7 @@ mod tests {
             let drained=bytes();
             let rechecked = settlement_snapshot::restore(&drained).unwrap();
             assert_eq!(rechecked.camp.unwrap(),camp);
-            assert_eq!(camp.reoccupation_meal_gap(&rechecked.lab.experiment.unwrap().0), Some(0));
+            assert_eq!(camp.founder_meals(&rechecked.lab.experiment.unwrap().0), Some(demiurge_core::settlement::FounderMeals {missing:0,water_cut:false}));
             assert!(meal_label([0.49,0.91,0.73,1.0]) > 0);
             assert_eq!(bytes(),drained);
             choose(terrain_toolbar::TOOL_CAMP);
