@@ -156,12 +156,20 @@ impl Writer<'_> {
     }
 
     fn word(&mut self, x: i32, y: i32, word: &[u8], rgba: [f32; 4]) {
+        // Adjacent identical rows can share the same rectangle without
+        // changing any glyph pixels. This keeps the card within the mobile
+        // critical lane even beside the full-size toolbar.
         for (i, &ch) in word.iter().enumerate() {
             if self.count >= self.limit { break; }
             let left = x + i as i32 * 4;
             if left + 3 > CELLS_W - 2 { break; }
             let rows = glyph(ch);
-            for (row, &mask) in rows.iter().enumerate() {
+            let mut row = 0;
+            while row < rows.len() {
+                let start_row = row;
+                let mask = rows[row];
+                row += 1;
+                while row < rows.len() && rows[row] == mask { row += 1; }
                 if mask == 0 { continue; }
                 let mut col = 0i32;
                 while col < 3 {
@@ -171,7 +179,8 @@ impl Writer<'_> {
                         while col < 3 && (mask & (1u8 << (2 - col))) != 0 {
                             col += 1;
                         }
-                        self.cells(left + start, y + row as i32, col - start, 1, rgba);
+                        self.cells(left + start, y + start_row as i32, col - start,
+                            (row - start_row) as i32, rgba);
                     } else {
                         col += 1;
                     }

@@ -3220,11 +3220,11 @@ mod tests {
                 let n = dm_world_scene_v2(world, w, h, quads.as_mut_ptr().cast(),
                     flags.as_mut_ptr(), 2048, core::ptr::null_mut()) as usize;
                 assert!(n >= card_len);
-                assert_eq!(&quads[n - card_len..n], &expected[..card_len]);
+                assert!(quads[n - card_len..n] == expected[..card_len], "full Observatory at {w}x{h}, {card_len} quads");
                 assert!(flags[n - card_len..n].iter().all(|flag|
                     *flag == crate::titanheart_budget::QUAD_FLAG_CRITICAL));
 
-                for tab in [ObservatoryTab::Econ, ObservatoryTab::Overview] {
+                for tab in [ObservatoryTab::Econ, ObservatoryTab::Politics, ObservatoryTab::History, ObservatoryTab::Overview] {
                     let (x, y) = (8..toolbar_top as i32).find_map(|y| {
                         (0..w).find_map(|x| {
                             let p = (x as f32 + 0.5, y as f32 + 0.5);
