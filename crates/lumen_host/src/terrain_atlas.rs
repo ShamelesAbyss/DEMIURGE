@@ -349,30 +349,35 @@ fn terrain_wrap(value: usize, origin: i32) -> i32 {
 }
 
 fn slate_ridge(x: usize, y: usize) -> Color {
-    // Cut the periodic field through quiet facets rather than a bright line.
-    let (x,y) = ((x + 22) % INTERIOR,(y + 13) % INTERIOR);
-    let weather = field(x,y,6,0x8837);
-    let grit = field(x,y,4,0x91b2);
-    let mut stone = blend([37,43,55],[73,84,95],(weather+grit)/2);
-    let peaks = [(3,4,5),(14,4,4),(8,12,5),(20,12,5),(2,19,4),(13,20,5)];
-    let mut reach = 0;
-    for (px,py,size) in peaks {
-        let dx = terrain_wrap(x,px);
-        let dy = terrain_wrap(y,py);
-        let spine = dx - dy.div_euclid(3);
-        let distance = (spine.abs()*2 + dy.abs()*2 + (dx+dy).abs()) / 3;
-        let shoulder = size - distance;
-        if shoulder <= reach { continue; }
-        reach = shoulder;
-        let ridge = if spine == 0 { [160,174,178] }
-            else if spine < 0 { blend([70,93,108],[122,149,157],180+weather/7) }
-            else { blend([38,48,63],[83,91,103],120+weather/6) };
-        stone = blend(stone,ridge,(shoulder*62 + grit/10).min(255));
+    // A single open fault, not the old six equally bright pinpoints.
+    // The rock's underlying periodic wash shows through the outer edge.
+    let wash = field(x, y, 8, 0x8837);
+    let grit = field(x, y, 4, 0x91b2);
+    let mut rock = blend([37,45,57], [84,96,107], (wash*3+grit)/4);
+    let edges = x.min(y).min(INTERIOR-1-x).min(INTERIOR-1-y) as i32;
+    let (xx, yy) = (x as i32, y as i32);
+    // The escarpment doglegs, with an open ravine cutting off its toe.
+    let spine = if yy < 11 { 17 - yy/2 } else { 21 - yy*3/4 };
+    let d = xx-spine;
+    let run = (yy-3).min(21-yy).max(0);
+    let shoulder = if d < 0 { 8 } else { 5 };
+    let width = (shoulder-d.abs()).max(0);
+    let silhouette = (run*38).min(width*43).min(edges*32);
+    let facet = if d < -2 {
+        let strata = (yy+xx*3/2 + (wash-100)/32).rem_euclid(9);
+        let cut = if strata==1 || strata==2 { 31 } else { 0 };
+        blend([74,91,107], [135,159,162], 161-cut+(wash-128)/3)
+    } else if d <= 0 {
+        blend([114,136,146], [185,196,187], 176+(grit-128)/4)
+    } else {
+        blend([28,35,50], [62,79,95], (wash+grit)/4)
+    };
+    rock=blend(rock,facet,silhouette);
+    // Fine broken scree in the lee, never an isolated bright summit.
+    if d>3 && run>1 && grit>181 {
+        rock=blend(rock,[109,119,110],(grit-181).min(48)*edges.min(3)/3);
     }
-    if reach <= 1 && weather > 186 {
-        stone = blend(stone,[103,114,96],(weather-186)*2);
-    }
-    stone
+    rock
 }
 
 fn wind_snow(x: usize,y: usize) -> Color {
@@ -565,6 +570,42 @@ mod tests {
             let ay=(2..26).map(|x|delta(tile_sample(&atlas,id,x,2),tile_sample(&atlas,id,x,25))).sum::<u32>();
             assert!(ax<24*20 && ay<24*20, "visible wrap jump for {id}: {ax}, {ay}");
         }
+    }
+
+    #[test]
+    fn mountain_facet_is_connected_and_quiet_at_wrap() {
+        let page=atlas();
+        let pixel=|x,y| tile_sample(&page,38,x+GUTTER,y+GUTTER);
+        let bright=|x,y| pixel(x,y)[0]>=115;
+        let mut remaining=[[false; INTERIOR]; INTERIOR];
+        let mut count=0;
+        for y in 0..INTERIOR { for x in 0..INTERIOR {
+            remaining[y][x]=bright(x,y);
+            count+=usize::from(remaining[y][x]);
+        }}
+        assert!(count>=24, "the exposed slate face must read beyond isolated dots");
+        let mut stack=Vec::new();
+        'start: for y in 0..INTERIOR { for x in 0..INTERIOR {
+            if remaining[y][x] { remaining[y][x]=false; stack.push((x,y)); break 'start; }
+        }}
+        let mut connected=0;
+        while let Some((x,y))=stack.pop() {
+            connected+=1;
+            for (dx,dy) in [(0isize,1isize),(1,0),(0,-1),(-1,0)] {
+                let Some((xx,yy))=x.checked_add_signed(dx).zip(y.checked_add_signed(dy)) else { continue; };
+                if xx<INTERIOR && yy<INTERIOR && remaining[yy][xx] {
+                    remaining[yy][xx]=false;
+                    stack.push((xx,yy));
+                }
+            }
+        }
+        assert_eq!(connected,count,"scattered peak highlights");
+        let delta=|a:&[u8],b:&[u8]| -> usize {
+            (0..3).map(|i|usize::from(a[i].abs_diff(b[i]))).sum()
+        };
+        let horizontal=(0..INTERIOR).map(|p|delta(pixel(0,p),pixel(23,p))).sum::<usize>();
+        let vertical=(0..INTERIOR).map(|p|delta(pixel(p,0),pixel(p,23))).sum::<usize>();
+        assert!(horizontal < 24*18 && vertical < 24*18);
     }
 
     #[test]
