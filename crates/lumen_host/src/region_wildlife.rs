@@ -75,7 +75,6 @@ impl RegionWildlife {
         self.grid.forage().get(idx).copied()
     }
 
-    #[cfg(test)]
     /// Adds at most four wildlife food units at a single safe Lab tile.
     /// Saturation is a no-op; baseline habitat supply is the upper bound.
     pub(crate) fn sow_forage(&mut self, region: &SurfaceRegion, x: u16, y: u16) -> Option<u16> {
