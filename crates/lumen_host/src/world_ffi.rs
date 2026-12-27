@@ -145,14 +145,27 @@ pub unsafe extern "C" fn dm_world_center_lab(view: *mut WorldView, apply: i32) -
     /// # Safety
     /// A non-null world pointer must be live and exclusively accessed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dm_world_sow_mode(view: *mut WorldView, request: i32) -> i32 {
+pub unsafe extern "C" fn dm_world_sow_mode(view: *mut WorldView, request: i32, width:i32, height:i32) -> i32 {
     let Some(world) = (unsafe { view.as_mut() }) else { return -2; };
     match request {
         -1 => i32::from(world.sow_armed()),
         0 => { world.cancel_sow(); 0 }
-        1 => i32::from(world.arm_sow()),
+        1 => {
+            if world.region_origin().is_none() { return 0; }
+            if sow_guide_budget(width,height,world.clock_state()) == 0 { return -3; }
+            i32::from(world.arm_sow())
+        }
         _ => -2,
     }
+}
+
+fn sow_guide_budget(width:i32,height:i32,rate:Option<demiurge_core::sim_clock::SimRate>)->usize {
+    let toolbar=terrain_toolbar::quad_count(width,height,terrain_toolbar::NO_QUICK_TOOL,rate);
+    let hint=terrain_toolbar::compose_sow_guide(width,height,None);
+    // Armed state closes optional inspectors. Leave enough foreground room for
+    // every actual animal, the complete toolbar, camp sprites and the Lab rim.
+    let world_max=demiurge_core::wildlife_grid::MAX_ANIMALS+8;
+    if toolbar != 0 && toolbar+hint+world_max <= 1024 { hint } else { 0 }
 }
 
 fn map_brush(radius: u8) -> Brush {
@@ -182,7 +195,7 @@ pub unsafe extern "C" fn dm_world_tap(
     let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
     let visible_tool = if world.sow_armed() || world.biome_brush().is_some() { terrain_toolbar::NO_QUICK_TOOL }
         else { world.selected_tool() };
-    if terrain_toolbar::hit_paint_chip(width, height, visible_tool, x, y) {
+    if !world.sow_armed() && terrain_toolbar::hit_paint_chip(width, height, visible_tool, x, y) {
         world.cycle_paint_radius();
         return 2;
     }
@@ -195,6 +208,13 @@ pub unsafe extern "C" fn dm_world_tap(
         return if tool.is_some_and(|t| world.select_tool(t)) {
             if tool == Some(terrain_toolbar::TOOL_QUENCH) { 7 } else { 2 }
         } else { 0 };
+    }
+    if world.sow_armed() {
+        if sow_guide_budget(width,height,world.clock_state()) == 0 {
+            world.cancel_sow();
+            return 2;
+        }
+        if terrain_toolbar::hit_sow_guide(width,height,x,y) { return 0; }
     }
     // The guide isn't a target: never strike through the on-screen prompt.
     if visible_tool == terrain_toolbar::TOOL_METEOR
@@ -311,8 +331,14 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let guide_budget = if meteor_aim {
         terrain_toolbar::compose_meteor_guide(width, height, active_lab, None)
     } else { 0 };
-    let toolbar_budget = guide_budget + terrain_toolbar::quad_count(width, height, tool, rate)
-        + terrain_toolbar::paint_chip_quads(width, height, tool, radius, selected_biome);
+    let sow_budget = if world.sow_armed() && quads.len() == 1024 {
+        sow_guide_budget(width,height,rate)
+    } else { 0 };
+    let paint_budget = if world.sow_armed() { 0 } else {
+        terrain_toolbar::paint_chip_quads(width, height, tool, radius, selected_biome)
+    };
+    let toolbar_budget = guide_budget + sow_budget + paint_budget
+        + terrain_toolbar::quad_count(width, height, tool, rate);
     // Stage the actual inspector in the tail of the caller's fixed buffer.
     // Its worst-case size is not an entitlement: reserve the camp sprites
     // and lab border before spending room on an optional inspector.
@@ -379,7 +405,12 @@ pub unsafe extern "C" fn dm_world_toolbar(
         used += world.emit_wet_glints(width, height, &mut quads[used..glint_end], &mut flags[used..glint_end]);
     }
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..world_out_end]);
-    used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, selected_biome, &mut quads[used..world_out_end]);
+    if paint_budget != 0 {
+        used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, selected_biome, &mut quads[used..world_out_end]);
+    }
+    if sow_budget != 0 {
+        used += terrain_toolbar::compose_sow_guide(width,height,Some(&mut quads[used..world_out_end]));
+    }
     if guide_budget != 0 {
         used += terrain_toolbar::compose_meteor_guide(width, height, active_lab, Some(&mut quads[used..world_out_end]));
     }
@@ -1474,7 +1505,7 @@ mod tests {
             };
             let open=|bytes:&[u8]| {
                 let w=dm_world_create();
-                assert_eq!(dm_world_sow_mode(w,1),0);
+                assert_eq!(dm_world_sow_mode(w,1,W,H),0);
                 assert_eq!(dm_world_restore(w,bytes.as_ptr(),bytes.len() as i32),1);
                 assert_eq!(save(w),bytes);
                 w
@@ -1496,15 +1527,34 @@ mod tests {
             for initial in [lab_snapshot::snapshot(&terrain,&lab,&grid).unwrap(),
                 settlement_snapshot::snapshot(&terrain,&lab,&grid,&camp).unwrap()] {
                 let w=open(&initial);
-                assert_eq!(dm_world_sow_mode(w,1),1);
+                assert_eq!(dm_world_sow_mode(w,1,1,1),-3);
+                let mut quads=[[0f32;16];1024];
+                let mut flags=[0i32;1024];
+                let mut hint=[[0f32;16];256];
+                let hint_n=terrain_toolbar::compose_sow_guide(W,H,Some(&mut hint));
+                assert!(hint_n>2);
+                let after_draw=|world:*mut WorldView, quads:&mut [[f32;16];1024], flags:&mut [i32;1024]| {
+                    let count=dm_world_toolbar(world,W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024);
+                    assert!(count>0);
+                    quads[..count as usize].ends_with(&hint[..hint_n])
+                };
+                assert!(!after_draw(w,&mut quads,&mut flags));
+                assert_eq!(dm_world_sow_mode(w,1,W,H),1);
+                assert!(after_draw(w,&mut quads,&mut flags));
+                let hx=(hint[0][0]+hint[0][2])*0.5;
+                let hy=(hint[0][1]+hint[0][3])*0.5;
+                assert_eq!(dm_world_tap(w,W,H,hx,hy),0);
+                assert_eq!(save(w),initial);
+                assert_eq!(dm_world_sow_mode(w,-1,W,H),1);
                 choose(w,0); // Same selected Pan still cancels the separate armed mode.
-                assert_eq!(dm_world_sow_mode(w,-1),0);
-                assert_eq!(dm_world_sow_mode(w,1),1);
+                assert_eq!(dm_world_sow_mode(w,-1,W,H),0);
+                assert_eq!(dm_world_sow_mode(w,1,W,H),1);
                 assert_eq!(hit(w,x+1,y),-15); // Sand keeps the power armed.
-                assert_eq!(dm_world_sow_mode(w,-1),1);
+                assert_eq!(dm_world_sow_mode(w,-1,W,H),1);
                 assert_eq!(save(w),initial);
                 assert_eq!(hit(w,x,y),8);
-                assert_eq!(dm_world_sow_mode(w,-1),0);
+                assert_eq!(dm_world_sow_mode(w,-1,W,H),0);
+                assert!(!after_draw(w,&mut quads,&mut flags));
                 let sown=save(w);
                 let after=settlement_snapshot::restore(&sown).unwrap();
                 let (sown_lab,sown_grid)=after.lab.experiment.unwrap();
@@ -1513,9 +1563,9 @@ mod tests {
                 assert_eq!(sown_grid.tick_count(),0);
                 assert_eq!(after.camp.as_ref().map(Settlement::checkpoint_bytes),
                     initial.starts_with(b"DME3").then(||camp.checkpoint_bytes()));
-                assert_eq!(dm_world_sow_mode(w,1),1);
+                assert_eq!(dm_world_sow_mode(w,1,W,H),1);
                 assert_eq!(dm_world_restore(w,sown.as_ptr(),sown.len() as i32),1);
-                assert_eq!(dm_world_sow_mode(w,-1),0);
+                assert_eq!(dm_world_sow_mode(w,-1,W,H),0);
                 let other=open(&sown);
                 let control=open(&initial);
                 for view in [w,other,control] {

@@ -85,7 +85,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native int biomeBrush(long host, boolean isolated, int request);
     private static native int biomeBrushShape(long host, boolean isolated, int request);
     private static native boolean centerLab(long host, boolean isolated, boolean apply);
-    private static native int sowMode(long host, boolean isolated, int request);
+    private static native int sowMode(long host, boolean isolated, int request, int width, int height);
     private static native int selectClockRate(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
     // Consumes a prepared native object exactly once; a null host discards it.
@@ -523,7 +523,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         String speed = simulationSpeed == 0 ? "paused" : simulationSpeed + "x";
         view.setContentDescription(description + " Simulation " + speed + "."
                 + (saveWarning == null ? "" : " " + saveWarning)
-                + (host != 0 && sowMode(host, isolated, -1) == 1
+                + (host != 0 && sowMode(host, isolated, -1, 0, 0) == 1
                     ? " Sow Forage armed. Tap one safe grass or forest tile in the Lab." : ""));
     }
 
@@ -702,8 +702,10 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             || !canShowWorldCatalog()) return;
                     if (which == 0) { openLabSpeed(); return; }
                     catalogDialog = null;
-                    String guide = sowMode(owner, isolated, 1) == 1
+                    int sow = sowMode(owner, isolated, 1, width, height);
+                    String guide = sow == 1
                             ? "Sow armed. Tap one safe grass or forest tile inside the Lab. Pan cancels."
+                            : sow == -3 ? "There’s no room for the Sow indicator. Try a taller view."
                             : "Select Step and tap the map to open a Surface Lab first.";
                     describeRenderer(rendererDescription);
                     Toast.makeText(this, guide, Toast.LENGTH_LONG).show();
@@ -1473,7 +1475,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     protected void onPause() {
-        if (host != 0) sowMode(host, isolated, 0);
+        if (host != 0) sowMode(host, isolated, 0, 0, 0);
         if (compactWorldActionsDialog != null) compactWorldActionsDialog.dismiss();
         compactWorldActionsDialog = null;
         if (catalogDialog != null) catalogDialog.dismiss();
@@ -1515,6 +1517,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        if (host != 0 && (w != width || h != height)) sowMode(host, isolated, 0, 0, 0);
         if (w != width || h != height) {
             // The current detector stream was measured against the old buffer.
             // A new present can unlock the next contact, never this one.
@@ -1537,6 +1540,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        if (host != 0) sowMode(host, isolated, 0, 0, 0);
         traceSurface("surface destroyed");
         cancelFrames();
         if (isolated) {
