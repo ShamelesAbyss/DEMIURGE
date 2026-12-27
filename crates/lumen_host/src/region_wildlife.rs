@@ -17,6 +17,26 @@ struct Visual {
     pose: FaunaPlacement,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum HeatExposure {
+    OnTile,
+    Adjacent,
+}
+
+fn hot_tile(region: &SurfaceRegion, x: u16, y: u16) -> bool {
+    region.tile(x,y).is_some_and(|tile| tile.burning || tile.lava > 0)
+}
+
+/// Reports current physical exposure only, not an animal's movement motive.
+pub(crate) fn heat_exposure(region: &SurfaceRegion, x: u16, y: u16) -> Option<HeatExposure> {
+    if !region.contains(x,y) { return None; }
+    if hot_tile(region,x,y) { return Some(HeatExposure::OnTile); }
+    [
+        x.checked_sub(1).map(|x|(x,y)), x.checked_add(1).map(|x|(x,y)),
+        y.checked_sub(1).map(|y|(x,y)), y.checked_add(1).map(|y|(x,y)),
+    ].into_iter().flatten().any(|(x,y)|hot_tile(region,x,y)).then_some(HeatExposure::Adjacent)
+}
+
 /// The experimental patch can be uninhabitable and contain no animals.
 pub struct RegionWildlife {
     grid: WildlifeGrid,
@@ -138,7 +158,7 @@ impl RegionWildlife {
         if region.origin() != self.origin { return None; }
         let origin = self.origin;
         let result = self.grid.step_with_heat(|x,y| passable(origin,region,x,y),
-            |x,y| region.tile(origin.0+x,origin.1+y).is_some_and(|tile| tile.burning || tile.lava > 0))?;
+            |x,y| hot_tile(region,origin.0+x,origin.1+y))?;
         self.update_display();
         Some(result)
     }
