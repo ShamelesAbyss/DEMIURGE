@@ -1657,9 +1657,9 @@ mod tests {
             let (x,y)=pick_world_tile(&projection,W,H,center.0,center.1).unwrap();
             let initial=save();
             let biome=lab_snapshot::restore(&initial).unwrap().terrain.biome_at(x,y).unwrap();
-            let show=|x,y,biome,water| {
+            let show=|x,y,biome,water,elevation| {
                 let mut expected=[[0.;16];crate::camp_panel::MAX_SURVEY_QUADS];
-                let n=crate::camp_panel::compose_survey(W,H,x,y,biome,water,&mut expected);
+                let n=crate::camp_panel::compose_survey(W,H,x,y,biome,water,elevation,&mut expected);
                 let got=view(1024);
                 assert!(n>0 && got.0.ends_with(&expected[..n]));
                 assert!(got.1[got.1.len()-n..].iter().all(|f| *f==0));
@@ -1668,7 +1668,7 @@ mod tests {
             let without=view(1024);
             let revision=frame();
             assert_eq!(tap(center),2);
-            let card=show(x,y,biome,None);
+            let card=show(x,y,biome,None,None);
             assert_eq!(view(without.0.len()),without,"tight buffer must not lose existing quads");
             assert_eq!(save(),initial);
             assert_eq!(frame(),revision);
@@ -1686,7 +1686,7 @@ mod tests {
             choose(0);
             let after_paint=save();
             assert_eq!(tap(center),2);
-            show(x,y,new_biome,None);
+            show(x,y,new_biome,None,None);
             assert_eq!(save(),after_paint);
 
             // Meteor starts a Lab without actors. Rain adds actual standing
@@ -1702,12 +1702,60 @@ mod tests {
             assert_eq!(water,32);
             let wet_frame=frame();
             assert_eq!(tap(center),2);
-            show(x,y,new_biome,Some(water));
+            show(x,y,new_biome,Some(water),Some(surface.tile(x,y).unwrap().elevation as u8));
             assert_eq!(save(),wet);
             assert_eq!(frame(),wet_frame);
             assert_eq!(dm_world_restore(world,wet.as_ptr(),wet.len() as i32),1);
             assert_eq!((&*world).emit_terrain_survey(W,H,&mut [[0.;16];200]),0);
             assert_eq!(save(),wet);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn pan_survey_native_reads_two_distinct_prepared_lab_elevations() {
+        use demiurge_core::{lab_snapshot, surface_region::{SurfaceRegion,REGION_SIDE,REGION_TILES},
+            terrain_edits::TerrainEdits, wildlife_grid::WildlifeGrid};
+        let terrain=TerrainEdits::new(4507);
+        let lab=SurfaceRegion::new(&terrain,257,257).unwrap();
+        let grid=WildlifeGrid::new(4507,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let snapshot=lab_snapshot::snapshot(&terrain,&lab,&grid).unwrap();
+        let (ox,oy)=lab.origin();
+        // Choose two distinct elevations on the same underlying biome.
+        let first=(ox+4,oy+10);
+        let t=lab.tile(first.0,first.1).unwrap();
+        let biome=lab.baseline_biome(first.0,first.1).unwrap();
+        let second=(oy+4..oy+24).flat_map(|y|(ox+4..ox+24).map(move|x|(x,y)))
+            .find(|&(x,y)| lab.baseline_biome(x,y)==Some(biome) &&
+                lab.tile(x,y).is_some_and(|different| different.elevation!=t.elevation)).unwrap();
+        unsafe {
+            let world=dm_world_create();
+            assert_eq!(dm_world_restore(world,snapshot.as_ptr(),snapshot.len() as i32),1);
+            for (w,h) in [(288,320),(588,1174),(2076,2152),(2152,2076)] {
+                let v=(&*world).viewport(w,h).unwrap();
+                for (x,y) in [first,second] {
+                    let px=(f32::from(x)-f32::from(v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x);
+                    let py=(f32::from(y)-f32::from(v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y);
+                    assert_eq!(dm_world_tap(world,w,h,px,py),2);
+                    let t=lab.tile(x,y).unwrap();
+                    let mut expected=[[0.;16];crate::camp_panel::MAX_SURVEY_QUADS];
+                    let mut control=expected;
+                    let n=crate::camp_panel::compose_survey(w,h,x,y,biome,Some(t.water),
+                        Some(u8::try_from(t.elevation).unwrap()),&mut expected);
+                    let cn=crate::camp_panel::compose_survey(w,h,x,y,biome,Some(t.water),None,&mut control);
+                    assert!(n>cn && cn>0);
+                    assert_eq!(expected[0],control[0]);
+                    let mut fallback=control;
+                    let fn_=crate::camp_panel::compose_survey(w,h,x,y,biome,Some(t.water),
+                        Some(t.elevation as u8),&mut fallback[..cn]);
+                    assert_eq!(&fallback[..fn_],&control[..cn]);
+                    let mut q=[[0.;16];1024]; let mut flags=[0;1024];
+                    let used=dm_world_toolbar(world,w,h,q.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) as usize;
+                    assert!(q[..used].ends_with(&expected[..n]));
+                    assert_eq!(dm_world_tap(world,w,h,px,py),2); // dismiss
+                    assert_eq!((&*world).snapshot_edits().unwrap(),snapshot);
+                }
+            }
             dm_world_destroy(world);
         }
     }

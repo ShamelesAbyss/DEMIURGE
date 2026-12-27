@@ -735,8 +735,11 @@ impl WorldView {
 
     pub(crate) fn emit_terrain_survey(&self, width: i32, height: i32, out: &mut [[f32;16]]) -> usize {
         let Some((tile,biome)) = self.terrain_survey else { return 0; };
-        let water = self.surface.as_ref().and_then(|r| r.tile(tile.x,tile.y)).map(|c| c.water);
-        crate::camp_panel::compose_survey(width,height,tile.x,tile.y,biome,water,out)
+        // Live Lab height is the relative 0..255 terrain index, not meters.
+        let sample=self.surface.as_ref().and_then(|lab| lab.tile(tile.x,tile.y));
+        let water=sample.map(|cell|cell.water);
+        let elevation=sample.and_then(|cell|u8::try_from(cell.elevation).ok());
+        crate::camp_panel::compose_survey(width,height,tile.x,tile.y,biome,water,elevation,out)
     }
 
     pub(crate) fn wildlife_inspector_open(&self) -> bool { self.wildlife_inspection.is_some() }
@@ -1216,7 +1219,7 @@ impl WorldView {
                     }
                 }
             }
-            // Read the same post-Lab material when a shore/depth neighbour is just
+            // Read the same post-Lab material when a shore/depth/fault neighbour is just
             // outside the viewport; pan/zoom boundaries must not change style.
             let terrain_state = &self.terrain_state;
             let surface = self.surface.as_ref();
