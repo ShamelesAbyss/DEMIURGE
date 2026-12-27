@@ -152,6 +152,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private boolean posted;
     private boolean submitNeeded;
     private boolean proofPending;
+    private boolean centerLabDrawQueued;
     private boolean tapSceneReady;
     private boolean blockedTouchStream;
     private final WorldGestureGate worldGesture = new WorldGestureGate();
@@ -226,6 +227,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         Log.i(TAG, "Isolated EIDOLITH Vulkan present accepted: epoch=" + epoch
                                 + " generation=" + generation + " count=" + count
                                 + " (not panel timing or pixel proof)");
+                    }
+                    if (centerLabDrawQueued) {
+                        centerLabDrawQueued = false;
+                        requestDraw();
+                        return;
                     }
                     scheduleSimulationPump();
                 }
@@ -655,8 +661,14 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             controls.setNeutralButton("Center Lab", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface dialog, int which) {
                     if (catalogDialog == dialog && canShowWorldCatalog()
-                            && host == owner && saveSession == session) {
-                        centerLab(owner, isolated, true);
+                            && host == owner && saveSession == session
+                            && centerLab(owner, isolated, true)) {
+                        catalogDialog = null;
+                        dialog.dismiss();
+                        // Don't replace an in-flight isolated proof. The next armed
+                        // surface also requests a fresh frame after dialog focus returns.
+                        if (isolated && proofPending && drawable()) centerLabDrawQueued = true;
+                        else requestDraw();
                     }
                 }
             });
@@ -1600,6 +1612,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void cancelFrames() {
+        centerLabDrawQueued = false;
         stopSimulationPump();
         invalidateWorldGesture();
         simulationDirty = false;
