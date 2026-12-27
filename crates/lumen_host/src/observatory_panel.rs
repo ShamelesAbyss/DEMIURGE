@@ -74,11 +74,19 @@ impl Layout {
         if !(288..=65_536).contains(&width) || !(220..=65_536).contains(&height) {
             return None;
         }
-        let scale = ((width - 20) / CELLS_W)
+        let y = (width.min(height) / 30).clamp(8, 26);
+        let toolbar_top = crate::terrain_toolbar::panel_top_y(width, height)?;
+        // At very short sizes, the 2x card would overlap the toolbar's
+        // consumed area (including its gaps). Keep the usual scale unless
+        // the real toolbar geometry requires a smaller integer glyph scale.
+        let preferred = ((width - 20) / CELLS_W)
             .min((height / 2 - 10) / cells_h)
             .clamp(2, 5);
+        let scale = preferred.min((toolbar_top - y - 4) / cells_h);
+        if scale < 1 {
+            return None;
+        }
         let x = (width - CELLS_W * scale) / 2;
-        let y = (width.min(height) / 30).clamp(8, 26);
         Some(Self { x, y, scale })
     }
 
@@ -569,20 +577,33 @@ mod tests {
 
         let mut quads = vec![[0.0f32; 16]; MAX_OBSERVATORY_QUADS];
         for (w, h) in [(288, 220), (288, 640), (320, 240), (588, 1174), (1080, 2340), (2076, 2152)] {
+            let toolbar_y = crate::terrain_toolbar::panel_top_y(w, h).unwrap();
+            assert!(crate::terrain_toolbar::hit(w, h, w as f32 / 2.0, toolbar_y as f32).is_some());
             for tab in ObservatoryTab::ALL {
                 let n = compose_settlement_observatory(w, h, &civ, s1, tab, &mut quads);
                 assert!(n > 10 && n <= MAX_OBSERVATORY_QUADS, "{w}x{h} {tab:?}: {n}");
                 for q in &quads[..n] {
-                    assert!(q[0] >= 0.0 && q[1] >= 0.0 && q[2] <= w as f32 && q[3] <= h as f32);
+                    assert!(q[0] >= 0.0 && q[1] >= 0.0 && q[2] <= w as f32 && q[3] <= (toolbar_y - 4) as f32);
                     assert!(q[0] < q[2] && q[1] < q[3]);
                 }
             }
             let cn = compose_citizen_observatory(w, h, &civ, cid, Some(&civ.inhabitants[0]), &mut quads);
             assert!(cn > 10 && cn <= MAX_OBSERVATORY_QUADS);
+            assert!(quads[..cn].iter().all(|q| q[3] <= (toolbar_y - 4) as f32));
             let miss = compose_citizen_observatory(w, h, &civ, InhabitantId(9999), None, &mut quads);
             assert!(miss > 10 && miss <= MAX_OBSERVATORY_QUADS);
+            assert!(quads[..miss].iter().all(|q| q[3] <= (toolbar_y - 4) as f32));
 
+            let center_x = w as f32 / 2.0;
+            assert_eq!(hit_settlement_observatory(w, h, center_x, toolbar_y as f32, true), None);
+            assert!(!contains_citizen_observatory(w, h, center_x, toolbar_y as f32));
             let l = Layout::new(w, h, SETTLEMENT_H).unwrap();
+            assert_eq!(l.scale, match (w, h) {
+                (288, 220) | (320, 240) => 1,
+                (288, 640) => 2,
+                (2076, 2152) => 5,
+                _ => l.scale,
+            });
             let (nx, ny) = l.pt(90, 6);
             assert_eq!(hit_settlement_observatory(w, h, nx as f32, ny as f32, true), Some(ObservatoryHit::CycleSettlement));
             assert_eq!(hit_settlement_observatory(w, h, nx as f32, ny as f32, false), Some(ObservatoryHit::Dismiss));
