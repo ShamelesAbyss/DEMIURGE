@@ -337,7 +337,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             } else {
                                 String warning = result == -3
                                         ? "Choose Step and tap the map to start a Surface Lab."
-                                        : "Rain, Ignite, Drain, and Quench only work inside the amber Lab boundary.";
+                                        : "Weather tools stay inside the active amber Lab boundary.";
                                 Toast.makeText(DemiurgeActivity.this, warning, Toast.LENGTH_SHORT).show();
                             }
                             return true;
