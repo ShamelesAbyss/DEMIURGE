@@ -482,6 +482,9 @@ pub unsafe extern "C" fn dm_world_scene_v2(
     if !out_daylight.is_null() {
         unsafe { out_daylight.write(world.daylight().clamp(0.05, 1.0)); }
     }
+    // Match the two independent limits in the pinned LUMEN overlay packer.
+    const WORLD_LANE: usize = 3072;
+    const HUD_LANE: usize = 1024;
     let cap = (max_quads as usize).min(world.render_profile().max_total_fg_quads());
     let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32; 16]>(), cap) };
     let flags = unsafe { core::slice::from_raw_parts_mut(flags, cap) };
@@ -508,13 +511,16 @@ pub unsafe extern "C" fn dm_world_scene_v2(
         else if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
         else if world.wildlife_inspector_open() { crate::camp_panel::MAX_WILDLIFE_QUADS }
         else { 0 };
-    let inspector_room = inspector_limit.min(cap.saturating_sub(toolbar_budget + 8));
+    let hud_room = cap.min(HUD_LANE);
+    let inspector_room = inspector_limit
+        .min(hud_room.saturating_sub(toolbar_budget))
+        .min(cap.saturating_sub(toolbar_budget + 8));
     let stage = cap - inspector_room;
     let inspector_budget = if inspector_room == 0 { 0 }
         else if world.observatory_open() { world.emit_observatory(width, height, &mut quads[stage..]) }
         else if world.camp_inspector_open() { world.emit_camp_inspector(width, height, &mut quads[stage..]) }
         else { world.emit_wildlife_inspector(width, height, &mut quads[stage..]) };
-    let world_end = cap.saturating_sub(toolbar_budget + inspector_budget);
+    let world_end = cap.saturating_sub(toolbar_budget + inspector_budget).min(WORLD_LANE);
     if inspector_budget != 0 {
         quads.copy_within(stage..stage + inspector_budget, cap - inspector_budget);
     }
@@ -577,7 +583,7 @@ pub unsafe extern "C" fn dm_world_scene_v2(
 
     // Critical UI layer: toolbar, chips, guide, and Observatory/inspector marked `QUAD_FLAG_CRITICAL`.
     let hud_start = used;
-    let hud_end = (used + toolbar_budget).min(cap);
+    let hud_end = (used + toolbar_budget.min(hud_room)).min(cap);
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..hud_end]);
     used += terrain_toolbar::compose_radius_chip(width, height, tool, radius, selected_biome, &mut quads[used..hud_end]);
     if guide_budget != 0 {
@@ -596,7 +602,8 @@ pub unsafe extern "C" fn dm_world_scene_v2(
 
     if inspector_budget == 0 && !world.observatory_open() && !world.camp_inspector_open() && !world.wildlife_inspector_open() {
         let s_start = used;
-        used += world.emit_terrain_survey(width, height, &mut quads[used..]);
+        let survey_end = cap.min(hud_start + hud_room);
+        used += world.emit_terrain_survey(width, height, &mut quads[used..survey_end]);
         for f in &mut flags[s_start..used] {
             *f = QUAD_FLAG_CRITICAL;
         }
@@ -3263,6 +3270,10 @@ mod tests {
                 );
                 assert!(n > 0 && (n as usize) <= cap);
                 let used = &flags[..n as usize];
+                let critical = used.iter()
+                    .filter(|&&flag| flag & crate::titanheart_budget::QUAD_FLAG_CRITICAL != 0)
+                    .count();
+                assert!(critical <= 1024 && used.len() - critical <= 3072);
                 assert!(used.contains(&crate::aurelia_atlas::CIV_TEX_SELECTOR));
                 assert!(used.contains(&crate::titanheart_budget::QUAD_FLAG_CRITICAL));
                 assert!(used.contains(&crate::titanheart_budget::QUAD_FLAG_PARTICLE));
