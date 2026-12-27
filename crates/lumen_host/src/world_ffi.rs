@@ -846,6 +846,57 @@ mod tests {
     }
 
     #[test]
+    fn first_rain_tap_anchors_a_tick_zero_lab_and_replays_exactly() {
+        use demiurge_core::{
+            lab_snapshot, surface_region::SurfaceRegion, terrain_edits::TerrainEdits,
+        };
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        const SEED: u64 = crate::world_frame::DEFAULT_WORLD_SEED;
+        unsafe {
+            let run = || {
+                let view = dm_world_create();
+                let viewport = (&*view).viewport(W, H).unwrap();
+                let target = (W as f32 / 2., H as f32 / 2.);
+                let (x, y) = pick_world_tile(&viewport, W, H, target.0, target.1).unwrap();
+                assert!((&*view).snapshot_edits().unwrap().starts_with(b"DME1"));
+                let choose = |tool| {
+                    let (sx, sy) = (0..H).rev().step_by(4).find_map(|sy|
+                        (0..W).step_by(4).find_map(|sx|
+                            (terrain_toolbar::hit(W, H, sx as f32, sy as f32)
+                                == Some(Some(tool))).then_some((sx as f32, sy as f32))
+                        )).unwrap();
+                    assert_eq!(dm_world_tap(view, W, H, sx, sy), 2);
+                };
+                choose(terrain_toolbar::TOOL_RAIN);
+                assert_eq!(dm_world_tap(view, W, H, target.0, target.1), 3);
+                let bytes = (&*view).snapshot_edits().unwrap();
+                let (surface, wildlife) = lab_snapshot::restore(&bytes).unwrap().experiment.unwrap();
+                let mut expected = SurfaceRegion::new(&TerrainEdits::new(SEED), x, y).unwrap();
+                let receipt = expected.rain(x, y, 32).unwrap();
+                assert_eq!(receipt.changed_cells, 3); // Clipped at the anchored patch corner.
+                assert_eq!(surface, expected);
+                assert_eq!(surface.tick_count(), 0);
+                assert!(wildlife.animals().is_empty());
+                assert_eq!((&*view).emit_water_mark(W, H, &mut [[0.; 16]; 20]),
+                    usize::from(receipt.changed_cells) * 4);
+                assert_eq!(dm_world_restore(view, bytes.as_ptr(), bytes.len() as i32), 1);
+                assert_eq!((&*view).snapshot_edits().unwrap(), bytes);
+                assert!(!(&*view).has_water_mark());
+                choose(terrain_toolbar::TOOL_STEP);
+                assert_eq!(dm_world_tap(view, W, H, target.0, target.1), 3);
+                let stepped = (&*view).snapshot_edits().unwrap();
+                let (after, _) = lab_snapshot::restore(&stepped).unwrap().experiment.unwrap();
+                expected.step(Default::default()).unwrap();
+                assert_eq!(after, expected);
+                dm_world_destroy(view);
+                (bytes, stepped)
+            };
+            assert_eq!(run(), run());
+        }
+    }
+
+    #[test]
     fn weather_receipts_distinguish_no_effect_from_committed_terrain() {
         const W: i32 = 588;
         const H: i32 = 1174;
@@ -868,7 +919,7 @@ mod tests {
                 (p.revision, core::slice::from_raw_parts(p.terrain, (p.cols * p.rows) as usize).to_vec(),
                     (&*view).snapshot_edits().unwrap())
             };
-            choose(terrain_toolbar::TOOL_RAIN);
+            choose(terrain_toolbar::TOOL_DRAIN);
             let empty = state();
             assert!(empty.2.starts_with(b"DME1"));
             assert_eq!(tap(), -4);
@@ -2378,7 +2429,7 @@ mod tests {
             let bytes = || (&*view).snapshot_edits().unwrap();
             let decode = || demiurge_core::lab_snapshot::restore(&bytes())
                 .unwrap().experiment.unwrap().0;
-            choose(terrain_toolbar::TOOL_RAIN);
+            choose(terrain_toolbar::TOOL_IGNITE);
             let original = bytes();
             assert_eq!(tap(center), -4);
             assert_eq!(bytes(), original);
