@@ -195,6 +195,13 @@ fn drain_hint(status: &[u8], traces: Option<demiurge_core::settlement::CampSuppl
     }
 }
 
+/// A flooded camp only has a ration path when the authoritative supplier
+/// trace actually returns one and the same camp cannot work timber.
+fn wet_rations(status: &[u8], traces: Option<demiurge_core::settlement::CampSupplyTraces>) -> bool {
+    use demiurge_core::settlement::CampSupply::{Open, SiteUnsafe};
+    status == b"FLOODED" && traces.is_some_and(|t| matches!(t.food, Open(_)) && t.wood == SiteUnsafe)
+}
+
 /// Compare available timber to the existing automatic shelter cost. This
 /// says nothing about next-tick access, food, safety, or completion.
 fn next_home(population: u8, houses: u8, wood: u16) -> (&'static [u8], Option<u16>) {
@@ -245,8 +252,11 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
             w.word(x, 20, supply_label(supply), color);
         }
     }
-    let hint = drain_hint(status, traces);
-    let (status, color) = if HAZARDS.contains(&status) {
+    let rations = wet_rations(status, traces);
+    let hint = if rations { Some(&b"DRAIN"[..]) } else { drain_hint(status, traces) };
+    let (status, color) = if rations {
+        (&b"WET RATIONS"[..], HAZARD)
+    } else if HAZARDS.contains(&status) {
         (status, HAZARD)
     } else {
         (&b"CAMP SAFE"[..], SAFE)
