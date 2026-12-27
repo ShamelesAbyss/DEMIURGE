@@ -82,6 +82,8 @@ is a separate host experiment, not a game mode.
 | [Wildlife heat avoidance](https://github.com/ShamelesAbyss/DEMIURGE/pull/109) | Watch animals choose routes farther from fire and lava; grazers still prioritize avoiding immediate threats from predators. |
 | [Terrain Survey](https://github.com/ShamelesAbyss/DEMIURGE/pull/118) | Tap vacant ground with Pan selected to see its base biome, coordinates and actual Lab water. |
 | [Grazer forage](https://github.com/ShamelesAbyss/DEMIURGE/pull/117) and [shallow-forest recovery](https://github.com/ShamelesAbyss/DEMIURGE/pull/120) | Inspect forage on a grazer’s current tile. Intact forest with very shallow water can slowly replenish surviving wildlife food. That does not regrow trees, fuel or camp timber. |
+| [Camp population change](https://github.com/ShamelesAbyss/DEMIURGE/pull/121) | Inspect a camp to see its real population gain or loss from the last completed turn. |
+| [Center Lab](https://github.com/ShamelesAbyss/DEMIURGE/pull/122) | Open **Active World Info → Controls → Center Lab** to return the camera to the active Lab without changing zoom, speed, or the save. |
 
 These changes are not in the signed First Life download or the frozen Clockwork signing candidate. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is a reproducible unsigned checkpoint from an earlier source revision, not an installer. Host tests cover gameplay and save replay; these features have not been verified in a signed Android build.
 
