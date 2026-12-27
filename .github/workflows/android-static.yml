@@ -27,6 +27,8 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?runner Android SDK is missing}}"
           export ANDROID_SDK_ROOT="$sdk"
+          export ANDROID_NDK_ROOT="$sdk/ndk/27.2.12479018"
+          export ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0"
           sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           if [[ ! -x "$sdkmanager" ]]; then
             sdkmanager="$sdk/cmdline-tools/12.0/bin/sdkmanager"
@@ -48,7 +50,7 @@ jobs:
           test "$(git -C "$EIDOLITH_ROOT" rev-parse HEAD)" = "$pin"
           bash android/tools/build-arm64.sh
           apk="$DEMIURGE_ANDROID_OUT/Demiurge-wildlife-arm64-unsigned.apk"
-          bt="$sdk/build-tools/35.0.0"
+          bt="$ANDROID_BUILD_TOOLS"
           "$bt/zipalign" -c -P 16 4 "$apk"
           "$bt/aapt2" dump badging "$apk" > "$work/badging"
           grep -q "^package: name='com.shamelessabyss.demiurge' versionCode='[1-9][0-9]*'" "$work/badging"

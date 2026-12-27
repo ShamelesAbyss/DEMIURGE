@@ -16,7 +16,7 @@ use demiurge_core::{
     sim_clock::{SimClock, SimRate},
     wildlife_grid::{AnimalId, SpawnError, Species},
     surface_dynamics::Weather,
-    surface_region::{DrainReceipt, MeteorReceipt, REGION_SIDE, SurfaceInput, SurfaceRegion},
+    surface_region::{DrainReceipt, MeteorReceipt, REGION_SIDE, SurfaceInput, SurfaceRegion, WATER_BRUSH_MAX_CELLS, WATER_BRUSH_MAX_RADIUS},
 };
 
 pub const DEFAULT_WORLD_SEED: u64 = 4507;
@@ -91,22 +91,20 @@ impl PreparedRestore {
     }
 }
 
-const WATER_MARK_CELLS: usize = 5;
-pub(crate) const WATER_MARK_QUADS: usize = WATER_MARK_CELLS * 4;
 const RAIN_MARK: [f32; 4] = [0.49, 0.88, 1.0, 0.91];
 const DRAIN_MARK: [f32; 4] = [0.57, 1.0, 0.67, 0.91];
 
 /// Only an in-memory receipt from the last successful water brush.
 struct WaterMark {
     color: [f32; 4],
-    cells: [Option<Tile>; WATER_MARK_CELLS],
+    cells: [Option<Tile>; WATER_BRUSH_MAX_CELLS],
 }
 
-type WaterBefore = [Option<(Tile, u16)>; WATER_MARK_CELLS];
+type WaterBefore = [Option<(Tile, u16)>; WATER_BRUSH_MAX_CELLS];
 
-fn water_before(region: &SurfaceRegion, center: Tile) -> Option<WaterBefore> {
-    let mut before = [None; WATER_MARK_CELLS];
-    for (slot, cell) in before.iter_mut().zip(SurfaceRegion::water_brush().tiles(center).ok()?) {
+fn water_before(region: &SurfaceRegion, center: Tile, radius: u8) -> Option<WaterBefore> {
+    let mut before = [None; WATER_BRUSH_MAX_CELLS];
+    for (slot, cell) in before.iter_mut().zip(SurfaceRegion::water_brush_radius(radius)?.tiles(center).ok()?) {
         *slot = region.tile(cell.x, cell.y).map(|value| (cell, value.water));
     }
     Some(before)
@@ -140,6 +138,7 @@ pub struct WorldView {
     biome_brush: Option<Biome>,
     biome_brush_square: bool,
     paint_radius: u8,
+    water_radius: u8,
     clock: SimClock,
     window: Option<Window>,
     base_terrain: Box<[i16]>,
@@ -174,6 +173,7 @@ impl WorldView {
             biome_brush: None,
             biome_brush_square: false,
             paint_radius: 1,
+            water_radius: 1,
             clock: SimClock::default(),
             window: None,
             base_terrain: vec![0; MAX_CELLS].into_boxed_slice(),
@@ -233,6 +233,7 @@ impl WorldView {
         self.water_mark = None;
         self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
         self.paint_radius = 1;
+        self.water_radius = 1;
         self.biome_brush = None;
         self.biome_brush_square = false;
         self.window = None; // even equivalent revision numbers can describe different cells
@@ -566,6 +567,13 @@ impl WorldView {
 
     pub(crate) fn paint_radius(&self) -> u8 { self.paint_radius }
 
+    pub(crate) fn water_radius(&self) -> u8 { self.water_radius }
+
+    pub(crate) fn cycle_water_radius(&mut self) {
+        self.water_radius = (self.water_radius + 1) % (WATER_BRUSH_MAX_RADIUS + 1);
+        self.water_mark = None;
+    }
+
     pub(crate) fn cycle_paint_radius(&mut self) {
         self.paint_radius = (self.paint_radius + 1) % 3;
     }
@@ -694,8 +702,8 @@ impl WorldView {
         let revision = self.surface_revision.checked_add(1)?;
         if self.surface.is_none() {
             let mut region = SurfaceRegion::new(&self.terrain_state, x, y)?;
-            let before = water_before(&region, Tile { x, y })?;
-            if region.rain(x, y, RAIN_PER_CELL)?.changed_cells == 0 {
+            let before = water_before(&region, Tile { x, y }, self.water_radius)?;
+            if region.rain_with_radius(x, y, RAIN_PER_CELL, self.water_radius)?.changed_cells == 0 {
                 return Some(false);
             }
             let wildlife = crate::region_wildlife::RegionWildlife::empty(
@@ -708,8 +716,8 @@ impl WorldView {
             return Some(true);
         }
         let region = self.surface.as_mut()?;
-        let before = water_before(region, Tile { x, y })?;
-        let changed = region.rain(x, y, RAIN_PER_CELL)?.changed_cells != 0;
+        let before = water_before(region, Tile { x, y }, self.water_radius)?;
+        let changed = region.rain_with_radius(x, y, RAIN_PER_CELL, self.water_radius)?.changed_cells != 0;
         if changed {
             self.surface_revision = revision;
             self.water_mark = WaterMark::changed(region, before, RAIN_MARK);
@@ -721,8 +729,8 @@ impl WorldView {
         self.water_mark = None;
         let revision = self.surface_revision.checked_add(1)?;
         let region = self.surface.as_mut()?;
-        let before = water_before(region, Tile { x, y })?;
-        let receipt = region.drain(x, y)?;
+        let before = water_before(region, Tile { x, y }, self.water_radius)?;
+        let receipt = region.drain_with_radius(x, y, self.water_radius)?;
         if receipt.changed_cells > 0 {
             self.surface_revision = revision;
             self.water_mark = WaterMark::changed(region, before, DRAIN_MARK);
@@ -740,6 +748,11 @@ impl WorldView {
         Some(changed)
     }
 
+    pub(crate) fn water_mark_quad_budget(&self) -> usize {
+        self.water_mark.as_ref().map_or(0, |mark| mark.cells.iter().flatten().count() * 4)
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_water_mark(&self) -> bool {
         self.water_mark.is_some()
     }
@@ -844,7 +857,7 @@ impl WorldView {
                     }
                 }
             }
-            // Read the same post-Lab material when a shore neighbour is just
+            // Read the same post-Lab material when a shore/depth neighbour is just
             // outside the viewport; pan/zoom boundaries must not change style.
             let terrain_state = &self.terrain_state;
             let surface = self.surface.as_ref();
@@ -1425,6 +1438,35 @@ mod tests {
         let mut reopened=WorldView::new(9);
         assert!(reopened.restore_edits(&saved));
         assert_eq!(reopened.frame_for_viewport(p1).unwrap().terrain_ids,[edge]);
+    }
+
+    #[test]
+    fn shelf_follows_post_drain_depth_and_replays_in_a_smaller_view() {
+        use crate::shoreline_atlas::{SHELF_FIRST_ID,SHALLOW_ID};
+        let mut world=WorldView::new(4507);
+        let (x,y)=(244,244);
+        world.terrain_state.paint((y-2..=y+2).flat_map(|yy|(x-2..=x+3).map(move |xx|(xx,yy))),Biome::Grass).unwrap();
+        world.terrain_state.paint([(x,y)],Biome::Shallows).unwrap();
+        assert_eq!(world.rain_surface(x+1,y),Some(true));
+        for _ in 0..2 { assert_eq!(world.inject_surface(x+1,y,SurfaceInput::Water),Some(true)); }
+        let big=viewport(x-1,y-1,5,3,-3.,-2.);
+        let crop=viewport(x,y,1,1,0.,0.);
+        let before=world.snapshot_edits().unwrap();
+        let flood=world.frame_for_viewport(big).unwrap().terrain_ids.to_vec();
+        assert_eq!((flood[6],flood[7]),(SHELF_FIRST_ID+1,32));
+        assert_eq!(world.frame_for_viewport(crop).unwrap().terrain_ids,[flood[6]]);
+        assert_eq!(world.snapshot_edits().unwrap(),before);
+        assert!(world.drain_surface(x+1,y).unwrap().removed>0);
+        let drained=world.snapshot_edits().unwrap();
+        let wide=world.frame_for_viewport(big).unwrap().terrain_ids.to_vec();
+        assert_eq!(wide[6],SHALLOW_ID);
+        assert_ne!(wide[7],32);
+        assert_eq!(world.frame_for_viewport(crop).unwrap().terrain_ids,[SHALLOW_ID]);
+        assert_eq!(world.snapshot_edits().unwrap(),drained);
+        assert_eq!(world.terrain_state.biome_at(x,y),Some(Biome::Shallows));
+        let mut reopened=WorldView::new(9);
+        assert!(reopened.restore_edits(&drained));
+        assert_eq!(reopened.frame_for_viewport(crop).unwrap().terrain_ids,[SHALLOW_ID]);
     }
 
     #[test]

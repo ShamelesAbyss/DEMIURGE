@@ -2,9 +2,11 @@
 
 Select **Rain** and tap the map to start a paused Surface Lab at tick zero,
 already wet where the rain landed. Step and valid wildlife placement can
-also start a Lab. Rain adds water in a five-cell cross, clipped at the
-Lab's edges; each tile accepts up to 32 added units per tap. The outline
-marks only cells that accepted water. **Ignite** lights one dry, fueled
+also start a Lab. Rain and Drain share a separate radius chip: tap it to
+cycle R1 (default five-cell cross), R2 (13-cell circle), and R0 (one tile).
+The outline marks only cells that changed. The footprint clips to the
+Lab's edges, and Rain still adds at most 32 units per affected tile. Radius
+is session-only and goes back to R1 when a world is opened. **Ignite** lights one dry, fueled
 tile. Once a Lab is active, outside taps cannot move or replace it. Rejected
 ignition and fully saturated rain do not count as changes or queue a save.
 

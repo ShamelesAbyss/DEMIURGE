@@ -167,8 +167,12 @@ pub unsafe extern "C" fn dm_world_tap(
     let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
     let visible_tool = if world.biome_brush().is_some() { terrain_toolbar::NO_QUICK_TOOL }
         else { world.selected_tool() };
-    if terrain_toolbar::hit_paint_chip(width, height, visible_tool, x, y) {
-        world.cycle_paint_radius();
+    if terrain_toolbar::hit_radius_chip(width, height, visible_tool, x, y) {
+        if terrain_toolbar::is_water_radius_tool(visible_tool) {
+            world.cycle_water_radius();
+        } else {
+            world.cycle_paint_radius();
+        }
         return 2;
     }
     if let Some(tool) = terrain_toolbar::hit(width, height, x, y) {
@@ -282,14 +286,18 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let selected_biome = world.biome_brush();
     let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
-    let radius = world.paint_radius();
+    let radius = if terrain_toolbar::is_water_radius_tool(tool) {
+        world.water_radius()
+    } else {
+        world.paint_radius()
+    };
     let meteor_aim = tool == terrain_toolbar::TOOL_METEOR;
     let active_lab = world.region_origin().is_some();
     let guide_budget = if meteor_aim {
         terrain_toolbar::compose_meteor_guide(width, height, active_lab, None)
     } else { 0 };
     let toolbar_budget = guide_budget + terrain_toolbar::quad_count(width, height, tool, rate)
-        + terrain_toolbar::paint_chip_quads(width, height, tool, radius, selected_biome);
+        + terrain_toolbar::radius_chip_quads(width, height, tool, radius, selected_biome);
     // Stage the actual inspector in the tail of the caller's fixed buffer.
     // Its worst-case size is not an entitlement: reserve the camp sprites
     // and lab border before spending room on an optional inspector.
@@ -309,8 +317,9 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let route_budget = if world.camp_inspector_open() && world_budget >= crate::camp_routes::MAX_QUADS {
         crate::camp_routes::MAX_QUADS
     } else { 0 };
-    let marker_budget = if world.has_water_mark() && world_budget - route_budget >= crate::world_frame::WATER_MARK_QUADS {
-        crate::world_frame::WATER_MARK_QUADS
+    let marker_count = world.water_mark_quad_budget();
+    let marker_budget = if marker_count <= world_budget - route_budget {
+        marker_count
     } else { 0 };
     let fauna_cap = world_budget - route_budget - marker_budget;
     let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
@@ -356,7 +365,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
         used += world.emit_wet_glints(width, height, &mut quads[used..glint_end], &mut flags[used..glint_end]);
     }
     used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..world_out_end]);
-    used += terrain_toolbar::compose_paint_chip(width, height, tool, radius, selected_biome, &mut quads[used..world_out_end]);
+    used += terrain_toolbar::compose_radius_chip(width, height, tool, radius, selected_biome, &mut quads[used..world_out_end]);
     if guide_budget != 0 {
         used += terrain_toolbar::compose_meteor_guide(width, height, active_lab, Some(&mut quads[used..world_out_end]));
     }
@@ -846,6 +855,110 @@ mod tests {
     }
 
     #[test]
+    fn water_radius_native_taps_clip_and_preserve_an_adjacent_rain_channel() {
+        use demiurge_core::{
+            lab_snapshot, surface_region::SurfaceRegion, terrain_edits::TerrainEdits,
+        };
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        const SEED: u64 = crate::world_frame::DEFAULT_WORLD_SEED;
+        unsafe {
+            let world = dm_world_create();
+            let v = (&*world).viewport(W, H).unwrap();
+            let tile = |dx: i32, dy: i32| {
+                ((dx as f32 + 0.5).mul_add(v.tile_pitch, W as f32 * 0.5),
+                 (dy as f32 + 0.5).mul_add(v.tile_pitch, H as f32 * 0.5))
+            };
+            let (x, y) = pick_world_tile(&v, W, H, tile(0, 0).0, tile(0, 0).1).unwrap();
+            let tap = |(x, y)| dm_world_tap(world, W, H, x, y);
+            let find = |accept: &dyn Fn(f32, f32) -> bool| {
+                (0..H).rev().step_by(3).find_map(|y| (0..W).step_by(3).find_map(|x|
+                    accept(x as f32, y as f32).then_some((x as f32, y as f32)))).unwrap()
+            };
+            let choose = |tool| {
+                assert_eq!(tap(find(&|x, y| terrain_toolbar::hit(W, H, x, y)
+                    == Some(Some(tool)))), 2);
+            };
+            let chip = |tool| {
+                assert_eq!(tap(find(&|x, y| terrain_toolbar::hit_radius_chip(W, H, tool, x, y))), 2);
+            };
+            let save = || (&*world).snapshot_edits().unwrap();
+            let decode = || lab_snapshot::restore(&save()).unwrap().experiment.unwrap().0;
+            let mark = |color: [f32; 4]| {
+                let mut quads = [[0.; 16]; 1024];
+                let mut flags = [0; 1024];
+                let count = dm_world_toolbar(world, W, H, quads.as_mut_ptr().cast(),
+                    flags.as_mut_ptr(), 1024);
+                assert!((1..=1024).contains(&count));
+                quads.into_iter().take(count as usize)
+                    .filter(|q| q[8..12] == color).collect::<Vec<_>>()
+            };
+            choose(terrain_toolbar::TOOL_DRAIN);
+            let pristine = save();
+            assert_eq!(tap(tile(0,0)), -4);
+            assert_eq!(save(), pristine);
+            choose(terrain_toolbar::TOOL_RAIN);
+            chip(terrain_toolbar::TOOL_RAIN); // R1 → R2
+            assert_eq!((&*world).water_radius(), 2);
+            assert_eq!((&*world).paint_radius(), 1);
+            assert_eq!(save(), pristine);
+            let terrain = TerrainEdits::new(SEED);
+            let mut expected = SurfaceRegion::new(&terrain, x, y).unwrap();
+            let receipt = expected.rain_with_radius(x, y, 32, 2).unwrap();
+            assert_eq!(receipt.changed_cells, 6);
+            assert_eq!(tap(tile(0, 0)), 3);
+            assert_eq!(decode(), expected);
+            const RAIN: [f32; 4] = [0.49, 0.88, 1.0, 0.91];
+            const DRAIN: [f32; 4] = [0.57, 1.0, 0.67, 0.91];
+            let quads = mark(RAIN);
+            assert_eq!(quads.len(), 24);
+            for t in SurfaceRegion::water_brush_radius(2).unwrap().tiles(Tile { x, y }).unwrap()
+                .filter(|t| expected.contains(t.x, t.y)) {
+                let left = (f32::from(t.x) - f32::from(v.offset_x))
+                    .mul_add(v.tile_pitch, v.origin_x).floor();
+                let top = (f32::from(t.y) - f32::from(v.offset_y))
+                    .mul_add(v.tile_pitch, v.origin_y).floor();
+                assert!(quads.iter().any(|q| q[0] == left && q[1] == top));
+            }
+            // The same compact packet can also represent the full uncut
+            // 13-cell circle, not just the six cells at the corner.
+            assert_eq!(expected.rain_with_radius(x + 4, y + 4, 32, 2)
+                .unwrap().changed_cells, 13);
+            assert_eq!(tap(tile(4, 4)), 3);
+            assert_eq!(decode(), expected);
+            assert_eq!(mark(RAIN).len(), 52);
+            let wet = save();
+            assert_eq!(tap(tile(-1, 0)), -4); // Center out of bounds, even though footprint overlaps Lab.
+            assert!(mark(RAIN).is_empty());
+            assert_eq!(save(), wet);
+            choose(terrain_toolbar::TOOL_DRAIN);
+            assert_eq!((&*world).water_radius(), 2); // Rain and Drain share it.
+            chip(terrain_toolbar::TOOL_DRAIN); // R2 → R0
+            assert_eq!((&*world).water_radius(), 0);
+            assert_eq!(expected.drain_with_radius(x, y, 0).unwrap().removed, 32);
+            assert_eq!(tap(tile(0, 0)), 3);
+            assert_eq!(decode(), expected);
+            let drain = mark(DRAIN);
+            assert_eq!(drain.len(), 4);
+            let left = (f32::from(x) - f32::from(v.offset_x))
+                .mul_add(v.tile_pitch, v.origin_x).floor();
+            let top = (f32::from(y) - f32::from(v.offset_y))
+                .mul_add(v.tile_pitch, v.origin_y).floor();
+            assert!(drain.iter().any(|q| q[0] == left && q[1] == top));
+            assert_eq!(decode().tile(x+1, y).unwrap().water, 32);
+            let drained = save();
+            assert_eq!(tap(tile(0, 0)), -6);
+            assert!(mark(DRAIN).is_empty());
+            assert_eq!(save(), drained);
+            assert_eq!(dm_world_restore(world, drained.as_ptr(), drained.len() as i32), 1);
+            assert_eq!((&*world).water_radius(), 1);
+            assert_eq!(save(), drained);
+            assert_eq!(decode(), expected);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
     fn first_rain_tap_anchors_a_tick_zero_lab_and_replays_exactly() {
         use demiurge_core::{
             lab_snapshot, surface_region::SurfaceRegion, terrain_edits::TerrainEdits,
@@ -1194,7 +1307,7 @@ mod tests {
                 assert_eq!(dm_world_biome_brush(view, 8), 8); // Lava
                 assert_eq!((&*view).snapshot_edits().unwrap(), before);
                 let control = (0..H).find_map(|y| (0..W).find_map(|x|
-                    terrain_toolbar::hit_paint_chip(W, H, terrain_toolbar::NO_QUICK_TOOL, x as f32, y as f32)
+                    terrain_toolbar::hit_radius_chip(W, H, terrain_toolbar::NO_QUICK_TOOL, x as f32, y as f32)
                         .then_some((x as f32, y as f32)))).unwrap();
                 let packet = || {
                     let mut p = MaybeUninit::<DmWorldPacket>::uninit();
@@ -1257,7 +1370,7 @@ mod tests {
                 (p.revision,core::slice::from_raw_parts(p.terrain,(p.cols*p.rows) as usize).to_vec())
             };
             let control = (0..H).find_map(|y|(0..W).find_map(|x|
-                terrain_toolbar::hit_paint_chip(W,H,3,x as f32,y as f32).then_some((x as f32,y as f32))
+                terrain_toolbar::hit_radius_chip(W,H,3,x as f32,y as f32).then_some((x as f32,y as f32))
             )).expect("paint radius chip");
             let lava = (0..H).rev().step_by(4).find_map(|y|(0..W).step_by(4).find_map(|x|
                 (terrain_toolbar::hit(W,H,x as f32,y as f32)==Some(Some(3))).then_some((x as f32,y as f32))
@@ -2475,7 +2588,9 @@ mod tests {
             assert_eq!(wet_supply.food,CampSupply::SiteUnsafe);
             assert_eq!(wet_supply.wood,CampSupply::SiteUnsafe);
             let (wet_revision,wet_ids) = packet(world);
-            let material = |id| if crate::shoreline_atlas::is_shore(id) { crate::shoreline_atlas::SAND_ID } else { id };
+            let material = |id| if crate::shoreline_atlas::is_shore(id) { crate::shoreline_atlas::SAND_ID }
+                else if crate::shoreline_atlas::is_shallow_display(id) { crate::shoreline_atlas::SHALLOW_ID }
+                else { id };
             // Rain still changes exactly three underlying material IDs. The
             // adjacent sand may now acquire a wet presentation alias too.
             assert_eq!(wet_ids.iter().zip(&dry_ids).filter(|(a,b)| material(**a)!=material(**b)).count(),3);
@@ -2759,7 +2874,8 @@ mod tests {
             assert!(ids.iter().all(|id| (32..=40).contains(id)
                 || crate::terrain_atlas::FOREST_VARIANT_IDS.contains(id)
                 || crate::terrain_atlas::MEADOW_DISPLAY_IDS.contains(id)
-                || crate::terrain_atlas::FOREST_SAPLING_IDS.contains(id) || crate::shoreline_atlas::is_shore(*id)));
+                || crate::terrain_atlas::FOREST_SAPLING_IDS.contains(id) || crate::shoreline_atlas::is_shore(*id)
+                || crate::shoreline_atlas::is_shallow_display(*id)));
             assert!(ids.iter().any(|id| *id != ids[0]), "initial camera must show distinct biomes");
             assert!(core::slice::from_raw_parts(first.lights, n).iter().all(|x| *x == 15));
             let mut out = MaybeUninit::<DmWorldPacket>::uninit();
