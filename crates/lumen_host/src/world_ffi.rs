@@ -1281,6 +1281,36 @@ mod tests {
             };
             let v=(&*fire).viewport(W,H).unwrap();
             assert!((sprite(quiet)[0]-sprite(fire)[0]-2.*v.tile_pitch).abs()<1.);
+            // Observe the same actor after it moved west. Ignite another
+            // live grass tile west of it while selected; the card must use
+            // current terrain, not the abandoned rich tile or a guessed motive.
+            choose(fire,0);
+            assert_eq!(touch(fire,x-1,y),2);
+            assert_eq!((&*fire).inspected_wildlife().unwrap().0,id);
+            let heat_glyphs=|view:*const WorldView| {
+                let before=(&*view).snapshot_edits();
+                let mut quads=[[0f32;16];1024];
+                let mut flags=[0;1024];
+                let n=dm_world_toolbar(view,W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024) as usize;
+                let panel=quads[..n].iter().find(|q|q[8..12]==[0.38,0.83,0.85,1.]).unwrap();
+                let pitch=(panel[2]-panel[0])/88.;
+                let glyphs=quads[..n].iter().filter(|q|q[8..12]==[1.,0.67,0.48,1.]
+                    && q[0]>=panel[0]+36.*pitch && q[2]<=panel[0]+72.*pitch
+                    && q[1]>=panel[1]+2.*pitch && q[3]<=panel[1]+7.*pitch)
+                    .copied().collect::<Vec<_>>();
+                assert_eq!((&*view).snapshot_edits(),before);
+                glyphs
+            };
+            assert!(heat_glyphs(fire).is_empty());
+            choose(fire,terrain_toolbar::TOOL_IGNITE);
+            assert_eq!(touch(fire,x-2,y),3);
+            let near=heat_glyphs(fire);
+            assert!(!near.is_empty());
+            assert_eq!(touch(fire,x-1,y),3);
+            let direct=heat_glyphs(fire);
+            assert!(!direct.is_empty());
+            assert_ne!(direct,near);
+            assert_eq!((&*fire).inspected_wildlife().unwrap().1.unwrap().x,x-1);
             for view in [quiet,fire,replay] { dm_world_destroy(view); }
         }
     }
@@ -1455,7 +1485,7 @@ mod tests {
             assert_ne!(after,source);
             for (width,height) in [(288,220),(W,H),(2076,2152)] {
                 let mut missing=[[0.;16];crate::camp_panel::MAX_WILDLIFE_QUADS];
-                let n=crate::camp_panel::compose_wildlife(width,height,AnimalId(1),None,&mut missing);
+                let n=crate::camp_panel::compose_wildlife(width,height,AnimalId(1),None,None,&mut missing);
                 let (q,f)=foreground(world,width,height);
                 assert!(n>0 && q.len()>=n);
                 assert_eq!(&q[q.len()-n..],&missing[..n]);

@@ -331,7 +331,9 @@ impl WorldView {
         &self, width: i32, height: i32, out: &mut [[f32; 16]],
     ) -> usize {
         let Some((id, animal)) = self.inspected_wildlife() else { return 0; };
-        crate::camp_panel::compose_wildlife(width, height, id, animal, out)
+        let heat = animal.and_then(|a|
+            crate::region_wildlife::heat_exposure(self.surface.as_ref()?, a.x, a.y));
+        crate::camp_panel::compose_wildlife(width, height, id, animal, heat, out)
     }
 
     pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }

@@ -285,9 +285,10 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
 }
 
 pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
+use crate::region_wildlife::HeatExposure;
 
 fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
-    animal: Option<demiurge_core::wildlife_grid::Animal>) {
+    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>) {
     use demiurge_core::wildlife_grid::{MAX_ENERGY, Species};
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, WILDLIFE_H);
@@ -301,6 +302,13 @@ fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
     };
     w.word(4, 2, heading, cyan);
     w.word(76, 2, b"ID", LABEL);
+    if let (Some(_), Some(heat)) = (animal, heat) {
+        let text: &[u8] = match heat {
+            HeatExposure::OnTile => b"HOT TILE",
+            HeatExposure::Adjacent => b"HEAT NEAR",
+        };
+        w.word(36, 2, text, HAZARD);
+    }
 
     let mut digits = [0; 20]; // Full u64, no truncation/wrapping.
     let mut pos = digits.len();
@@ -331,14 +339,14 @@ fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
 /// first so a partial panel cannot appear in an insufficient buffer.
 pub(crate) fn compose_wildlife(
     width: i32, height: i32, id: demiurge_core::wildlife_grid::AnimalId,
-    animal: Option<demiurge_core::wildlife_grid::Animal>, out: &mut [[f32; 16]],
+    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>, out: &mut [[f32; 16]],
 ) -> usize {
     let Some(layout) = Layout::new(width, height, WILDLIFE_H) else { return 0; };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw_wildlife(&mut count, id, animal);
+    draw_wildlife(&mut count, id, animal, heat);
     if count.count > MAX_WILDLIFE_QUADS || count.count > out.len() { return 0; }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw_wildlife(&mut writer, id, animal);
+    draw_wildlife(&mut writer, id, animal, heat);
     writer.count
 }
 
@@ -437,16 +445,16 @@ mod tests {
         let current=Animal { id:MAX_ID,species:Species::Predator,x:511,y:510,energy:100 };
         for (w,h) in [(288,220),(320,640),(1076,1631),(2076,2152),(2400,320)] {
             let mut out=[[0.;16];MAX_WILDLIFE_QUADS];
-            let count=compose_wildlife(w,h,MAX_ID,Some(current),&mut out);
+            let count=compose_wildlife(w,h,MAX_ID,Some(current),Some(HeatExposure::Adjacent),&mut out);
             assert!(count>100 && count<=MAX_WILDLIFE_QUADS);
             let panel=out[0];
             assert!(out[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
             assert!(out[..count].iter().all(|q| q[4..8]==[0.;4]));
             let mut short=[[55.;16];8];
-            assert_eq!(compose_wildlife(w,h,MAX_ID,Some(current),&mut short),0);
+            assert_eq!(compose_wildlife(w,h,MAX_ID,Some(current),Some(HeatExposure::Adjacent),&mut short),0);
             assert_eq!(short,[[55.;16];8]);
             let mut gone=[[0.;16];MAX_WILDLIFE_QUADS];
-            let gone_count=compose_wildlife(w,h,MAX_ID,None,&mut gone);
+            let gone_count=compose_wildlife(w,h,MAX_ID,None,None,&mut gone);
             assert!(gone_count>0);
             assert_ne!(&out[..count],&gone[..gone_count]);
         }
