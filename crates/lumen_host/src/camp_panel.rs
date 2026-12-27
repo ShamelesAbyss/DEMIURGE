@@ -6,7 +6,7 @@ const WILDLIFE_H: i32 = 34;
 const SURVEY_H: i32 = 20;
 pub(crate) const MAX_SURVEY_QUADS: usize = 200;
 const CAMP_H: i32 = 49;
-use demiurge_core::settlement::{CampCondition, MAX_HOUSES, WOOD_PER_HOUSE};
+use demiurge_core::settlement::{CampCondition, FounderMeals, MAX_HOUSES, WOOD_PER_HOUSE};
 const BORDER: [f32; 4] = [0.67, 0.53, 0.31, 1.0];
 const PANEL: [f32; 4] = [0.042, 0.057, 0.073, 1.0];
 const LABEL: [f32; 4] = [0.72, 0.78, 0.82, 1.0];
@@ -256,7 +256,7 @@ fn shelter_site(condition: CampCondition, houses: u8) -> (&'static [u8], [f32; 4
 }
 
 fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, status: &[u8],
-    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition, growth_meals: Option<u16>, founder_gap: Option<u16>, population_change: i8) {
+    traces: Option<demiurge_core::settlement::CampSupplyTraces>, placement: CampCondition, growth_meals: Option<u16>, founder_gap: Option<FounderMeals>, population_change: i8) {
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, CAMP_H);
     w.quad([l.x, l.y, right, bottom], BORDER);
@@ -312,12 +312,12 @@ fn draw(w: &mut Writer<'_>, population: u8, houses: u8, food: u16, wood: u16, st
     if let Some(missing) = deficit { w.number(84, 35, missing); }
     let (site, site_color) = shelter_site(placement, houses);
     w.word(4, 42, site, site_color);
-    if let Some(gap) = founder_gap {
-        if gap == 0 {
+    if let Some(founders) = founder_gap {
+        if founders.missing == 0 {
             w.word(44, 42, b"CAMP READY", SAFE);
         } else {
-            w.word(44, 42, b"MEAL GAP", HAZARD);
-            w.number(84, 42, gap);
+            w.word(44, 42, if founders.water_cut { b"WATER CUT" } else { b"MEAL GAP" }, HAZARD);
+            w.number(84, 42, founders.missing);
         }
     } else if let Some(required) = growth_meals {
         let gap = required.saturating_sub(food);
@@ -465,7 +465,7 @@ pub(crate) fn compose_supply(
     traces: Option<demiurge_core::settlement::CampSupplyTraces>,
     placement: CampCondition,
     growth_meals: Option<u16>,
-    founder_gap: Option<u16>,
+    founder_gap: Option<FounderMeals>,
     population_change: i8,
     out: &mut [[f32; 16]],
 ) -> usize {
@@ -511,13 +511,20 @@ mod tests {
         let traces = Some(CampSupplyTraces {food:NoResidents,wood:NoResidents});
         let n = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,None,0,&mut base);
         let mut full = base;
-        let built = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(0),0,&mut full);
+        let built = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(FounderMeals {missing:0,water_cut:false}),0,&mut full);
         assert!(n > 0 && built > n && built <= MAX_QUADS);
-        let mut tight = [[-1.;16];MAX_QUADS];
-        let limited = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(0),0,&mut tight[..n]);
-        assert_eq!(limited,n);
-        assert_eq!(tight[..n],base[..n]);
-        assert_eq!(tight[n],[ -1.;16]);
+        for waters in [false,true] {
+            let preview = Some(FounderMeals {missing:1,water_cut:waters});
+            let mut tight = [[-1.;16];MAX_QUADS];
+            let limited = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,preview,0,&mut tight[..n]);
+            assert_eq!(limited,n);
+            assert_eq!(tight[..n],base[..n]);
+            assert_eq!(tight[n],[-1.;16]);
+        }
+        let mut wet = base;
+        let w = compose_supply(288,220,0,3,0,96,b"CAMP EMPTY",traces,CampCondition::Empty,None,Some(FounderMeals {missing:1,water_cut:true}),0,&mut wet);
+        assert!(w > n && w <= MAX_QUADS);
+        assert_ne!(wet,full);
     }
 
     #[test]
