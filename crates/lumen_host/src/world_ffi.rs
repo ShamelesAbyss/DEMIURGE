@@ -510,7 +510,7 @@ pub unsafe extern "C" fn dm_world_scene_v2(
     let inspector_limit = if world.observatory_open() { crate::observatory_panel::MAX_OBSERVATORY_QUADS }
         else if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
         else if world.wildlife_inspector_open() { crate::camp_panel::MAX_WILDLIFE_QUADS }
-        else { 0 };
+        else { crate::camp_panel::MAX_SURVEY_QUADS };
     let hud_room = cap.min(HUD_LANE);
     let inspector_room = inspector_limit
         .min(hud_room.saturating_sub(toolbar_budget))
@@ -519,7 +519,8 @@ pub unsafe extern "C" fn dm_world_scene_v2(
     let inspector_budget = if inspector_room == 0 { 0 }
         else if world.observatory_open() { world.emit_observatory(width, height, &mut quads[stage..]) }
         else if world.camp_inspector_open() { world.emit_camp_inspector(width, height, &mut quads[stage..]) }
-        else { world.emit_wildlife_inspector(width, height, &mut quads[stage..]) };
+        else if world.wildlife_inspector_open() { world.emit_wildlife_inspector(width, height, &mut quads[stage..]) }
+        else { world.emit_terrain_survey(width, height, &mut quads[stage..]) };
     let world_end = cap.saturating_sub(toolbar_budget + inspector_budget).min(WORLD_LANE);
     if inspector_budget != 0 {
         quads.copy_within(stage..stage + inspector_budget, cap - inspector_budget);
@@ -600,14 +601,6 @@ pub unsafe extern "C" fn dm_world_scene_v2(
         *f = QUAD_FLAG_CRITICAL;
     }
 
-    if inspector_budget == 0 && !world.observatory_open() && !world.camp_inspector_open() && !world.wildlife_inspector_open() {
-        let s_start = used;
-        let survey_end = cap.min(hud_start + hud_room);
-        used += world.emit_terrain_survey(width, height, &mut quads[used..survey_end]);
-        for f in &mut flags[s_start..used] {
-            *f = QUAD_FLAG_CRITICAL;
-        }
-    }
     used as i32
 }
 
