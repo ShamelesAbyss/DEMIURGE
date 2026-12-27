@@ -141,6 +141,20 @@ pub unsafe extern "C" fn dm_world_center_lab(view: *mut WorldView, apply: i32) -
     })
 }
 
+/// Arm, cancel or query the unsaved one-shot Lab power.
+    /// # Safety
+    /// A non-null world pointer must be live and exclusively accessed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_sow_mode(view: *mut WorldView, request: i32) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return -2; };
+    match request {
+        -1 => i32::from(world.sow_armed()),
+        0 => { world.cancel_sow(); 0 }
+        1 => i32::from(world.arm_sow()),
+        _ => -2,
+    }
+}
+
 fn map_brush(radius: u8) -> Brush {
     let mode = if radius == 0 { BrushMode::Single } else { BrushMode::Circle };
     Brush::new(mode, radius).expect("bounded paint radius")
@@ -155,7 +169,8 @@ fn map_brush(radius: u8) -> Brush {
 /// the Rain footprint accepts no more water, -9 for no ignition, 6 for
 /// a Meteor strike, -10 for a Meteor outside the Lab, -11 for a Meteor
 /// without capacity or new fuel, -13 when a palette stroke overlaps the
-/// active Lab, 7 to announce Quench selection, -14 for Quench on a fire-free target, or 0 for other no-ops.
+/// active Lab, 7 to announce Quench selection, -14 for Quench on a fire-free target, 8 for a completed one-shot Sow,
+/// -15 when Sow cannot target the cell, -16 at the forage cap, or 0 for other no-ops.
 ///
 /// # Safety
 /// Non-null view must be a live, exclusively accessed pointer from create.
@@ -165,15 +180,16 @@ pub unsafe extern "C" fn dm_world_tap(
     view: *mut WorldView, width: i32, height: i32, x: f32, y: f32,
 ) -> i32 {
     let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
-    let visible_tool = if world.biome_brush().is_some() { terrain_toolbar::NO_QUICK_TOOL }
+    let visible_tool = if world.sow_armed() || world.biome_brush().is_some() { terrain_toolbar::NO_QUICK_TOOL }
         else { world.selected_tool() };
     if terrain_toolbar::hit_paint_chip(width, height, visible_tool, x, y) {
         world.cycle_paint_radius();
         return 2;
     }
     if let Some(tool) = terrain_toolbar::hit(width, height, x, y) {
-        if tool == Some(terrain_toolbar::ACTION_BACKUP) { return 5; }
+        if tool == Some(terrain_toolbar::ACTION_BACKUP) { world.cancel_sow(); return 5; }
         if tool == Some(terrain_toolbar::ACTION_TIME) {
+            world.cancel_sow();
             return if world.cycle_clock() { 4 } else { -3 };
         }
         return if tool.is_some_and(|t| world.select_tool(t)) {
@@ -190,6 +206,13 @@ pub unsafe extern "C" fn dm_world_tap(
     let tool = world.selected_tool();
     let Some((x, y)) = world.viewport(width, height)
         .and_then(|v| pick_world_tile(&v, width, height, x, y)) else { return 0; };
+    if world.sow_armed() {
+        return match world.apply_sow(x,y) {
+            Some(amount) if amount != 0 => 8,
+            Some(_) => -16,
+            None => -15,
+        };
+    }
     if let Some(biome) = world.biome_brush() {
         let center = Tile { x, y };
         let radius = world.paint_radius();
@@ -280,7 +303,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let flags = unsafe { core::slice::from_raw_parts_mut(flags, quads.len()) };
     flags.fill(0);
     let selected_biome = world.biome_brush();
-    let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
+    let tool = if world.sow_armed() || selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
     let radius = world.paint_radius();
     let meteor_aim = tool == terrain_toolbar::TOOL_METEOR;
@@ -1424,6 +1447,92 @@ mod tests {
             assert_eq!(dm_world_restore(restored, bytes.as_ptr(), len), 0);
             dm_world_destroy(restored);
             dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn sow_capability_uses_guarded_map_tap_keeps_camp_and_replays() {
+        use demiurge_core::{lab_snapshot, settlement::Settlement, settlement_snapshot::{self,
+            MAX_WORLD_SNAPSHOT_BYTES}, surface_region::{SurfaceRegion, REGION_SIDE, REGION_TILES},
+            terrain_edits::TerrainEdits, wildlife_grid::WildlifeGrid};
+        const W:i32=588;
+        const H:i32=1174;
+        let (x,y)=(80u16,79u16);
+        let mut terrain=TerrainEdits::new(1);
+        for yy in 64..96 { terrain.paint((64..96).map(|xx|(xx,yy)),Biome::Sand).unwrap(); }
+        terrain.paint([(x,y)],Biome::Forest).unwrap();
+        let lab=SurfaceRegion::new(&terrain,x,y).unwrap();
+        let grid=WildlifeGrid::new(1,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let camp=Settlement::found(&lab,x,y+1).unwrap();
+        unsafe {
+            let save=|w:*mut WorldView| {
+                let mut b=vec![0;MAX_WORLD_SNAPSHOT_BYTES];
+                let n=dm_world_snapshot(w,b.as_mut_ptr(),b.len() as i32);
+                assert!(n>0);
+                b.truncate(n as usize);
+                b
+            };
+            let open=|bytes:&[u8]| {
+                let w=dm_world_create();
+                assert_eq!(dm_world_sow_mode(w,1),0);
+                assert_eq!(dm_world_restore(w,bytes.as_ptr(),bytes.len() as i32),1);
+                assert_eq!(save(w),bytes);
+                w
+            };
+            let choose=|w:*mut WorldView,tool| {
+                let (px,py)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(tool))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(w,W,H,px,py),2);
+            };
+            let hit=|w:*mut WorldView,x,y| {
+                let v=(&*w).viewport(W,H).unwrap();
+                let px=(f32::from(x-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x);
+                let py=(f32::from(y-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y);
+                assert_eq!(pick_world_tile(&v,W,H,px,py),Some((x,y)));
+                dm_world_tap(w,W,H,px,py)
+            };
+            for initial in [lab_snapshot::snapshot(&terrain,&lab,&grid).unwrap(),
+                settlement_snapshot::snapshot(&terrain,&lab,&grid,&camp).unwrap()] {
+                let w=open(&initial);
+                assert_eq!(dm_world_sow_mode(w,1),1);
+                choose(w,0); // Same selected Pan still cancels the separate armed mode.
+                assert_eq!(dm_world_sow_mode(w,-1),0);
+                assert_eq!(dm_world_sow_mode(w,1),1);
+                assert_eq!(hit(w,x+1,y),-15); // Sand keeps the power armed.
+                assert_eq!(dm_world_sow_mode(w,-1),1);
+                assert_eq!(save(w),initial);
+                assert_eq!(hit(w,x,y),8);
+                assert_eq!(dm_world_sow_mode(w,-1),0);
+                let sown=save(w);
+                let after=settlement_snapshot::restore(&sown).unwrap();
+                let (sown_lab,sown_grid)=after.lab.experiment.unwrap();
+                assert_eq!(sown_lab.checkpoint(),lab.checkpoint());
+                assert_eq!(sown_grid.forage().iter().sum::<u16>(),4);
+                assert_eq!(sown_grid.tick_count(),0);
+                assert_eq!(after.camp.as_ref().map(Settlement::checkpoint_bytes),
+                    initial.starts_with(b"DME3").then(||camp.checkpoint_bytes()));
+                assert_eq!(dm_world_sow_mode(w,1),1);
+                assert_eq!(dm_world_restore(w,sown.as_ptr(),sown.len() as i32),1);
+                assert_eq!(dm_world_sow_mode(w,-1),0);
+                let other=open(&sown);
+                let control=open(&initial);
+                for view in [w,other,control] {
+                    choose(view,terrain_toolbar::TOOL_GRAZER);
+                    assert_eq!(hit(view,x,y),3);
+                    choose(view,terrain_toolbar::TOOL_STEP);
+                    assert_eq!(hit(view,x,y),3);
+                }
+                assert_eq!(save(w),save(other));
+                let animal_energy=|view| {
+                    let decoded=settlement_snapshot::restore(&save(view)).unwrap();
+                    decoded.lab.experiment.unwrap().1.animals()[0].energy
+                };
+                assert_eq!(animal_energy(w),43);
+                assert_eq!(animal_energy(control),31);
+                for view in [w,other,control] { dm_world_destroy(view); }
+            }
         }
     }
 
