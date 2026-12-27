@@ -131,6 +131,7 @@ pub struct WorldView {
     camp: Option<Settlement>,
     camp_inspector_open: bool,
     wildlife_inspection: Option<AnimalId>,
+    terrain_survey: Option<(Tile, Biome)>,
     surface_revision: u64,
     composited_surface_revision: u64,
     camera: WorldCamera,
@@ -163,6 +164,7 @@ impl WorldView {
             camp: None,
             camp_inspector_open: false,
             wildlife_inspection: None,
+            terrain_survey: None,
             surface_revision: 0,
             composited_surface_revision: 0,
             camera: WorldCamera::default(),
@@ -220,6 +222,7 @@ impl WorldView {
         self.wildlife = prepared.wildlife;
         self.camp = prepared.camp;
         self.camp_inspector_open = false;
+        self.terrain_survey = None;
         self.wildlife_inspection = None; // Stable IDs are scoped to one loaded world.
         if let Some(camera) = prepared.camera { self.camera = camera; }
         self.surface_revision = 0;
@@ -274,6 +277,7 @@ impl WorldView {
             self.surface_revision = revision;
         }
         self.camp_inspector_open = true;
+        self.terrain_survey = None;
         self.wildlife_inspection = None;
         Some(())
     }
@@ -285,7 +289,10 @@ impl WorldView {
     pub(crate) fn toggle_camp_inspector_at_tile(&mut self, x: u16, y: u16) -> bool {
         if self.camp.as_ref().is_some_and(|camp| camp.site() == (x, y)) {
             self.camp_inspector_open = !self.camp_inspector_open;
-            if self.camp_inspector_open { self.wildlife_inspection = None; }
+            if self.camp_inspector_open {
+                self.wildlife_inspection = None;
+                self.terrain_survey = None;
+            }
             return true;
         }
         false
@@ -306,7 +313,10 @@ impl WorldView {
         let next = if candidate == self.wildlife_inspection { None } else { candidate };
         let changed = next != self.wildlife_inspection;
         self.wildlife_inspection = next;
-        if next.is_some() { self.camp_inspector_open = false; }
+        if next.is_some() {
+            self.camp_inspector_open = false;
+            self.terrain_survey = None;
+        }
         changed
     }
 
@@ -318,6 +328,52 @@ impl WorldView {
             return true;
         }
         false
+    }
+
+    fn survey_has_room(&self, width: i32, height: i32) -> bool {
+        use crate::{camp_panel, terrain_toolbar};
+        if !camp_panel::survey_supported(width,height)
+            || self.selected_tool != 0 || self.biome_brush.is_some()
+            || self.camp_inspector_open || self.wildlife_inspection.is_some()
+        { return false; }
+        // Production foreground capacity. Allow all world sprites, the lab
+        // rim, and six spare glints before offering this optional card.
+        let fauna = self.wildlife.as_ref().map_or(0, |w| w.grid().animals().len());
+        terrain_toolbar::quad_count(width,height,0,self.clock_state()) + fauna
+            + 8 + 6 + camp_panel::MAX_SURVEY_QUADS <= 1024
+    }
+
+    pub(crate) fn survey_vacant_tile(&mut self, width: i32, height: i32, x: u16, y: u16) -> bool {
+        if !self.survey_has_room(width,height) { return false; }
+        let tile = Tile { x, y };
+        if self.terrain_survey.is_some_and(|(previous,_)| previous == tile) {
+            self.terrain_survey = None;
+            return true;
+        }
+        // Lab surface layers can hide the underlying biome. Its base is the
+        // activation data, not the cosmetic atlas or current standing water.
+        let Some(biome) = self.surface.as_ref().and_then(|r| r.baseline_biome(x,y))
+            .or_else(|| self.terrain_state.biome_at(x,y)) else { return false; };
+        self.terrain_survey = Some((tile,biome));
+        true
+    }
+
+    pub(crate) fn dismiss_survey_at_pixel(
+        &mut self, width: i32, height: i32, x: f32, y: f32,
+    ) -> bool {
+        if self.terrain_survey.is_some() && self.survey_has_room(width,height)
+            && crate::camp_panel::contains_survey(width,height,x,y)
+        {
+            self.terrain_survey = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn emit_terrain_survey(&self, width: i32, height: i32, out: &mut [[f32;16]]) -> usize {
+        let Some((tile,biome)) = self.terrain_survey else { return 0; };
+        let water = self.surface.as_ref().and_then(|r| r.tile(tile.x,tile.y)).map(|c| c.water);
+        crate::camp_panel::compose_survey(width,height,tile.x,tile.y,biome,water,out)
     }
 
     pub(crate) fn wildlife_inspector_open(&self) -> bool { self.wildlife_inspection.is_some() }
@@ -475,6 +531,7 @@ impl WorldView {
 
     pub(crate) fn set_biome_brush(&mut self, biome: Biome) {
         self.water_mark = None;
+        self.terrain_survey = None;
         self.biome_brush = Some(biome);
         self.selected_tool = 0; // No quick tool remains armed.
         self.camp_inspector_open = false;
@@ -499,6 +556,7 @@ impl WorldView {
             return false;
         }
         self.water_mark = None;
+        self.terrain_survey = None;
         self.selected_tool = tool;
         self.biome_brush = None;
         true
@@ -696,7 +754,9 @@ impl WorldView {
 
     pub fn paint(&mut self, tile: Tile, brush: Brush, biome: Biome) -> Result<EditReceipt, EditError> {
         let cells = brush.tiles(tile).map_err(|_| EditError::OutOfBounds)?;
-        self.terrain_state.paint(cells.map(|t| (t.x, t.y)), biome)
+        let receipt = self.terrain_state.paint(cells.map(|t| (t.x, t.y)), biome)?;
+        if receipt.changed != 0 { self.terrain_survey = None; }
+        Ok(receipt)
     }
 
     pub fn frame(&mut self, width: i32, height: i32) -> Option<WorldFrame<'_>> {
