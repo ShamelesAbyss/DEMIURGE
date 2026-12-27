@@ -1857,6 +1857,99 @@ mod tests {
     }
 
     #[test]
+    fn camp_banks_timber_beside_live_heat_and_resumes_after_native_quench() {
+        use demiurge_core::{settlement::{Settlement, WOOD_PER_HOUSE},
+            settlement_snapshot::{self, MAX_WORLD_SNAPSHOT_BYTES},
+            surface_region::{SurfaceRegion, REGION_SIDE, REGION_TILES},
+            terrain_edits::TerrainEdits, wildlife_grid::WildlifeGrid};
+        const W:i32=588;
+        const H:i32=1174;
+        let (x,y)=(80u16,80u16);
+        // Sand anchor and firebreak leave the site passable on every arm;
+        // the eastern fuel cell is isolated from the harvestable western grove.
+        let mut terrain=TerrainEdits::new(1);
+        for yy in 64..96 { terrain.paint((64..96).map(|xx|(xx,yy)),Biome::Sand).unwrap(); }
+        for yy in 77..84 { terrain.paint((77..80).map(|xx|(xx,yy)),Biome::Forest).unwrap(); }
+        terrain.paint([(x+1,y),(x+1,y-1)],Biome::Forest).unwrap();
+        let lab=SurfaceRegion::new(&terrain,x,y).unwrap();
+        let grid=WildlifeGrid::new(1,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let camp=Settlement::found(&lab,x,y).unwrap();
+        let seed=settlement_snapshot::snapshot(&terrain,&lab,&grid,&camp).unwrap();
+        unsafe {
+            let save=|w:*mut WorldView| {
+                let mut b=vec![0;MAX_WORLD_SNAPSHOT_BYTES];
+                let n=dm_world_snapshot(w,b.as_mut_ptr(),b.len() as i32);
+                assert!(n>0); b.truncate(n as usize); b
+            };
+            let open=|bytes:&[u8]| {
+                let w=dm_world_create();
+                assert_eq!(dm_world_restore(w,bytes.as_ptr(),bytes.len() as i32),1);
+                assert_eq!(save(w),bytes);
+                w
+            };
+            let choose=|w:*mut WorldView,tool,expected| {
+                let (px,py)=(0..H).rev().step_by(4).find_map(|py| (0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(tool))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(w,W,H,px,py),expected);
+            };
+            let hit=|w:*mut WorldView,x,y| {
+                let v=(&*w).viewport(W,H).unwrap();
+                let px=(f32::from(x-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x);
+                let py=(f32::from(y-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y);
+                assert_eq!(pick_world_tile(&v,W,H,px,py),Some((x,y)));
+                assert_eq!(dm_world_tap(w,W,H,px,py),3);
+            };
+            let read=|w:*mut WorldView| {
+                let r=settlement_snapshot::restore(&save(w)).unwrap();
+                (r.lab.experiment.unwrap().0,r.camp.unwrap())
+            };
+            let setup=open(&seed);
+            choose(setup,terrain_toolbar::TOOL_STEP,2);
+            hit(setup,x,y); hit(setup,x,y);
+            let ready=save(setup);
+            let (hot,dry)=(open(&ready),open(&ready));
+            choose(hot,terrain_toolbar::TOOL_IGNITE,2);
+            hit(hot,x+1,y);
+            for w in [hot,dry] { choose(w,terrain_toolbar::TOOL_STEP,2); hit(w,x,y); }
+            let (hot_lab,before)=read(hot);
+            let (_,control)=read(dry);
+            assert!(!hot_lab.tile(x,y).unwrap().burning);
+            assert!(hot_lab.tile(x+1,y).unwrap().burning);
+            assert_eq!((before.population(),control.population()),(2,2));
+            assert_eq!((before.houses(),control.houses()),(0,1));
+            assert_eq!((before.ledger().wood.stored,before.ledger().wood.used),(WOOD_PER_HOUSE,0));
+            assert_eq!(control.ledger().wood.used,WOOD_PER_HOUSE);
+            let checkpoint=save(hot);
+            let replay=open(&checkpoint);
+            for w in [hot,replay] {
+                choose(w,terrain_toolbar::TOOL_QUENCH,7);
+                hit(w,x+1,y);
+                choose(w,terrain_toolbar::TOOL_STEP,2);
+                hit(w,x,y);
+            }
+            assert_eq!(save(hot),save(replay));
+            let (_,resumed)=read(hot);
+            assert_eq!((resumed.houses(),resumed.ledger().wood.used),(1,WOOD_PER_HOUSE));
+            assert!(resumed.ledger().wood.balanced() && resumed.ledger().food.balanced());
+            // Compare tick-four birth admission from the same occupied camp.
+            let populated=save(dry);
+            let (birth_heat,birth_dry)=(open(&populated),open(&populated));
+            choose(birth_heat,terrain_toolbar::TOOL_IGNITE,2);
+            hit(birth_heat,x+1,y);
+            for w in [birth_heat,birth_dry] {
+                choose(w,terrain_toolbar::TOOL_STEP,2); hit(w,x,y);
+            }
+            let (_,paused_growth)=read(birth_heat);
+            let (_,normal_growth)=read(birth_dry);
+            assert_eq!((paused_growth.population(),normal_growth.population()),(2,3));
+            assert!(paused_growth.ledger().food.stored >= normal_growth.ledger().food.stored);
+            for w in [setup,hot,dry,replay,birth_heat,birth_dry] { dm_world_destroy(w); }
+        }
+    }
+
+    #[test]
     fn camp_rain_step_and_reopen_use_the_phone_tool_and_snapshot_abi() {
         use demiurge_core::settlement_snapshot::{restore, MAX_WORLD_SNAPSHOT_BYTES};
         const W: i32 = 588;
