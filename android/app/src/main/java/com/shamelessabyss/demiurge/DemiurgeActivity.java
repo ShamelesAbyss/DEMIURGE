@@ -317,6 +317,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return true;
                         }
                         if (result == -3 || result == -4) {
+                            if (result == -4) requestDraw(); // Clear any previous water receipt.
                             byte[] current = firstLabHelp.needsWorldKind(result)
                                     ? (isolated ? IsolatedNative.worldSnapshot(host) : snapshotEdits(host))
                                     : null;
@@ -341,6 +342,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return true;
                         }
                         if (result == -6 || result == -7) {
+                            requestDraw(); // No tiles changed; clear the previous water receipt.
                             Toast.makeText(DemiurgeActivity.this, result == -6
                                     ? "No water to drain here."
                                     : "Step once before draining the lab's original water.",
@@ -354,6 +356,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return true;
                         }
                         if (result == -8 || result == -9) {
+                            if (result == -8) requestDraw();
                             Toast.makeText(DemiurgeActivity.this, result == -8
                                     ? "These tiles can't hold more rainwater."
                                     : "No new fire. Ignite needs dry fuel that isn't already burning.",

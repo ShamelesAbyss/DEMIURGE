@@ -266,13 +266,19 @@ impl SurfaceRegion {
         Some(tick)
     }
 
+    /// The exact footprint shared by both immediate water tools. Lab bounds
+    /// and per-cell capacity still decide which cells actually change.
+    pub fn water_brush() -> Brush {
+        Brush::new(BrushMode::Circle, 1).expect("fixed valid radius")
+    }
+
     /// Apply a radius-one cross of immediate water additions, without
     /// advancing the simulation. Wet fires go out in the next normal tick.
     /// An out-of-region center rejects the entire action, even if the
     /// footprint would otherwise intersect the lab.
     pub fn rain(&mut self, x: u16, y: u16, amount_per_cell: u16) -> Option<RainReceipt> {
         self.local(x, y)?;
-        let brush = Brush::new(BrushMode::Circle, 1).expect("fixed valid radius");
+        let brush = Self::water_brush();
         let mut receipt = RainReceipt { requested: 0, accepted: 0, changed_cells: 0 };
         for cell in brush.tiles(Tile { x, y }).expect("lab center is within world") {
             if let Some(input) = self.inject(cell.x, cell.y, SurfaceInput::Water, amount_per_cell) {
@@ -289,7 +295,7 @@ impl SurfaceRegion {
     /// every cell untouched, even if its cross would intersect this region.
     pub fn drain(&mut self, x: u16, y: u16) -> Option<DrainReceipt> {
         self.local(x, y)?;
-        let brush = Brush::new(BrushMode::Circle, 1).expect("fixed valid radius");
+        let brush = Self::water_brush();
         let mut receipt = DrainReceipt::default();
         for cell in brush.tiles(Tile { x, y }).expect("lab center is within world") {
             let Some((lx, ly)) = self.local(cell.x, cell.y) else { continue; };

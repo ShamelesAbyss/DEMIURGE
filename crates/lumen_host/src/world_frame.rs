@@ -91,6 +91,36 @@ impl PreparedRestore {
     }
 }
 
+const WATER_MARK_CELLS: usize = 5;
+pub(crate) const WATER_MARK_QUADS: usize = WATER_MARK_CELLS * 4;
+const RAIN_MARK: [f32; 4] = [0.49, 0.88, 1.0, 0.91];
+const DRAIN_MARK: [f32; 4] = [0.57, 1.0, 0.67, 0.91];
+
+/// Only an in-memory receipt from the last successful water brush.
+struct WaterMark {
+    color: [f32; 4],
+    cells: [Option<Tile>; WATER_MARK_CELLS],
+}
+
+type WaterBefore = [Option<(Tile, u16)>; WATER_MARK_CELLS];
+
+fn water_before(region: &SurfaceRegion, center: Tile) -> Option<WaterBefore> {
+    let mut before = [None; WATER_MARK_CELLS];
+    for (slot, cell) in before.iter_mut().zip(SurfaceRegion::water_brush().tiles(center).ok()?) {
+        *slot = region.tile(cell.x, cell.y).map(|value| (cell, value.water));
+    }
+    Some(before)
+}
+
+impl WaterMark {
+    fn changed(region: &SurfaceRegion, old: WaterBefore, color: [f32; 4]) -> Option<Self> {
+        let cells = old.map(|entry| entry.and_then(|(tile, water)| {
+            region.tile(tile.x, tile.y).filter(|after| after.water != water).map(|_| tile)
+        }));
+        cells.iter().any(Option::is_some).then_some(Self { color, cells })
+    }
+}
+
 /// A seeded terrain with bounded player edits and a mutable camera, with
 /// preallocated host buffers. Construct outside the frame hot path.
 pub struct WorldView {
@@ -114,6 +144,7 @@ pub struct WorldView {
     terrain: Box<[i16]>,
     light: Box<[u8]>,
     data_revision: u64,
+    water_mark: Option<WaterMark>,
 }
 
 impl Default for WorldView {
@@ -145,6 +176,7 @@ impl WorldView {
             terrain: vec![0; MAX_CELLS].into_boxed_slice(),
             light: vec![FULL_LIGHT; MAX_CELLS].into_boxed_slice(),
             data_revision: 0,
+            water_mark: None,
         }
     }
 
@@ -192,6 +224,7 @@ impl WorldView {
         if let Some(camera) = prepared.camera { self.camera = camera; }
         self.surface_revision = 0;
         self.clock = SimClock::default();
+        self.water_mark = None;
         self.selected_tool = 0; // Pan; no armed brush on the newly opened world.
         self.paint_radius = 1;
         self.biome_brush = None;
@@ -437,6 +470,7 @@ impl WorldView {
     }
 
     pub(crate) fn set_biome_brush(&mut self, biome: Biome) {
+        self.water_mark = None;
         self.biome_brush = Some(biome);
         self.selected_tool = 0; // No quick tool remains armed.
         self.camp_inspector_open = false;
@@ -460,6 +494,7 @@ impl WorldView {
             || (self.selected_tool == tool && self.biome_brush.is_none()) {
             return false;
         }
+        self.water_mark = None;
         self.selected_tool = tool;
         self.biome_brush = None;
         true
@@ -523,6 +558,7 @@ impl WorldView {
         let revision = self.surface_revision.checked_add(1)?;
         let surface = self.surface.as_mut()?;
         surface.step(Weather::default())?;
+        self.water_mark = None;
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
         if let Some(camp) = &mut self.camp { camp.step(surface).ok()?; }
         self.surface_revision = revision;
@@ -565,17 +601,64 @@ impl WorldView {
 
     pub(crate) fn rain_surface(&mut self, x: u16, y: u16) -> Option<bool> {
         const RAIN_PER_CELL: u16 = 32;
+        self.water_mark = None;
         let revision = self.surface_revision.checked_add(1)?;
-        let changed = self.surface.as_mut()?.rain(x, y, RAIN_PER_CELL)?.changed_cells != 0;
-        if changed { self.surface_revision = revision; }
+        let region = self.surface.as_mut()?;
+        let before = water_before(region, Tile { x, y })?;
+        let changed = region.rain(x, y, RAIN_PER_CELL)?.changed_cells != 0;
+        if changed {
+            self.surface_revision = revision;
+            self.water_mark = WaterMark::changed(region, before, RAIN_MARK);
+        }
         Some(changed)
     }
 
     pub(crate) fn drain_surface(&mut self, x: u16, y: u16) -> Option<DrainReceipt> {
+        self.water_mark = None;
         let revision = self.surface_revision.checked_add(1)?;
-        let receipt = self.surface.as_mut()?.drain(x, y)?;
-        if receipt.changed_cells > 0 { self.surface_revision = revision; }
+        let region = self.surface.as_mut()?;
+        let before = water_before(region, Tile { x, y })?;
+        let receipt = region.drain(x, y)?;
+        if receipt.changed_cells > 0 {
+            self.surface_revision = revision;
+            self.water_mark = WaterMark::changed(region, before, DRAIN_MARK);
+        }
         Some(receipt)
+    }
+
+    pub(crate) fn has_water_mark(&self) -> bool {
+        self.water_mark.is_some()
+    }
+
+    pub(crate) fn emit_water_mark(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
+        let (Some(mark), Some(view)) = (&self.water_mark, self.viewport(width, height)) else { return 0; };
+        let mut n = 0;
+        let thickness = (view.tile_pitch * 0.08).clamp(1., 3.);
+        let [r, g, b, a] = mark.color;
+        for tile in mark.cells.iter().flatten().copied() {
+            let x = f32::from(tile.x) - f32::from(view.offset_x);
+            let y = f32::from(tile.y) - f32::from(view.offset_y);
+            let left = x.mul_add(view.tile_pitch, view.origin_x).floor();
+            let top = y.mul_add(view.tile_pitch, view.origin_y).floor();
+            let right = (x + 1.).mul_add(view.tile_pitch, view.origin_x).floor();
+            let bottom = (y + 1.).mul_add(view.tile_pitch, view.origin_y).floor();
+            if right <= 0. || left >= width as f32 || bottom <= 0. || top >= height as f32
+                || right - left <= 2. * thickness || bottom - top <= 2. * thickness
+            { continue; }
+            if out.len() - n < 4 { break; }
+            for [l,t,rr,bb] in [
+                [left,top,right,top+thickness], [left,bottom-thickness,right,bottom],
+                [left,top+thickness,left+thickness,bottom-thickness],
+                [right-thickness,top+thickness,right,bottom-thickness],
+            ] {
+                let (l, t) = (l.max(0.), t.max(0.));
+                let (rr, bb) = (rr.min(width as f32), bb.min(height as f32));
+                if l >= rr || t >= bb { continue; }
+                out[n] = [l,t,rr,bb,0.,0.,0.,0.,r,g,b,a,r,g,b,a];
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Meteor can anchor the first Lab, but never replaces an existing
