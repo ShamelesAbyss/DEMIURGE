@@ -344,7 +344,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                         }
                         if (result == -5) {
                             Toast.makeText(DemiurgeActivity.this,
-                                    "One camp per Lab. Use safe ground; an empty camp needs two reachable meals to reopen.",
+                                    "Choose safe ground in the Lab (5+ tiles from other settlements); an empty camp needs two reachable meals.",
                                     Toast.LENGTH_SHORT).show();
                             return true;
                         }

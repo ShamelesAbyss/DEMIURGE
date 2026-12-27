@@ -4,12 +4,19 @@
 //! only the latter does not require refilling or reuploading the tile arrays.
 use crate::{
     climate_view::{self, MAX_VIEW_SIDE},
+    observatory_panel::{self, ObservatoryHit, ObservatoryTab},
+    titanheart_budget::{RenderBudgetReport, RenderProfile},
     world_camera::{WORLD_SIDE, WorldCamera, WorldViewport},
 };
 
 use demiurge_core::{
     biome_field::Biome,
-    lab_snapshot, settlement_snapshot,
+    civilization::{
+        CivilizationState,
+        ids::{InhabitantId, SettlementId},
+        surface_access::SingleRegionSurface,
+    },
+    civilization_snapshot, lab_snapshot, settlement_snapshot,
     settlement::{CampCondition, Settlement},
     brush_mask::{Brush, Tile},
     terrain_edits::{EditError, EditReceipt, TerrainEdits},
@@ -71,11 +78,32 @@ pub struct PreparedRestore {
     surface: Option<SurfaceRegion>,
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
     camp: Option<Settlement>,
+    civilization: Option<CivilizationState>,
     camera: Option<WorldCamera>,
 }
 
 impl PreparedRestore {
     pub(crate) fn decode(snapshot: &[u8]) -> Option<Self> {
+        if snapshot.starts_with(b"DME4") {
+            let restored = civilization_snapshot::restore_any(snapshot).ok()?;
+            let (surface, wildlife, camera) = match restored.experiment {
+                Some((region, grid)) => {
+                    let wildlife = crate::region_wildlife::RegionWildlife::restore(grid, &region)?;
+                    let (x, y) = region.origin();
+                    let camera = WorldCamera::centered_on(x + REGION_SIDE / 2, y + REGION_SIDE / 2)?;
+                    (Some(region), Some(wildlife), Some(camera))
+                }
+                None => (None, None, None),
+            };
+            return Some(Self {
+                terrain: restored.terrain,
+                surface,
+                wildlife,
+                camp: None,
+                civilization: restored.civilization,
+                camera,
+            });
+        }
         let restored = settlement_snapshot::restore(snapshot).ok()?;
         let validated = restored.lab;
         let (surface, wildlife, camera) = match validated.experiment {
@@ -87,7 +115,14 @@ impl PreparedRestore {
             }
             None => (None, None, None),
         };
-        Some(Self { terrain: validated.terrain, surface, wildlife, camp: restored.camp, camera })
+        Some(Self {
+            terrain: validated.terrain,
+            surface,
+            wildlife,
+            camp: restored.camp,
+            civilization: None,
+            camera,
+        })
     }
 }
 
@@ -127,8 +162,15 @@ pub struct WorldView {
     surface: Option<SurfaceRegion>,
     wildlife: Option<crate::region_wildlife::RegionWildlife>,
     camp: Option<Settlement>,
+    civilization: Option<CivilizationState>,
     camp_inspector_open: bool,
     camp_population_change: i8,
+    observatory_settlement: Option<SettlementId>,
+    observatory_citizen: Option<InhabitantId>,
+    observatory_tab: ObservatoryTab,
+    render_profile: RenderProfile,
+    daynight_enabled: bool,
+    composited_daynight: bool,
     wildlife_inspection: Option<AnimalId>,
     terrain_survey: Option<(Tile, Biome)>,
     surface_revision: u64,
@@ -162,8 +204,15 @@ impl WorldView {
             surface: None,
             wildlife: None,
             camp: None,
+            civilization: None,
             camp_inspector_open: false,
             camp_population_change: 0,
+            observatory_settlement: None,
+            observatory_citizen: None,
+            observatory_tab: ObservatoryTab::Overview,
+            render_profile: RenderProfile::Balanced,
+            daynight_enabled: false,
+            composited_daynight: false,
             wildlife_inspection: None,
             terrain_survey: None,
             surface_revision: 0,
@@ -201,6 +250,13 @@ impl WorldView {
     }
 
     pub(crate) fn snapshot_edits(&self) -> Option<Vec<u8>> {
+        if let (Some(surface), Some(wildlife), Some(civ)) =
+            (&self.surface, &self.wildlife, &self.civilization)
+        {
+            return civilization_snapshot::snapshot(
+                &self.terrain_state, surface, wildlife.grid(), civ,
+            ).ok();
+        }
         match (&self.surface, &self.wildlife, &self.camp) {
             (None, None, None) => Some(self.terrain_state.snapshot()),
             (Some(surface), Some(wildlife), Some(camp)) =>
@@ -223,8 +279,13 @@ impl WorldView {
         self.surface = prepared.surface;
         self.wildlife = prepared.wildlife;
         self.camp = prepared.camp;
+        self.civilization = prepared.civilization;
         self.camp_population_change = 0;
         self.camp_inspector_open = false;
+        self.observatory_settlement = None;
+        self.observatory_citizen = None;
+        self.observatory_tab = ObservatoryTab::Overview;
+        self.composited_daynight = !self.daynight_enabled;
         self.terrain_survey = None;
         self.wildlife_inspection = None; // Stable IDs are scoped to one loaded world.
         if let Some(camera) = prepared.camera { self.camera = camera; }
@@ -237,6 +298,248 @@ impl WorldView {
         self.biome_brush = None;
         self.biome_brush_square = false;
         self.window = None; // even equivalent revision numbers can describe different cells
+    }
+
+    pub fn civilization(&self) -> Option<&CivilizationState> {
+        self.civilization.as_ref()
+    }
+
+    pub fn render_profile(&self) -> RenderProfile {
+        self.render_profile
+    }
+
+    pub fn set_render_profile(&mut self, profile: RenderProfile) {
+        self.render_profile = profile;
+    }
+
+    pub fn daynight_enabled(&self) -> bool {
+        self.daynight_enabled
+    }
+
+    pub fn set_daynight_enabled(&mut self, enabled: bool) {
+        self.daynight_enabled = enabled;
+    }
+
+    pub fn daylight(&self) -> f32 {
+        let tick = self
+            .civilization
+            .as_ref()
+            .map(|c| c.tick)
+            .or_else(|| self.surface.as_ref().map(SurfaceRegion::tick_count))
+            .unwrap_or(0);
+        crate::lumen_lighting::daylight_for_tick(tick, self.daynight_enabled)
+    }
+
+    pub fn set_logos_neural(&mut self, enabled: bool) -> bool {
+        let Some(civ) = self.civilization.as_mut() else { return false; };
+        civ.neural_enabled = enabled;
+        for c in &mut civ.inhabitants {
+            c.logos.enabled = enabled;
+        }
+        true
+    }
+
+    /// Explicitly upgrades a legacy single-camp or empty Lab world into `DME4`
+    /// multi-settlement Pantheon civilization mode.
+    pub fn upgrade_to_pantheon(&mut self) -> bool {
+        if self.civilization.is_some() {
+            return true;
+        }
+        let Some(region) = self.surface.as_ref() else {
+            return false;
+        };
+        let seed = self.terrain_state.seed();
+        let civ = if let Some(camp) = self.camp.take() {
+            CivilizationState::migrate_legacy_camp(seed, region, &camp)
+        } else {
+            let mut empty = CivilizationState::new(seed);
+            empty.tick = region.tick_count();
+            empty
+        };
+        if self.camp_inspector_open {
+            self.observatory_settlement = civ.polis.iter().next().map(|s| s.id);
+            self.camp_inspector_open = false;
+        }
+        self.civilization = Some(civ);
+        self.composited_daynight = !self.daynight_enabled;
+        true
+    }
+
+    pub(crate) fn observatory_open(&self) -> bool {
+        self.observatory_settlement.is_some() || self.observatory_citizen.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observatory_settlement(&self) -> Option<SettlementId> {
+        self.observatory_settlement
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observatory_citizen(&self) -> Option<InhabitantId> {
+        self.observatory_citizen
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observatory_tab(&self) -> ObservatoryTab {
+        self.observatory_tab
+    }
+
+    pub(crate) fn hit_observatory_at_pixel(
+        &mut self, width: i32, height: i32, x: f32, y: f32,
+    ) -> bool {
+        let Some(civ) = self.civilization.as_ref() else { return false; };
+        if self.observatory_citizen.is_some()
+            && observatory_panel::contains_citizen_observatory(width, height, x, y)
+        {
+            self.observatory_citizen = None;
+            return true;
+        }
+        if let Some(sid) = self.observatory_settlement {
+            let has_multi = civ.polis.len() >= 2;
+            if let Some(hit) = observatory_panel::hit_settlement_observatory(width, height, x, y, has_multi) {
+                match hit {
+                    ObservatoryHit::SwitchTab(tab) => {
+                        self.observatory_tab = tab;
+                    }
+                    ObservatoryHit::CycleSettlement => {
+                        let ids: Vec<SettlementId> = civ.polis.iter().map(|s| s.id).collect();
+                        if let Some(pos) = ids.iter().position(|&id| id == sid) {
+                            self.observatory_settlement = Some(ids[(pos + 1) % ids.len()]);
+                        } else if let Some(&first) = ids.first() {
+                            self.observatory_settlement = Some(first);
+                        }
+                    }
+                    ObservatoryHit::Dismiss => {
+                        self.observatory_settlement = None;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn inspect_civilization_at_tile(&mut self, x: u16, y: u16) -> bool {
+        let Some(civ) = self.civilization.as_ref() else { return false; };
+        if let Some(c) = civ.inhabitants.iter().find(|c| c.x == x && c.y == y) {
+            let cid = c.id;
+            self.observatory_citizen = if self.observatory_citizen == Some(cid) { None } else { Some(cid) };
+            if self.observatory_citizen.is_some() {
+                self.observatory_settlement = None;
+                self.camp_inspector_open = false;
+                self.wildlife_inspection = None;
+                self.terrain_survey = None;
+            }
+            return true;
+        }
+        let settlement_hit = civ
+            .polis
+            .iter()
+            .find(|s| s.site == (x, y))
+            .map(|s| s.id)
+            .or_else(|| civ.buildings.iter().find(|b| b.x == x && b.y == y).map(|b| b.settlement_id));
+        if let Some(sid) = settlement_hit {
+            self.observatory_settlement = if self.observatory_settlement == Some(sid) { None } else { Some(sid) };
+            if self.observatory_settlement.is_some() {
+                self.observatory_citizen = None;
+                self.camp_inspector_open = false;
+                self.wildlife_inspection = None;
+                self.terrain_survey = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn emit_observatory(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
+        let Some(civ) = self.civilization.as_ref() else { return 0; };
+        if let Some(cid) = self.observatory_citizen {
+            let citizen = civ.inhabitants.iter().find(|c| c.id == cid);
+            return observatory_panel::compose_citizen_observatory(width, height, civ, cid, citizen, out);
+        }
+        if let Some(sid) = self.observatory_settlement {
+            return observatory_panel::compose_settlement_observatory(
+                width, height, civ, sid, self.observatory_tab, out,
+            );
+        }
+        0
+    }
+
+    pub(crate) fn emit_civilization_scene_v2(
+        &self,
+        width: i32,
+        height: i32,
+        quads: &mut [[f32; 16]],
+        flags: &mut [i32],
+    ) -> usize {
+        let (Some(civ), Some(v)) = (self.civilization.as_ref(), self.viewport(width, height)) else {
+            return 0;
+        };
+        let mut report = RenderBudgetReport::default();
+        crate::titanheart_budget::emit_civilization_scene(
+            civ, &v, width, height, self.render_profile, self.daylight(), quads, flags, &mut report,
+        )
+    }
+
+    /// Safe `DMR1` fallback when a caller requests the legacy `1024`-quad
+    /// `dm_world_toolbar` stream while multi-settlement Pantheon mode is active.
+    pub(crate) fn emit_civilization_dmr1_fallback(
+        &self,
+        width: i32,
+        height: i32,
+        quads: &mut [[f32; 16]],
+        flags: &mut [i32],
+    ) -> usize {
+        use crate::settlement_atlas::{SettlementSprite, texturing_uv};
+        let (Some(civ), Some(v)) = (self.civilization.as_ref(), self.viewport(width, height)) else {
+            return 0;
+        };
+        let cap = quads.len().min(flags.len());
+        let mut used = 0usize;
+        for s in civ.polis.iter() {
+            if used >= cap { break; }
+            let fx = ((i32::from(s.site.0) - i32::from(v.offset_x)) as f32 + 0.5)
+                .mul_add(v.tile_pitch, v.origin_x);
+            let fy = ((i32::from(s.site.1) - i32::from(v.offset_y)) as f32 + 0.85)
+                .mul_add(v.tile_pitch, v.origin_y);
+            let edge = (v.tile_pitch * 1.35).floor().max(2.0);
+            let left = (fx - edge * 0.5).floor();
+            let bottom = fy.floor();
+            if left + edge <= 0.0 || left >= width as f32 || bottom <= 0.0 || bottom - edge >= height as f32 {
+                continue;
+            }
+            let kind = match (s.population_count == 0, s.inventory.wood > 0) {
+                (false, false) => SettlementSprite::Camp,
+                (false, true) => SettlementSprite::CampWithTimber,
+                (true, false) => SettlementSprite::EmptyCamp,
+                (true, true) => SettlementSprite::EmptyCampWithTimber,
+            };
+            let [u0, v0, u1, v1] = texturing_uv(kind);
+            quads[used] = [left, bottom - edge, left + edge, bottom, u0, v0, u1, v1, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+            flags[used] = 1;
+            used += 1;
+        }
+        // Emit lightweight citizen pips (`flag = 0`) so DMR1 callers stay compliant.
+        for c in &civ.inhabitants {
+            if used >= cap { break; }
+            let cx = ((i32::from(c.x) - i32::from(v.offset_x)) as f32 + 0.5)
+                .mul_add(v.tile_pitch, v.origin_x);
+            let cy = ((i32::from(c.y) - i32::from(v.offset_y)) as f32 + 0.5)
+                .mul_add(v.tile_pitch, v.origin_y);
+            let r = (v.tile_pitch * 0.22).clamp(1.5, 5.0);
+            if cx + r <= 0.0 || cx - r >= width as f32 || cy + r <= 0.0 || cy - r >= height as f32 {
+                continue;
+            }
+            let [cr, cg, cb] = civ.polis.get(c.settlement_id).map_or([240, 220, 170], |s| s.heraldry.primary_rgb);
+            quads[used] = [
+                cx - r, cy - r, cx + r, cy + r, 0.0, 0.0, 0.0, 0.0,
+                cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0, 1.0,
+                cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0, 1.0,
+            ];
+            flags[used] = 0;
+            used += 1;
+        }
+        used
     }
 
     pub(crate) fn center_lab(&mut self) -> bool {
@@ -271,9 +574,55 @@ impl WorldView {
     }
 
     pub(crate) fn found_camp(&mut self, x: u16, y: u16) -> Option<()> {
-        if let Some(camp) = &mut self.camp {
-            if camp.site() != (x, y) { return None; }
-            camp.reoccupy(self.surface.as_ref()?).ok()?;
+        let seed = self.terrain_state.seed();
+        if let Some(civ) = self.civilization.as_mut() {
+            let region = self.surface.as_ref()?;
+            let access = SingleRegionSurface::new(seed, region);
+            let existing = civ
+                .polis
+                .iter()
+                .find(|s| s.site == (x, y))
+                .map(|s| (s.id, s.is_abandoned()));
+            let sid = match existing {
+                Some((id, true)) => {
+                    civ.reoccupy_settlement(&access, id).ok()?;
+                    id
+                }
+                Some((_, false)) => return None,
+                None => civ.found_settlement(&access, x, y, 3).ok()?,
+            };
+            self.observatory_settlement = Some(sid);
+            self.observatory_citizen = None;
+            self.camp_inspector_open = false;
+            self.terrain_survey = None;
+            self.wildlife_inspection = None;
+            return Some(());
+        }
+        if let Some(existing_camp) = &mut self.camp {
+            let region = self.surface.as_ref()?;
+            if existing_camp.site() == (x, y) {
+                existing_camp.reoccupy(region).ok()?;
+                self.camp_population_change = 0;
+                self.camp_inspector_open = true;
+                self.terrain_survey = None;
+                self.wildlife_inspection = None;
+                return Some(());
+            }
+            // Transactional upgrade to multi-settlement Pantheon mode: only commit
+            // if founding the second settlement succeeds (failed taps keep DME3 intact).
+            let mut candidate = CivilizationState::migrate_legacy_camp(seed, region, existing_camp);
+            let access = SingleRegionSurface::new(seed, region);
+            let new_sid = candidate.found_settlement(&access, x, y, 3).ok()?;
+            self.camp = None;
+            self.civilization = Some(candidate);
+            self.camp_population_change = 0;
+            self.camp_inspector_open = false;
+            self.observatory_settlement = Some(new_sid);
+            self.observatory_citizen = None;
+            self.terrain_survey = None;
+            self.wildlife_inspection = None;
+            self.composited_daynight = !self.daynight_enabled;
+            return Some(());
         } else if let Some(region) = &self.surface {
             self.camp = Some(Settlement::found(region, x, y).ok()?);
         } else {
@@ -294,6 +643,9 @@ impl WorldView {
     }
 
     pub(crate) fn abandoned_camp_at(&self, x: u16, y: u16) -> bool {
+        if let Some(civ) = self.civilization.as_ref() {
+            return civ.polis.iter().any(|s| s.site == (x, y) && s.is_abandoned());
+        }
         self.camp.as_ref().is_some_and(|camp| camp.site() == (x,y) && camp.population() == 0)
     }
 
@@ -646,11 +998,15 @@ impl WorldView {
 
     fn tick_lab(&mut self) -> Option<()> {
         let revision = self.surface_revision.checked_add(1)?;
+        let seed = self.terrain_state.seed();
         let surface = self.surface.as_mut()?;
         surface.step(Weather::default())?;
         self.water_mark = None;
         if let Some(wildlife) = &mut self.wildlife { wildlife.step(surface)?; }
-        self.camp_population_change = if let Some(camp) = &mut self.camp {
+        self.camp_population_change = if let Some(civ) = &mut self.civilization {
+            let report = civ.step(&SingleRegionSurface::new(seed, surface));
+            (report.births as i32 - report.deaths as i32).clamp(-127, 127) as i8
+        } else if let Some(camp) = &mut self.camp {
             let report = camp.step(surface).ok()?;
             // Actual reports are bounded by settlement capacity; growth and losses
             // cannot co-occur under the current rules (growth requires room and meals).
@@ -824,7 +1180,10 @@ impl WorldView {
         let count = key.count()?;
         let edit_revision = self.terrain_state.revision();
         let base_dirty = self.window != Some(key) || self.composited_edit_revision != edit_revision;
-        let dirty = base_dirty || self.composited_surface_revision != self.surface_revision;
+        let light_dirty = self.composited_daynight != self.daynight_enabled
+            || (self.daynight_enabled && self.composited_surface_revision != self.surface_revision)
+            || (self.daynight_enabled && base_dirty);
+        let dirty = base_dirty || self.composited_surface_revision != self.surface_revision || light_dirty;
         let next_revision = if dirty { self.data_revision.checked_add(1)? } else { self.data_revision };
         if base_dirty {
             if self.terrain_state.edit_count() == 0 {
@@ -875,6 +1234,28 @@ impl WorldView {
             crate::terrain_atlas::apply_terrain_display_variants(
                 self.terrain_state.seed(), key.x, key.y, key.cols, &mut self.terrain[..count],
             );
+            if self.daynight_enabled {
+                let tick = self
+                    .civilization
+                    .as_ref()
+                    .map(|c| c.tick)
+                    .or_else(|| self.surface.as_ref().map(SurfaceRegion::tick_count))
+                    .unwrap_or(0);
+                let dl = crate::lumen_lighting::daylight_for_tick(tick, true);
+                crate::lumen_lighting::compute_window_lights(
+                    key.x,
+                    key.y,
+                    key.cols,
+                    key.rows,
+                    dl,
+                    self.surface.as_ref(),
+                    self.civilization.as_ref(),
+                    &mut self.light[..count],
+                );
+            } else {
+                self.light[..count].fill(FULL_LIGHT);
+            }
+            self.composited_daynight = self.daynight_enabled;
             self.composited_surface_revision = self.surface_revision;
             self.data_revision = next_revision;
         }

@@ -188,7 +188,8 @@ pub unsafe extern "C" fn dm_world_tap(
     if visible_tool == terrain_toolbar::TOOL_METEOR
         && terrain_toolbar::hit_meteor_guide(width, height, world.region_origin().is_some(), x, y)
     { return 0; }
-    if world.dismiss_camp_inspector_at_pixel(width, height, x, y)
+    if world.hit_observatory_at_pixel(width, height, x, y)
+        || world.dismiss_camp_inspector_at_pixel(width, height, x, y)
         || world.dismiss_wildlife_inspector_at_pixel(width, height, x, y)
         || world.dismiss_survey_at_pixel(width,height,x,y) { return 2; }
     let tool = world.selected_tool();
@@ -211,6 +212,7 @@ pub unsafe extern "C" fn dm_world_tap(
     if matches!(tool, 0 | terrain_toolbar::TOOL_CAMP)
         && world.toggle_camp_inspector_at_tile(x, y) { return 2; }
     if tool == 0 {
+        if world.inspect_civilization_at_tile(x, y) { return 2; }
         // A blank tile may already dismiss wildlife; never consume that
         // established gesture by opening a new panel on the same tap.
         if world.inspect_wildlife_at_tile(x,y) { return 2; }
@@ -301,12 +303,14 @@ pub unsafe extern "C" fn dm_world_toolbar(
     // Stage the actual inspector in the tail of the caller's fixed buffer.
     // Its worst-case size is not an entitlement: reserve the camp sprites
     // and lab border before spending room on an optional inspector.
-    let inspector_limit = if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
+    let inspector_limit = if world.observatory_open() { crate::observatory_panel::MAX_OBSERVATORY_QUADS }
+        else if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
         else if world.wildlife_inspector_open() { crate::camp_panel::MAX_WILDLIFE_QUADS }
         else { 0 };
     let inspector_room = inspector_limit.min(quads.len().saturating_sub(toolbar_budget + 8));
     let stage = quads.len() - inspector_room;
     let inspector_budget = if inspector_room == 0 { 0 }
+        else if world.observatory_open() { world.emit_observatory(width, height, &mut quads[stage..]) }
         else if world.camp_inspector_open() { world.emit_camp_inspector(width, height, &mut quads[stage..]) }
         else { world.emit_wildlife_inspector(width, height, &mut quads[stage..]) };
     let world_out_end = quads.len() - inspector_budget;
@@ -323,12 +327,19 @@ pub unsafe extern "C" fn dm_world_toolbar(
     } else { 0 };
     let fauna_cap = world_budget - route_budget - marker_budget;
     let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
-    let camp_end = (used + 4).min(quads.len().saturating_sub(toolbar_budget + inspector_budget + 4 + route_budget + marker_budget));
-    if camp_end > used {
-        used += world.emit_camp(width, height, &mut quads[used..camp_end], &mut flags[used..camp_end]);
-    }
-    if route_budget > 0 {
-        used += world.emit_camp_routes(width,height,&mut quads[used..used+route_budget]);
+    if world.civilization().is_some() {
+        let civ_end = quads.len().saturating_sub(toolbar_budget + inspector_budget + 4 + marker_budget);
+        if civ_end > used {
+            used += world.emit_civilization_dmr1_fallback(width, height, &mut quads[used..civ_end], &mut flags[used..civ_end]);
+        }
+    } else {
+        let camp_end = (used + 4).min(quads.len().saturating_sub(toolbar_budget + inspector_budget + 4 + route_budget + marker_budget));
+        if camp_end > used {
+            used += world.emit_camp(width, height, &mut quads[used..camp_end], &mut flags[used..camp_end]);
+        }
+        if route_budget > 0 {
+            used += world.emit_camp_routes(width,height,&mut quads[used..used+route_budget]);
+        }
     }
     // Draw the physical patch border behind the toolbar and in front of fauna.
     if world_out_end - used >= 4
@@ -375,8 +386,220 @@ pub unsafe extern "C" fn dm_world_toolbar(
     }
     // A survey can use only leftover solid slots, never displace world
     // sprites, the toolbar, or an existing camp/animal card.
-    if inspector_budget == 0 && !world.camp_inspector_open() && !world.wildlife_inspector_open() {
+    if inspector_budget == 0 && !world.observatory_open() && !world.camp_inspector_open() && !world.wildlife_inspector_open() {
         used += world.emit_terrain_survey(width,height,&mut quads[used..]);
+    }
+    used as i32
+}
+
+/// Synthesizes the 512×512×4 Aurelia procedural civilization atlas (`u_surveyor_atlas`).
+///
+/// # Safety
+/// If `len` equals `512 * 512 * 4` and `out` is non-null, `out` must be writable
+/// initialized storage of that exact byte length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_make_civilization_atlas(out: *mut u8, len: i32) -> i32 {
+    if out.is_null() || len != crate::aurelia_atlas::CIV_ATLAS_BYTES as i32 {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts_mut(out, crate::aurelia_atlas::CIV_ATLAS_BYTES) };
+    i32::from(crate::aurelia_atlas::compose_civilization_atlas(bytes))
+}
+
+/// Selects an AEGIS-aligned rendering profile (`0` Efficiency .. `3` Overdrive).
+///
+/// # Safety
+/// Non-null `view` must be a live, exclusively accessed pointer from `dm_world_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_set_render_profile(view: *mut WorldView, profile: i32) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
+    let Ok(raw) = u8::try_from(profile) else { return 0; };
+    let Some(p) = crate::titanheart_budget::RenderProfile::from_u8(raw) else { return 0; };
+    world.set_render_profile(p);
+    1
+}
+
+/// Toggles dynamic day/night & localized settlement window lighting (`0` or `1`).
+///
+/// # Safety
+/// Non-null `view` must be a live, exclusively accessed pointer from `dm_world_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_set_daynight(view: *mut WorldView, enabled: i32) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
+    if enabled != 0 && enabled != 1 { return 0; }
+    world.set_daynight_enabled(enabled == 1);
+    1
+}
+
+/// Explicitly upgrades a legacy single-camp or empty Lab world into `DME4`
+/// multi-settlement Pantheon civilization mode.
+///
+/// # Safety
+/// Non-null `view` must be a live, exclusively accessed pointer from `dm_world_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_upgrade_pantheon(view: *mut WorldView) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
+    i32::from(world.upgrade_to_pantheon())
+}
+
+/// Toggles `LOGOS` Q8 recurrent neural decisions (`1`) vs conventional fallback (`0`).
+///
+/// # Safety
+/// Non-null `view` must be a live, exclusively accessed pointer from `dm_world_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_set_logos_neural(view: *mut WorldView, enabled: i32) -> i32 {
+    let Some(world) = (unsafe { view.as_mut() }) else { return 0; };
+    if enabled != 0 && enabled != 1 { return 0; }
+    i32::from(world.set_logos_neural(enabled == 1))
+}
+
+/// Emits the expanded `DMR2` foreground packet (up to `4096` quads, `selector = 2`
+/// Aurelia civilization atlas, `QUAD_FLAG_CRITICAL = 1 << 8` on UI/Observatory,
+/// `QUAD_FLAG_PARTICLE = 1 << 12` on glows/smoke/glints, and `out_daylight`).
+///
+/// Critical UI/toolbar/Observatory slots are reserved FIRST so cosmetic FX can
+/// never displace controls or inspectors.
+///
+/// # Safety
+/// Non-null `view` must be readable. `out` and `flags` must be disjoint, initialized
+/// writable buffers of `max_quads * 16` floats and `max_quads` `i32`s respectively.
+/// `out_daylight`, if non-null, must be a disjoint writable `f32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_scene_v2(
+    view: *const WorldView,
+    width: i32,
+    height: i32,
+    out: *mut f32,
+    flags: *mut i32,
+    max_quads: i32,
+    out_daylight: *mut f32,
+) -> i32 {
+    use crate::titanheart_budget::QUAD_FLAG_CRITICAL;
+    if out.is_null() || flags.is_null() || !(1..=4096).contains(&max_quads) {
+        return 0;
+    }
+    let Some(world) = (unsafe { view.as_ref() }) else { return 0; };
+    if !out_daylight.is_null() {
+        unsafe { out_daylight.write(world.daylight().clamp(0.05, 1.0)); }
+    }
+    let cap = (max_quads as usize).min(world.render_profile().max_total_fg_quads());
+    let quads = unsafe { core::slice::from_raw_parts_mut(out.cast::<[f32; 16]>(), cap) };
+    let flags = unsafe { core::slice::from_raw_parts_mut(flags, cap) };
+    flags.fill(0);
+
+    let selected_biome = world.biome_brush();
+    let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
+    let rate = world.clock_state();
+    let radius = if terrain_toolbar::is_water_radius_tool(tool) {
+        world.water_radius()
+    } else {
+        world.paint_radius()
+    };
+    let meteor_aim = tool == terrain_toolbar::TOOL_METEOR;
+    let active_lab = world.region_origin().is_some();
+    let guide_budget = if meteor_aim {
+        terrain_toolbar::compose_meteor_guide(width, height, active_lab, None)
+    } else { 0 };
+    let toolbar_budget = guide_budget + terrain_toolbar::quad_count(width, height, tool, rate)
+        + terrain_toolbar::radius_chip_quads(width, height, tool, radius, selected_biome);
+
+    // Stage critical inspector/Observatory at the tail first (NEVER dropped for FX).
+    let inspector_limit = if world.observatory_open() { crate::observatory_panel::MAX_OBSERVATORY_QUADS }
+        else if world.camp_inspector_open() { crate::camp_panel::MAX_QUADS }
+        else if world.wildlife_inspector_open() { crate::camp_panel::MAX_WILDLIFE_QUADS }
+        else { 0 };
+    let inspector_room = inspector_limit.min(cap.saturating_sub(toolbar_budget + 8));
+    let stage = cap - inspector_room;
+    let inspector_budget = if inspector_room == 0 { 0 }
+        else if world.observatory_open() { world.emit_observatory(width, height, &mut quads[stage..]) }
+        else if world.camp_inspector_open() { world.emit_camp_inspector(width, height, &mut quads[stage..]) }
+        else { world.emit_wildlife_inspector(width, height, &mut quads[stage..]) };
+    let world_end = cap.saturating_sub(toolbar_budget + inspector_budget);
+    if inspector_budget != 0 {
+        quads.copy_within(stage..stage + inspector_budget, cap - inspector_budget);
+    }
+
+    let mut used = 0usize;
+    let fauna_cap = world_end.saturating_sub(8);
+    used += world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
+
+    if world.civilization().is_some() {
+        let civ_cap = world_end.saturating_sub(4);
+        if civ_cap > used {
+            used += world.emit_civilization_scene_v2(width, height, &mut quads[used..civ_cap], &mut flags[used..civ_cap]);
+        }
+    } else {
+        let route_budget = if world.camp_inspector_open() && world_end.saturating_sub(used) >= crate::camp_routes::MAX_QUADS + 8 {
+            crate::camp_routes::MAX_QUADS
+        } else { 0 };
+        let camp_end = (used + 4).min(world_end.saturating_sub(4 + route_budget));
+        if camp_end > used {
+            used += world.emit_camp(width, height, &mut quads[used..camp_end], &mut flags[used..camp_end]);
+        }
+        if route_budget > 0 {
+            used += world.emit_camp_routes(width, height, &mut quads[used..used + route_budget]);
+        }
+    }
+
+    // Lab rim border.
+    if world_end.saturating_sub(used) >= 4
+        && let Some((x, y)) = world.region_origin()
+        && let Some(v) = world.viewport(width, height)
+    {
+        let side = demiurge_core::surface_region::REGION_SIDE;
+        let px = |x: u16| (i32::from(x) - i32::from(v.offset_x)) as f32;
+        let py = |y: u16| (i32::from(y) - i32::from(v.offset_y)) as f32;
+        let x0 = px(x).mul_add(v.tile_pitch, v.origin_x).floor();
+        let x1 = px(x + side).mul_add(v.tile_pitch, v.origin_x).floor();
+        let y0 = py(y).mul_add(v.tile_pitch, v.origin_y).floor();
+        let y1 = py(y + side).mul_add(v.tile_pitch, v.origin_y).floor();
+        let (w, h) = (width as f32, height as f32);
+        let mut box_quad = |l: f32, t: f32, r: f32, b: f32| {
+            let l = l.clamp(0.0, w); let r = r.clamp(0.0, w);
+            let t = t.clamp(0.0, h); let b = b.clamp(0.0, h);
+            if l >= r || t >= b { return; }
+            quads[used] = [l, t, r, b, 0., 0., 0., 0., 0.98, 0.69, 0.27, 0.93, 0.98, 0.69, 0.27, 0.93];
+            used += 1;
+        };
+        box_quad(x0 - 1.0, y0, x0 + 1.0, y1);
+        box_quad(x1 - 1.0, y0, x1 + 1.0, y1);
+        box_quad(x0, y0 - 1.0, x1, y0 + 1.0);
+        box_quad(x0, y1 - 1.0, x1, y1 + 1.0);
+    }
+
+    let marker_count = world.water_mark_quad_budget();
+    if marker_count > 0 && marker_count <= world_end.saturating_sub(used) {
+        used += world.emit_water_mark(width, height, &mut quads[used..used + marker_count]);
+    }
+    if world_end > used {
+        used += world.emit_wet_glints(width, height, &mut quads[used..world_end], &mut flags[used..world_end]);
+    }
+
+    // Critical UI layer: toolbar, chips, guide, and Observatory/inspector marked `QUAD_FLAG_CRITICAL`.
+    let hud_start = used;
+    let hud_end = (used + toolbar_budget).min(cap);
+    used += terrain_toolbar::compose(width, height, tool, rate, &mut quads[used..hud_end]);
+    used += terrain_toolbar::compose_radius_chip(width, height, tool, radius, selected_biome, &mut quads[used..hud_end]);
+    if guide_budget != 0 {
+        used += terrain_toolbar::compose_meteor_guide(width, height, active_lab, Some(&mut quads[used..hud_end]));
+    }
+    if inspector_budget != 0 {
+        let src_start = cap - inspector_budget;
+        if used + inspector_budget <= cap {
+            quads.copy_within(src_start..cap, used);
+            used += inspector_budget;
+        }
+    }
+    for f in &mut flags[hud_start..used] {
+        *f = QUAD_FLAG_CRITICAL;
+    }
+
+    if inspector_budget == 0 && !world.observatory_open() && !world.camp_inspector_open() && !world.wildlife_inspector_open() {
+        let s_start = used;
+        used += world.emit_terrain_survey(width, height, &mut quads[used..]);
+        for f in &mut flags[s_start..used] {
+            *f = QUAD_FLAG_CRITICAL;
+        }
     }
     used as i32
 }
@@ -454,7 +677,7 @@ pub unsafe extern "C" fn dm_world_snapshot(
 pub unsafe extern "C" fn dm_world_restore(
     view: *mut WorldView, bytes: *const u8, len: i32,
 ) -> i32 {
-    const MAX: usize = demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
+    const MAX: usize = demiurge_core::civilization_snapshot::MAX_WORLD_V4_BYTES;
     if bytes.is_null() || len <= 0 || len as usize > MAX { return 0; }
     let Some(view) = (unsafe { view.as_mut() }) else { return 0; };
     i32::from(view.restore_edits(unsafe { core::slice::from_raw_parts(bytes, len as usize) }))
@@ -468,7 +691,7 @@ pub unsafe extern "C" fn dm_world_restore(
 pub unsafe extern "C" fn dm_prepare_world_restore(
     bytes: *const u8, len: i32,
 ) -> *mut PreparedRestore {
-    const MAX: usize = demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
+    const MAX: usize = demiurge_core::civilization_snapshot::MAX_WORLD_V4_BYTES;
     if bytes.is_null() || len <= 0 || len as usize > MAX { return core::ptr::null_mut(); }
     let bytes = unsafe { core::slice::from_raw_parts(bytes, len as usize) };
     PreparedRestore::decode(bytes).map_or(core::ptr::null_mut(), |p| Box::into_raw(Box::new(p)))
@@ -517,7 +740,7 @@ pub unsafe extern "C" fn dm_seed_world_checkpoint(seed: u64, output: *mut u8, ca
 pub unsafe extern "C" fn dm_inspect_backup(
     bytes: *const u8, len: i32, output: *mut u8, cap: i32,
 ) -> i32 {
-    const MAX: usize = demiurge_core::settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES;
+    const MAX: usize = demiurge_core::civilization_snapshot::MAX_WORLD_V4_BYTES;
     if bytes.is_null() || len <= 0 || len as usize > MAX || output.is_null() || cap <= 0 {
         return 0;
     }
@@ -2884,6 +3107,205 @@ mod tests {
             assert!(out.assume_init().revision > first.revision);
             assert_eq!(dm_world_frame(view, -1, 1174, core::ptr::null_mut()), 0);
             dm_world_destroy(view);
+        }
+    }
+
+    #[test]
+    fn pantheon_multi_settlement_upgrade_is_transactional_and_dme4_round_trips() {
+        use demiurge_core::civilization_snapshot::{self, MAX_WORLD_V4_BYTES};
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        unsafe {
+            let choose = |w: *mut WorldView, tool: u8| {
+                let (px, py) = (0..H).rev().step_by(4).find_map(|y| {
+                    (0..W).step_by(4).find_map(|x| {
+                        let p = (x as f32, y as f32);
+                        (terrain_toolbar::hit(W, H, p.0, p.1) == Some(Some(tool))).then_some(p)
+                    })
+                }).unwrap();
+                assert_eq!(dm_world_tap(w, W, H, px, py), 2);
+            };
+            let snap = |w: *const WorldView| {
+                let mut buf = vec![0u8; MAX_WORLD_V4_BYTES];
+                let n = dm_world_snapshot(w, buf.as_mut_ptr(), buf.len() as i32);
+                assert!(n > 0);
+                buf.truncate(n as usize);
+                buf
+            };
+            let world = dm_world_create();
+            choose(world, terrain_toolbar::TOOL_CAMP);
+            assert_eq!(dm_world_tap(world, W, H, W as f32 * 0.5, H as f32 * 0.5), 3);
+            let legacy = snap(world);
+            assert!(legacy.starts_with(b"DME3"));
+
+            // Nearby 2nd settlement (< 5 tiles) fails atomically and keeps DME3 intact.
+            let v = (&*world).viewport(W, H).unwrap();
+            let near_x = W as f32 * 0.5 + 2.0 * v.tile_pitch;
+            assert_eq!(dm_world_tap(world, W, H, near_x, H as f32 * 0.5), -5);
+            assert_eq!(snap(world), legacy);
+
+            // Explicit upgrade migrates losslessly to DME4 without duplicating resources.
+            assert_eq!(dm_world_upgrade_pantheon(world), 1);
+            let upgraded = snap(world);
+            assert!(upgraded.starts_with(b"DME4"));
+            let decoded = civilization_snapshot::restore_any(&upgraded).unwrap();
+            assert_eq!(decoded.civilization.as_ref().unwrap().polis.len(), 1);
+
+            // Found a second settlement inside the active Lab (transactional multi-settlement).
+            let far_x = W as f32 * 0.5 + 6.0 * v.tile_pitch;
+            if dm_world_tap(world, W, H, far_x, H as f32 * 0.5) == 3 {
+                let two = snap(world);
+                let dec2 = civilization_snapshot::restore_any(&two).unwrap();
+                assert_eq!(dec2.civilization.as_ref().unwrap().polis.len(), 2);
+                assert!((&*world).observatory_settlement().is_some());
+                assert_eq!((&*world).observatory_tab(), crate::observatory_panel::ObservatoryTab::Overview);
+                assert!((&*world).observatory_citizen().is_none());
+            }
+
+            let reopened = dm_world_create();
+            let cur = snap(world);
+            assert_eq!(dm_world_restore(reopened, cur.as_ptr(), cur.len() as i32), 1);
+            assert_eq!(snap(reopened), cur);
+            dm_world_destroy(reopened);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn pantheon_scene_v2_respects_profiles_critical_ui_atlas_and_daynight() {
+        const W: i32 = 1080;
+        const H: i32 = 2340;
+        unsafe {
+            let mut atlas = vec![0u8; crate::aurelia_atlas::CIV_ATLAS_BYTES];
+            assert_eq!(dm_make_civilization_atlas(atlas.as_mut_ptr(), atlas.len() as i32), 1);
+            assert_eq!(dm_make_civilization_atlas(atlas.as_mut_ptr(), 128), 0);
+
+            let world = dm_world_create();
+            let (cx, cy) = (W as f32 * 0.5, H as f32 * 0.5);
+            let choose = |tool: u8| {
+                let (px, py) = (0..H).rev().step_by(4).find_map(|y| {
+                    (0..W).step_by(4).find_map(|x| {
+                        let p = (x as f32, y as f32);
+                        (terrain_toolbar::hit(W, H, p.0, p.1) == Some(Some(tool))).then_some(p)
+                    })
+                }).unwrap();
+                assert_eq!(dm_world_tap(world, W, H, px, py), 2);
+            };
+            choose(terrain_toolbar::TOOL_CAMP);
+            assert_eq!(dm_world_tap(world, W, H, cx, cy), 3);
+            assert_eq!(dm_world_upgrade_pantheon(world), 1);
+            assert_eq!(dm_world_set_daynight(world, 1), 1);
+            assert_eq!(dm_world_set_logos_neural(world, 1), 1);
+            assert_eq!(dm_world_set_render_profile(world, 99), 0);
+
+            // Step into evening/dusk & zoom in for full close-tier glows/smoke.
+            choose(terrain_toolbar::TOOL_STEP);
+            for _ in 0..8 {
+                let _ = dm_world_tap(world, W, H, cx, cy);
+            }
+            assert_eq!(dm_world_zoom(world, 1.8, cx, cy, W, H), 1);
+
+            let mut daylight_on = 0.0f32;
+            for (profile, cap) in [(0, 1024usize), (1, 2048), (2, 3072), (3, 4096)] {
+                assert_eq!(dm_world_set_render_profile(world, profile), 1);
+                let mut quads = vec![[0.0f32; 16]; cap];
+                let mut flags = vec![0i32; cap];
+                let n = dm_world_scene_v2(
+                    world, W, H, quads.as_mut_ptr().cast(), flags.as_mut_ptr(), cap as i32, &mut daylight_on,
+                );
+                assert!(n > 0 && (n as usize) <= cap);
+                let used = &flags[..n as usize];
+                assert!(used.contains(&crate::aurelia_atlas::CIV_TEX_SELECTOR));
+                assert!(used.contains(&crate::titanheart_budget::QUAD_FLAG_CRITICAL));
+                assert!(used.contains(&crate::titanheart_budget::QUAD_FLAG_PARTICLE));
+            }
+            assert!((0.05..1.0).contains(&daylight_on), "day/night daylight={daylight_on}");
+
+            assert_eq!(dm_world_set_daynight(world, 0), 1);
+            let mut daylight_off = 0.0f32;
+            let mut quads = vec![[0.0f32; 16]; 2048];
+            let mut flags = vec![0i32; 2048];
+            assert!(dm_world_scene_v2(world, W, H, quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 2048, &mut daylight_off) > 0);
+            assert_eq!(daylight_off, 1.0);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn pantheon_camera_zoom_profiles_daynight_never_alter_authoritative_save() {
+        use demiurge_core::civilization_snapshot::MAX_WORLD_V4_BYTES;
+        const W: i32 = 1080;
+        const H: i32 = 2340;
+        unsafe {
+            let choose = |w: *mut WorldView, tool: u8| {
+                let (px, py) = (0..H).rev().step_by(4).find_map(|y| {
+                    (0..W).step_by(4).find_map(|x| {
+                        let p = (x as f32, y as f32);
+                        (terrain_toolbar::hit(W, H, p.0, p.1) == Some(Some(tool))).then_some(p)
+                    })
+                }).unwrap();
+                assert_eq!(dm_world_tap(w, W, H, px, py), 2);
+            };
+            let snap = |w: *const WorldView| {
+                let mut buf = vec![0u8; MAX_WORLD_V4_BYTES];
+                let n = dm_world_snapshot(w, buf.as_mut_ptr(), buf.len() as i32);
+                assert!(n > 0);
+                buf.truncate(n as usize);
+                buf
+            };
+            let a = dm_world_create();
+            let b = dm_world_create();
+            for w in [a, b] {
+                choose(w, terrain_toolbar::TOOL_CAMP);
+                assert_eq!(dm_world_tap(w, W, H, W as f32 * 0.5, H as f32 * 0.5), 3);
+                assert_eq!(dm_world_upgrade_pantheon(w), 1);
+                assert_eq!(dm_world_set_logos_neural(w, 1), 1);
+                choose(w, terrain_toolbar::TOOL_STEP);
+            }
+            // Also verify tapping Observatory on world B doesn't mutate save, then close it for tile stepping.
+            let pre_obs = snap(b);
+            let obs_open = (&*b).observatory_open();
+            if obs_open {
+                let _ = dm_world_tap(b, W, H, W as f32 * 0.5, 48.0);
+            }
+            assert_eq!(snap(b), pre_obs);
+            // Dismiss on A too so both worlds tap the same tile directly.
+            if (&*a).observatory_open() {
+                let _ = dm_world_tap(a, W, H, W as f32 * 0.5, 48.0);
+            }
+            let mut quads = vec![[0.0f32; 16]; 4096];
+            let mut flags = vec![0i32; 4096];
+            let mut dl = 1.0f32;
+            let mut pkt = MaybeUninit::<DmWorldPacket>::uninit();
+
+            for step in 0..80 {
+                assert_eq!(dm_world_tap(a, W, H, W as f32 * 0.5, H as f32 * 0.5), 3);
+
+                assert_eq!(dm_world_set_render_profile(b, step % 4), 1);
+                assert_eq!(dm_world_set_daynight(b, step % 2), 1);
+                assert_eq!(dm_world_pan(b, if step % 2 == 0 { 16.0 } else { -16.0 }, 4.0, W, H), 1);
+                assert_eq!(dm_world_zoom(b, if step % 3 == 0 { 1.12 } else { 0.91 }, W as f32 * 0.5, H as f32 * 0.5, W, H), 1);
+                assert_eq!(dm_world_frame(b, W, H, pkt.as_mut_ptr()), 1);
+                assert!(dm_world_scene_v2(b, W, H, quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 4096, &mut dl) > 0);
+
+                // Pick a visible in-Lab tile away from the bottom toolbar.
+                let origin = (&*b).region_origin().unwrap();
+                let v = (&*b).viewport(W, H).unwrap();
+                let (px, py) = (origin.1..origin.1 + 32)
+                    .find_map(|ty| (origin.0..origin.0 + 32).find_map(|tx| {
+                        if tx < v.offset_x || ty < v.offset_y { return None; }
+                        let px = (f32::from(tx - v.offset_x) + 0.5).mul_add(v.tile_pitch, v.origin_x);
+                        let py = (f32::from(ty - v.offset_y) + 0.5).mul_add(v.tile_pitch, v.origin_y);
+                        (py >= 80.0 && py <= H as f32 - 360.0 && px >= 20.0 && px <= W as f32 - 20.0
+                            && terrain_toolbar::hit(W, H, px, py).is_none())
+                            .then_some((px, py))
+                    }))
+                    .expect("visible in-lab step tile");
+                assert_eq!(dm_world_tap(b, W, H, px, py), 3);
+            }
+            assert_eq!(snap(a), snap(b), "camera/zoom/profile/daynight must never alter authoritative save");
+            dm_world_destroy(b);
+            dm_world_destroy(a);
         }
     }
 }

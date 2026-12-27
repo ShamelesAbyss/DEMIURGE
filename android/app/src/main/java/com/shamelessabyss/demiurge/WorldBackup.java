@@ -10,7 +10,7 @@ final class WorldBackup {
     static boolean isSnapshot(byte[] state) {
         return state != null && state.length >= 32 && state.length <= TerrainStore.MAX_PAYLOAD_BYTES
                 && state[0] == 'D' && state[1] == 'M' && state[2] == 'E'
-                && (state[3] == '1' || state[3] == '2' || state[3] == '3');
+                && (state[3] >= '1' && state[3] <= '4');
     }
 
     /** Copies the exact native bytes; the caller owns and closes the destination. */

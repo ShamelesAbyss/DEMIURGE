@@ -67,7 +67,7 @@ final class TestWorldCatalog {
             check(store.append(invalid, world(32, 3), ACCEPT_FIXTURE).status == WorldCatalog.Status.INVALID_LABEL);
         }
         check(store.append("Forest", world(32, 3), b -> false).status == WorldCatalog.Status.INVALID_WORLD);
-        check(store.append("Forest", world(98_117, 3), ACCEPT_FIXTURE).status == WorldCatalog.Status.INVALID_WORLD);
+        check(store.append("Forest", world(TerrainStore.MAX_PAYLOAD_BYTES + 1, 3), ACCEPT_FIXTURE).status == WorldCatalog.Status.INVALID_WORLD);
         check(!Files.exists(catalog));
 
         byte[] first = world(32, 3);
