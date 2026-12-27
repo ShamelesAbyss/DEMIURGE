@@ -186,7 +186,7 @@ fn passable(tile: &SurfaceTile) -> bool {
     tile.water <= u16::from(WADE_MAX) && tile.lava == 0 && !tile.burning
 }
 
-fn capacity(biome: Biome, tile: &SurfaceTile) -> (u16, u16) {
+pub(crate) fn capacity(biome: Biome, tile: &SurfaceTile) -> (u16, u16) {
     let food = match biome {
         Biome::Grass => tile.fuel / 3,
         Biome::Forest => tile.fuel / 8,

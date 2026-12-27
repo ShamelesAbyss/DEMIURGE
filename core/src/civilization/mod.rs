@@ -314,6 +314,9 @@ impl CivilizationState {
                 continue;
             };
             let mut st = TileStock::from_biome_and_tile(biome, base_tile);
+            // The original camp had no Hills food. Preserve exact legacy food
+            // and wood baselines even where new Pantheon tiles use richer rules.
+            (st.food_initial, st.wood_initial) = crate::settlement::capacity(biome, base_tile);
             st.food_lost = u16::from_le_bytes([slot[12], slot[13]]);
             st.food_harvested = u16::from_le_bytes([slot[14], slot[15]]);
             st.wood_lost = u16::from_le_bytes([slot[16], slot[17]]);
