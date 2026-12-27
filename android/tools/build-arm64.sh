@@ -9,8 +9,8 @@ NDK_REVISION=27.2.12479018
 MIN_SDK=26
 COMPILE_SDK=35
 BUILD_TOOLS_VERSION=35.0.0
-ENGINE_PIN=8be5e885e94770352b965be508c9e097e6425de0
-ENGINE_VERSION=0.5.0
+ENGINE_PIN=2fd856309ec4ab59da8cbd4d62896404790d1c62
+ENGINE_VERSION=0.6.0
 EIDOLITH_ROOT="${EIDOLITH_ROOT:-$ROOT/upstream}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:?Set ANDROID_SDK_ROOT to an Android SDK 35 installation}"
 ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_SDK_ROOT/ndk/$NDK_REVISION}"
@@ -107,11 +107,11 @@ esac
     fail 'this retired switch is only supported at the isolated-trial source revision'
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 42 --version-name 0.1.40-canopy-weave \
+    --version-code 44 --version-name 0.1.42-aion \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
-printf 'EIDOLITH NOOSPHERE v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
+printf 'EIDOLITH AION v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
 touch -t 198001010000 "$STAGE/pkg/classes.dex" "$STAGE/pkg/lib/arm64-v8a/libdemiurge.so" \
     "$STAGE/pkg/META-INF/"*

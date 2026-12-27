@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PIN = "8be5e885e94770352b965be508c9e097e6425de0"
+PIN = "2fd856309ec4ab59da8cbd4d62896404790d1c62"
 PATCH_SHA = "b22238eb04ddabe6905ff42b76dfa36e5c7f459c0b44ef4e75dca7bc506f2f85"
 CPP_BEFORE_AFTER = {
     "eidolith_lumen_vk.cpp": (
@@ -17,8 +17,8 @@ CPP_BEFORE_AFTER = {
         "dd253cd31730e0ca272636caf9a5161245b9cec45650c7e582e0d91cdbf109f4"),
 }
 SHADERS = {
-    "lumen_quad_frag_spv.hpp": "1c99fa2d6d42303a7532a9d55ac2aaf7086b9386df2a26e96aea5a66ac25dee9",
-    "lumen_quad_vert_spv.hpp": "1627a11a4a9dc9e52f0ed4a6d53e0f9bd61d646ca3437a6fe2928b6148b661c0",
+    "lumen_quad_frag_spv.hpp": "8c1c51ca97042b4c73c717d951e62349f44f1f4ec28ef2918706d0418cea680a",
+    "lumen_quad_vert_spv.hpp": "4474c6b6cbcaab9ec7626254fe523b98e187ed1edef5c5cbcef7ee834f930374",
 }
 
 def sha(path):
