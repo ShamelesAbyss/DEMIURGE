@@ -1,5 +1,5 @@
 //! Read-only validator for raw bytes produced by the Android world export.
-use demiurge_core::{backup_inspection::describe, settlement_snapshot::MAX_WORLD_SNAPSHOT_BYTES};
+use demiurge_core::{backup_inspection::describe, civilization_snapshot::MAX_WORLD_V4_BYTES as MAX_WORLD_SNAPSHOT_BYTES};
 use std::{
     env,
     fs::{self, File},

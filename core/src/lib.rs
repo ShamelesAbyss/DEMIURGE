@@ -4,6 +4,8 @@
 pub mod backup_inspection;
 pub mod biome_field;
 pub mod brush_mask;
+pub mod civilization;
+pub mod civilization_snapshot;
 pub mod lab_snapshot;
 pub mod settlement;
 pub mod settlement_snapshot;
