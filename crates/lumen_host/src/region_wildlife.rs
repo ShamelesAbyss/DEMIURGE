@@ -168,8 +168,9 @@ impl RegionWildlife {
     pub fn step(&mut self, region: &SurfaceRegion) -> Option<WildlifeTick> {
         if region.origin() != self.origin { return None; }
         let origin = self.origin;
-        let result = self.grid.step_with_heat(|x,y| passable(origin,region,x,y),
-            |x,y| hot_tile(region,origin.0+x,origin.1+y))?;
+        let result = self.grid.step_with_habitat(|x,y| passable(origin,region,x,y),
+            |x,y| hot_tile(region,origin.0+x,origin.1+y),
+            |x,y,tick| forest_forage_cap(region,origin.0+x,origin.1+y,tick))?;
         self.update_display();
         Some(result)
     }
@@ -220,6 +221,19 @@ fn sprite(species: Species) -> FaunaSprite {
     match species { Species::Grazer => FaunaSprite::Grazer, Species::Predator => FaunaSprite::Prowler }
 }
 
+/// Uses only this completed authoritative step, not a claimed period of
+/// moist history. Fully intact forest can recover a small wildlife ration;
+/// charred terrain, drained ground and floods get no credit.
+fn forest_forage_cap(region: &SurfaceRegion, x:u16, y:u16, tick:u64) -> Option<u16> {
+    if !tick.is_multiple_of(4) || region.baseline_biome(x,y) != Some(Biome::Forest) {
+        return None;
+    }
+    let base=region.baseline_tile(x,y)?;
+    let tile=region.tile(x,y)?;
+    (base.fuel!=0 && tile.fuel==base.fuel && tile.stone==base.stone && (1..=3).contains(&tile.water)
+        && !tile.burning && tile.lava==0).then_some(15)
+}
+
 fn passable(origin: (u16,u16), region: &SurfaceRegion, x: u16, y: u16) -> bool {
     region.tile(origin.0+x,origin.1+y).is_some_and(|c| c.water <= 4 && c.lava == 0 && !c.burning)
 }
@@ -228,6 +242,34 @@ fn passable(origin: (u16,u16), region: &SurfaceRegion, x: u16, y: u16) -> bool {
 mod tests {
     use super::*;
     use demiurge_core::{terrain_edits::TerrainEdits, surface_region::SurfaceInput};
+
+    #[test]
+    fn forage_gate_rejects_dry_deep_burning_charred_and_nonforest_tiles() {
+        use demiurge_core::{surface_region::SurfaceInput, surface_dynamics::Weather,
+            terrain_edits::TerrainEdits};
+        let (x,y)=(80,79);
+        let mut terrain=TerrainEdits::new(1);
+        terrain.paint([(x,y)],Biome::Forest).unwrap();
+        let dry=SurfaceRegion::new(&terrain,x,y).unwrap();
+        assert_eq!(forest_forage_cap(&dry,x,y,4),None);
+        let mut shallow=dry.clone();
+        shallow.inject(x,y,SurfaceInput::Water,3).unwrap();
+        assert_eq!(forest_forage_cap(&shallow,x,y,3),None);
+        assert_eq!(forest_forage_cap(&shallow,x,y,4),Some(15));
+        shallow.inject(x,y,SurfaceInput::Water,29).unwrap();
+        assert_eq!(forest_forage_cap(&shallow,x,y,4),None);
+        let mut charred=dry;
+        assert_eq!(charred.inject(x,y,SurfaceInput::Ignite,1).unwrap().accepted,1);
+        assert_eq!(forest_forage_cap(&charred,x,y,4),None);
+        charred.step(Weather::default()).unwrap();
+        charred.quench(x,y).unwrap();
+        charred.inject(x,y,SurfaceInput::Water,3).unwrap();
+        assert_eq!(forest_forage_cap(&charred,x,y,4),None);
+        terrain.paint([(x,y)],Biome::Grass).unwrap();
+        let mut grass=SurfaceRegion::new(&terrain,x,y).unwrap();
+        grass.inject(x,y,SurfaceInput::Water,3).unwrap();
+        assert_eq!(forest_forage_cap(&grass,x,y,4),None);
+    }
 
     #[test]
     fn closed_habitat_spawns_deterministically_and_emits_textured_fauna() {

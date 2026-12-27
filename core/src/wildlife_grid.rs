@@ -55,6 +55,8 @@ pub struct WildlifeTick {
     pub predator_energy: u64,
     pub forage_before: u64,
     pub forage_after: u64,
+    /// Wildlife forage credited by eligible habitat, never lab fuel or camp supplies.
+    pub forage_grown: u64,
     pub forage_eaten: u64,
     pub moved: u16,
     pub starved: u16,
@@ -210,7 +212,7 @@ impl WildlifeGrid {
     /// rule. With identical terrain and actions, runs are byte-for-byte equal
     /// in their logical simulation state and tick totals.
     ///
-    /// Phase order: metabolism/starvation, movement, grazing, then hunting.
+    /// Phase order: habitat credit, metabolism/starvation, movement, grazing, then hunting.
     /// Within phases, lower stable IDs act first; only cardinal neighbors can
     /// be walked or attacked. Sensory checks are clipped local windows rather
     /// than animal pairs. No frame-time allocation is required by this method.
@@ -223,8 +225,18 @@ impl WildlifeGrid {
     /// A grazer still avoids immediate hunting range first. Equal exposure
     /// retains the original movement scores and stable ID ordering.
     /// No hazard memory, temperature simulation or checkpoint fields.
-    pub fn step_with_heat(&mut self, mut is_passable: impl FnMut(u16, u16) -> bool,
+    pub fn step_with_heat(&mut self, is_passable: impl FnMut(u16, u16) -> bool,
         is_hot: impl Fn(u16, u16) -> bool) -> Option<WildlifeTick>
+    {
+        self.step_with_habitat(is_passable, is_hot, |_, _, _| None)
+    }
+
+    /// A host may offer a forage cap for the saved tick and live habitat.
+    /// Eligible cells grow by at most one unit before movement, never from
+    /// zero and never above their cap. The tick reports the separate credit.
+    pub fn step_with_habitat(&mut self, mut is_passable: impl FnMut(u16,u16)->bool,
+        is_hot: impl Fn(u16,u16)->bool,
+        mut forage_cap: impl FnMut(u16,u16,u64)->Option<u16>) -> Option<WildlifeTick>
     {
         let tick = self.tick.checked_add(1)?;
         self.tick = tick;
@@ -237,7 +249,14 @@ impl WildlifeGrid {
         };
         for y in 0..self.height {
             for x in 0..self.width {
-                self.passable[usize::from(y) * usize::from(self.width) + usize::from(x)] = is_passable(x, y);
+                let i = usize::from(y) * usize::from(self.width) + usize::from(x);
+                self.passable[i] = is_passable(x,y);
+                if self.passable[i] && self.forage[i] != 0
+                    && forage_cap(x,y,tick).is_some_and(|cap| self.forage[i] < cap.min(MAX_FORAGE))
+                {
+                    self.forage[i] += 1;
+                    report.forage_grown += 1;
+                }
             }
         }
 
@@ -311,6 +330,8 @@ impl WildlifeGrid {
         report.animals_after = self.animals.len();
         report.energy_after = self.energy();
         report.forage_after = self.food();
+        debug_assert_eq!(report.forage_before + report.forage_grown,
+            report.forage_after + report.forage_eaten);
         Some(report)
     }
 
@@ -429,12 +450,24 @@ mod tests {
     fn open(_: u16, _: u16) -> bool { true }
     fn ledger(r: WildlifeTick) {
         assert_eq!(r.animals_after + usize::from(r.kills + r.starved), r.animals_before);
-        assert_eq!(r.forage_after + r.forage_eaten, r.forage_before);
+        assert_eq!(r.forage_after + r.forage_eaten, r.forage_before + r.forage_grown);
         assert_eq!(r.energy_after + r.metabolism + r.prey_energy_removed,
                    r.energy_before + r.grazing_energy + r.predator_energy);
         assert_eq!(r.grazing_energy, r.forage_eaten * u64::from(ENERGY_PER_FORAGE));
         assert!(r.predator_energy <= r.prey_energy_removed);
         if r.kills == 0 { assert_eq!(r.predator_energy, 0); }
+    }
+
+    #[test]
+    fn habitat_credit_is_capped_measured_and_never_reseeds_empty_forage() {
+        let mut grid = WildlifeGrid::new(1,4,1,vec![0,14,15,50]).unwrap();
+        let report=grid.step_with_habitat(open,|_,_|false,|_,_,_|Some(15)).unwrap();
+        assert_eq!((report.forage_grown,report.forage_eaten),(1,0));
+        assert_eq!(grid.forage(),&[0,15,15,50]);
+        ledger(report);
+        let report=grid.step_with_heat(open,|_,_|false).unwrap();
+        assert_eq!(report.forage_grown,0);
+        ledger(report);
     }
 
     #[test]
