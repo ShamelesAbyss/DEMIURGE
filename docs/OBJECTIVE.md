@@ -38,12 +38,12 @@ art, code, audio, branding, layouts or other distinctive expression.
 | `android/app/` | Java Activity, SurfaceView and gesture/lifecycle dispatch | Android SDK; no separate UI/graphics framework |
 | `android/tools/`, `verification/` | Reproducible package builds and bounded verification | Pinned tools with documented requirements |
 
-Current main pins the EIDOLITH v0.5.0 NOOSPHERE renderer at
-[8be5e885e94770352b965be508c9e097e6425de0](https://github.com/ShamelesAbyss/EIDOLITH/tree/8be5e885e94770352b965be508c9e097e6425de0).
+Current main pins the EIDOLITH v0.6.0 AION renderer at
+[2fd856309ec4ab59da8cbd4d62896404790d1c62](https://github.com/ShamelesAbyss/EIDOLITH/tree/2fd856309ec4ab59da8cbd4d62896404790d1c62). Clockwork remains a separately pinned v0.5.0 NOOSPHERE candidate.
 First Life remains on v0.4.0 LEVIATHAN
 ([df648a1e032a4903f7773ceb5f142f5d1baca695](https://github.com/ShamelesAbyss/EIDOLITH/tree/df648a1e032a4903f7773ceb5f142f5d1baca695)).
-The updated renderer pin does not link the engine's neural SDK or move gameplay
-authority out of DEMIURGE.
+The updated renderer pin does not enable AION's simulation modules or move gameplay
+authority out of DEMIURGE. Add capabilities through explicit, independently verified adapters.
 Keep engine source upstream and preserve license and attribution. Build with
 an explicit tested stable Rust version and record it in release evidence.
 Start with actual LUMEN instanced quads. Treat its 128×128 visible window as
