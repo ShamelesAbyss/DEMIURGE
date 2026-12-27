@@ -82,6 +82,20 @@ impl Writer<'_> {
     fn word(&mut self, x: i32, y: i32, word: &[u8], rgba: [f32; 4]) {
         for (i, &letter) in word.iter().enumerate() {
             let left = x + i as i32 * 4;
+            // For these dense digits, grouping the side stems first gives
+            // the same five rows in fewer, non-overlapping rectangles.
+            let strokes: &[[i32; 4]] = match letter {
+                b'6' => &[[0,0,3,1],[0,1,1,3],[1,2,1,1],[2,2,1,2],[0,4,3,1]],
+                b'8' => &[[0,0,3,1],[0,1,1,3],[1,2,1,1],[2,1,1,3],[0,4,3,1]],
+                b'9' => &[[0,0,3,1],[0,1,1,2],[1,2,1,1],[2,1,1,3],[0,4,3,1]],
+                _ => &[],
+            };
+            if !strokes.is_empty() {
+                for &[dx, dy, width, height] in strokes {
+                    self.cells(left + dx, y + dy, width, height, rgba);
+                }
+                continue;
+            }
             let rows = glyph(letter).map(runs);
             for (row, mask) in rows.into_iter().enumerate() {
                 // Coalesce identical horizontal strokes on adjacent rows.
@@ -288,7 +302,7 @@ pub(crate) const MAX_WILDLIFE_QUADS: usize = 320;
 use crate::region_wildlife::HeatExposure;
 
 fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
-    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>) {
+    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>, forage: Option<u16>) {
     use demiurge_core::wildlife_grid::{MAX_ENERGY, Species};
     let l = w.layout;
     let (right, bottom) = l.pt(CELLS_W, WILDLIFE_H);
@@ -326,10 +340,21 @@ fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
         w.number(58, 18, a.energy);
         w.word(63, 18, b"/", LABEL);
         w.number(83, 18, MAX_ENERGY);
-        w.word(4, 26, b"TILE X", LABEL);
-        w.number(39, 26, a.x);
-        w.word(47, 26, b"Y", LABEL);
-        w.number(83, 26, a.y);
+        if let (Species::Grazer, Some(forage)) = (a.species, forage) {
+            // Reuse the coordinate row and existing card/hit geometry.
+            w.word(4, 26, b"X", LABEL);
+            w.number(19, 26, a.x);
+            w.word(24, 26, b"Y", LABEL);
+            w.number(39, 26, a.y);
+            w.cells(43, 25, 1, 7, [0.22, 0.27, 0.28, 1.0]);
+            w.word(47, 26, b"FORAGE", TOOL_HINT);
+            w.number(84, 26, forage);
+        } else {
+            w.word(4, 26, b"TILE X", LABEL);
+            w.number(39, 26, a.x);
+            w.word(47, 26, b"Y", LABEL);
+            w.number(83, 26, a.y);
+        }
     } else {
         w.word(4, 22, b"NO LONGER PRESENT", HAZARD);
     }
@@ -339,14 +364,15 @@ fn draw_wildlife(w: &mut Writer<'_>, id: demiurge_core::wildlife_grid::AnimalId,
 /// first so a partial panel cannot appear in an insufficient buffer.
 pub(crate) fn compose_wildlife(
     width: i32, height: i32, id: demiurge_core::wildlife_grid::AnimalId,
-    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>, out: &mut [[f32; 16]],
+    animal: Option<demiurge_core::wildlife_grid::Animal>, heat: Option<HeatExposure>,
+    forage: Option<u16>, out: &mut [[f32; 16]],
 ) -> usize {
     let Some(layout) = Layout::new(width, height, WILDLIFE_H) else { return 0; };
     let mut count = Writer { layout, out: None, count: 0 };
-    draw_wildlife(&mut count, id, animal, heat);
+    draw_wildlife(&mut count, id, animal, heat, forage);
     if count.count > MAX_WILDLIFE_QUADS || count.count > out.len() { return 0; }
     let mut writer = Writer { layout, out: Some(out), count: 0 };
-    draw_wildlife(&mut writer, id, animal, heat);
+    draw_wildlife(&mut writer, id, animal, heat, forage);
     writer.count
 }
 
@@ -445,18 +471,65 @@ mod tests {
         let current=Animal { id:MAX_ID,species:Species::Predator,x:511,y:510,energy:100 };
         for (w,h) in [(288,220),(320,640),(1076,1631),(2076,2152),(2400,320)] {
             let mut out=[[0.;16];MAX_WILDLIFE_QUADS];
-            let count=compose_wildlife(w,h,MAX_ID,Some(current),Some(HeatExposure::Adjacent),&mut out);
+            let count=compose_wildlife(w,h,MAX_ID,Some(current),Some(HeatExposure::Adjacent),None,&mut out);
             assert!(count>100 && count<=MAX_WILDLIFE_QUADS);
             let panel=out[0];
             assert!(out[..count].iter().all(|q| q[0]>=panel[0] && q[1]>=panel[1] && q[2]<=panel[2] && q[3]<=panel[3]));
             assert!(out[..count].iter().all(|q| q[4..8]==[0.;4]));
             let mut short=[[55.;16];8];
-            assert_eq!(compose_wildlife(w,h,MAX_ID,Some(current),Some(HeatExposure::Adjacent),&mut short),0);
+            assert_eq!(compose_wildlife(w,h,MAX_ID,Some(current),Some(HeatExposure::Adjacent),None,&mut short),0);
             assert_eq!(short,[[55.;16];8]);
             let mut gone=[[0.;16];MAX_WILDLIFE_QUADS];
-            let gone_count=compose_wildlife(w,h,MAX_ID,None,None,&mut gone);
+            let gone_count=compose_wildlife(w,h,MAX_ID,None,None,None,&mut gone);
             assert!(gone_count>0);
             assert_ne!(&out[..count],&gone[..gone_count]);
+        }
+    }
+
+    #[test]
+    fn compact_digit_strokes_preserve_every_ink_pixel_within_five_quads() {
+        let layout=Layout{x:0,y:0,scale:1};
+        for digit in b'0'..=b'9' {
+            let mut out=[[0.;16];7];
+            let mut writer=Writer{layout,out:Some(&mut out),count:0};
+            writer.word(0,0,&[digit],VALUE);
+            let n=writer.count;
+            assert!((1..=5).contains(&n));
+            for y in 0..5 {
+                for x in 0..3 {
+                    let actual=out[..n].iter().filter(|q| match_pixel(q,x,y)).count();
+                    assert_eq!(actual,usize::from(glyph(digit)[y] & (4>>x)!=0));
+                }
+            }
+        }
+        fn match_pixel(q:&[f32;16],x:usize,y:usize)->bool {
+            let (x,y)=(x as f32,y as f32);
+            x>=q[0] && x<q[2] && y>=q[1] && y<q[3]
+        }
+    }
+
+    #[test]
+    fn live_forage_fits_existing_grazer_card_and_never_labels_predators() {
+        use demiurge_core::wildlife_grid::{Animal,AnimalId,Species,MAX_FORAGE};
+        let grazer=Animal{id:AnimalId(18_388_888_888_888_888_888),species:Species::Grazer,x:488,y:488,energy:88};
+        let prowler=Animal{species:Species::Predator,..grazer};
+        for (width,height) in [(288,220),(320,640),(1076,1631),(2076,2152),(2400,320)] {
+            let mut full=[[0.;16];MAX_WILDLIFE_QUADS];
+            let mut zero=[[0.;16];MAX_WILDLIFE_QUADS];
+            let heat=Some(HeatExposure::Adjacent);
+            let rich=compose_wildlife(width,height,grazer.id,Some(grazer),heat,Some(MAX_FORAGE),&mut full);
+            let empty=compose_wildlife(width,height,grazer.id,Some(grazer),heat,Some(0),&mut zero);
+            assert!(rich>0 && empty>0 && rich<=MAX_WILDLIFE_QUADS);
+            assert_ne!(&full[..rich],&zero[..empty]);
+            assert_eq!(full[0],zero[0]);
+            assert!(full[..rich].iter().any(|q| q[8..12]==TOOL_HINT));
+            let (x0,y0,x1,y1)=(full[0][0],full[0][1],full[0][2],full[0][3]);
+            assert!(full[..rich].iter().all(|q| q[0]>=x0 && q[1]>=y0 && q[2]<=x1 && q[3]<=y1));
+            assert!(contains_wildlife(width,height,x0,y0));
+            assert!(!contains_wildlife(width,height,x1,y1));
+            let n=compose_wildlife(width,height,prowler.id,Some(prowler),heat,None,&mut full);
+            let n2=compose_wildlife(width,height,prowler.id,Some(prowler),heat,Some(MAX_FORAGE),&mut zero);
+            assert_eq!(&full[..n],&zero[..n2]);
         }
     }
 

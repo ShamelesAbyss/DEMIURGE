@@ -333,7 +333,9 @@ impl WorldView {
         let Some((id, animal)) = self.inspected_wildlife() else { return 0; };
         let heat = animal.and_then(|a|
             crate::region_wildlife::heat_exposure(self.surface.as_ref()?, a.x, a.y));
-        crate::camp_panel::compose_wildlife(width, height, id, animal, heat, out)
+        let forage = animal.filter(|a| a.species == Species::Grazer).and_then(|a|
+            self.wildlife.as_ref()?.forage_at_tile(a.x, a.y));
+        crate::camp_panel::compose_wildlife(width, height, id, animal, heat, forage, out)
     }
 
     pub(crate) fn camp_inspector_open(&self) -> bool { self.camp_inspector_open }
