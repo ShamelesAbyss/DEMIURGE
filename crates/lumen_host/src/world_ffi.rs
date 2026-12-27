@@ -286,9 +286,12 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let route_budget = if world.camp_inspector_open() && world_budget >= crate::camp_routes::MAX_QUADS {
         crate::camp_routes::MAX_QUADS
     } else { 0 };
-    let fauna_cap = world_budget - route_budget;
+    let marker_budget = if world.has_water_mark() && world_budget - route_budget >= crate::world_frame::WATER_MARK_QUADS {
+        crate::world_frame::WATER_MARK_QUADS
+    } else { 0 };
+    let fauna_cap = world_budget - route_budget - marker_budget;
     let mut used = world.emit_wildlife(width, height, &mut quads[..fauna_cap], &mut flags[..fauna_cap]);
-    let camp_end = (used + 4).min(quads.len().saturating_sub(toolbar_budget + inspector_budget + 4 + route_budget));
+    let camp_end = (used + 4).min(quads.len().saturating_sub(toolbar_budget + inspector_budget + 4 + route_budget + marker_budget));
     if camp_end > used {
         used += world.emit_camp(width, height, &mut quads[used..camp_end], &mut flags[used..camp_end]);
     }
@@ -320,6 +323,9 @@ pub unsafe extern "C" fn dm_world_toolbar(
         box_quad(x1-1.0,y0,x1+1.0,y1);
         box_quad(x0,y0-1.0,x1,y0+1.0);
         box_quad(x0,y1-1.0,x1,y1+1.0);
+    }
+    if marker_budget > 0 {
+        used += world.emit_water_mark(width, height, &mut quads[used..used+marker_budget]);
     }
     // Glints may use only spare slots, after the Lab border and before the HUD.
     let glint_end = quads.len().saturating_sub(toolbar_budget + inspector_budget);
@@ -687,6 +693,78 @@ mod tests {
                 assert!(!draw().windows(after).any(|q| q == &guide[..after]));
                 dm_world_destroy(world);
             }
+        }
+    }
+
+    #[test]
+    fn water_feedback_draws_exact_changed_cells_and_never_enters_a_save() {
+        use demiurge_core::{lab_snapshot, surface_region::SurfaceRegion};
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        const RAIN: [f32; 4] = [0.49, 0.88, 1.0, 0.91];
+        const DRAIN: [f32; 4] = [0.57, 1.0, 0.67, 0.91];
+        unsafe {
+            let world = dm_world_create();
+            let choose = |tool| {
+                let (x,y) = (0..H).rev().step_by(4).find_map(|y| (0..W).step_by(4).find_map(|x|
+                    (terrain_toolbar::hit(W,H,x as f32,y as f32)==Some(Some(tool)))
+                        .then_some((x as f32,y as f32)))).unwrap();
+                assert_eq!(dm_world_tap(world,W,H,x,y),2);
+            };
+            let tap = |(x,y)| dm_world_tap(world,W,H,x,y);
+            let save = || (&*world).snapshot_edits().unwrap();
+            let read = |save: &[u8]| lab_snapshot::restore(save).unwrap().experiment.unwrap().0;
+            let marks = |color: [f32;4]| {
+                let mut quads = [[0.;16];1024];
+                let mut flags = [0;1024];
+                let count = dm_world_toolbar(world,W,H,quads.as_mut_ptr().cast(),flags.as_mut_ptr(),1024);
+                assert!((1..=1024).contains(&count));
+                quads[..count as usize].iter().zip(&flags).filter_map(|(quad, flag)| {
+                    (quad[8..12] == color).then(|| {
+                        assert_eq!(*flag,0);
+                        assert!(quad[0] < quad[2] && quad[1] < quad[3]);
+                        *quad
+                    })
+                }).collect::<Vec<_>>()
+            };
+            choose(terrain_toolbar::TOOL_STEP);
+            assert_eq!(tap((294.,587.)),3);
+            let v = (&*world).viewport(W,H).unwrap();
+            let before = read(&save());
+            let (x,y) = before.origin();
+            let px = |x:u16| (f32::from(x)-f32::from(v.offset_x)).mul_add(v.tile_pitch,v.origin_x).floor();
+            let py = |y:u16| (f32::from(y)-f32::from(v.offset_y)).mul_add(v.tile_pitch,v.origin_y).floor();
+            let point = |x,y| (px(x)+v.tile_pitch*0.5,py(y)+v.tile_pitch*0.5);
+            let verify = |older: &SurfaceRegion, newer: &SurfaceRegion, color| {
+                let quads = marks(color);
+                let footprint: Vec<_> = SurfaceRegion::water_brush().tiles(Tile {x,y}).unwrap()
+                    .filter(|t| older.tile(t.x,t.y).map(|c|c.water) != newer.tile(t.x,t.y).map(|c|c.water))
+                    .collect();
+                assert!(!footprint.is_empty());
+                assert_eq!(quads.len(),footprint.len()*4);
+                for tile in footprint {
+                    assert!(quads.iter().any(|q|
+                        q[0] == px(tile.x) && q[2] == px(tile.x+1) && q[1] == py(tile.y)));
+                }
+            };
+            choose(terrain_toolbar::TOOL_RAIN);
+            assert_eq!(tap(point(x,y)),3);
+            let rained = save();
+            verify(&before,&read(&rained),RAIN);
+            assert_eq!(save(),rained);
+            assert_eq!(tap(point(x-1,y)),-4);
+            assert!(marks(RAIN).is_empty());
+            assert_eq!(save(),rained);
+
+            choose(terrain_toolbar::TOOL_DRAIN);
+            assert_eq!(tap(point(x,y)),3);
+            let drained = save();
+            verify(&read(&rained),&read(&drained),DRAIN);
+            assert_eq!(save(),drained);
+            assert_eq!(dm_world_restore(world,drained.as_ptr(),drained.len() as i32),1);
+            assert!(marks(RAIN).is_empty() && marks(DRAIN).is_empty());
+            assert_eq!(save(),drained);
+            dm_world_destroy(world);
         }
     }
 
