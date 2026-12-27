@@ -164,6 +164,7 @@ pub fn step_civilization(
         .map(|s| {
             let has = civ.buildings.iter().any(|b| {
                 b.settlement_id == s.id && b.kind == BuildingKind::Workshop && b.stage.is_operational()
+                    && surface.is_terrain_walkable(b.x, b.y)
             });
             (s.id, has)
         })
@@ -171,7 +172,9 @@ pub fn step_civilization(
     let active_sites_by_settlement: BTreeMap<SettlementId, Vec<usize>> = {
         let mut map: BTreeMap<SettlementId, Vec<usize>> = BTreeMap::new();
         for (i, b) in civ.buildings.iter().enumerate() {
-            if matches!(b.stage, BuildingStage::Foundation | BuildingStage::Framing | BuildingStage::Damaged) {
+            if surface.is_loaded(b.x, b.y) && !surface.is_tile_hot(b.x, b.y)
+                && matches!(b.stage, BuildingStage::Foundation | BuildingStage::Framing | BuildingStage::Damaged)
+            {
                 map.entry(b.settlement_id).or_default().push(i);
             }
         }
@@ -180,7 +183,9 @@ pub fn step_civilization(
     let farms_by_settlement: BTreeMap<SettlementId, Vec<usize>> = {
         let mut map: BTreeMap<SettlementId, Vec<usize>> = BTreeMap::new();
         for (i, b) in civ.buildings.iter().enumerate() {
-            if b.kind == BuildingKind::Farm && b.stage.is_operational() {
+            if b.kind == BuildingKind::Farm && b.stage.is_operational()
+                && surface.is_terrain_walkable(b.x, b.y)
+            {
                 map.entry(b.settlement_id).or_default().push(i);
             }
         }
@@ -210,7 +215,7 @@ pub fn step_civilization(
         let sid = civ.inhabitants[idx].settlement_id;
         let Some(&site) = settlement_sites.get(&sid) else { continue; };
         let (cx, cy) = (civ.inhabitants[idx].x, civ.inhabitants[idx].y);
-        if !surface.is_loaded(cx, cy) {
+        if !surface.is_loaded(cx, cy) || !surface.is_loaded(site.0, site.1) {
             continue;
         }
 
@@ -372,7 +377,8 @@ pub fn step_civilization(
             if let Some(target_sid) = peace_trade_partners.get(&sid).and_then(|list| {
                 list.iter().copied().find(|&other| {
                     civ.polis.get(other).is_some_and(|o| {
-                        !o.is_abandoned() && o.population_count < o.housing_capacity && o.inventory.food > 8
+                        surface.is_terrain_walkable(o.site.0, o.site.1) && !o.is_abandoned()
+                            && o.population_count < o.housing_capacity && o.inventory.food > 8
                     })
                 })
             }) {
@@ -506,6 +512,7 @@ pub fn step_civilization(
     // 5. Food spoilage on surplus beyond granary protection.
     if tick.is_multiple_of(SPOILAGE_INTERVAL_TICKS) {
         for s in civ.polis.iter_mut() {
+            if !surface.is_loaded(s.site.0, s.site.1) { continue; }
             let protected = s.granary_capacity.max(u32::from(s.population_count) * 6);
             if s.inventory.food > protected {
                 let excess = s.inventory.food - protected;
@@ -820,6 +827,9 @@ fn step_trader(
         return;
     };
 
+    // Keep outbound cargo with its owner until the destination is accessible.
+    if !surface.is_terrain_walkable(target_site.0, target_site.1) { return; }
+
     // Load outbound surplus cargo at home settlement.
     if civ.inhabitants[idx].carry.is_empty() && cx.abs_diff(site.0) + cy.abs_diff(site.1) <= 1 {
         let mut send_kind = None;
@@ -908,6 +918,9 @@ fn step_guard_patrol(
     // Check for hostile citizen in adjacent tiles.
     let hostile_target = civ.inhabitants.iter().find(|other| {
         other.settlement_id != sid
+            && surface.is_loaded(other.x, other.y)
+            && civ.polis.get(other.settlement_id)
+                .is_some_and(|s| surface.is_loaded(s.site.0, s.site.1))
             && civ.diplomacy.are_hostile(sid, other.settlement_id)
             && other.x.abs_diff(cx) + other.y.abs_diff(cy) <= 1
     }).map(|o| o.id);
@@ -943,6 +956,7 @@ fn step_healer(
     let (cx, cy) = (civ.inhabitants[idx].x, civ.inhabitants[idx].y);
     let patient = civ.inhabitants.iter().enumerate().find(|(j, other)| {
         *j != idx && other.settlement_id == sid && other.health < 85
+            && surface.is_loaded(other.x, other.y)
     }).map(|(j, o)| (j, o.x, o.y));
     let Some((p_idx, px, py)) = patient else { return false; };
     civ.inhabitants[idx].goal = ActionGoal::Heal;
@@ -1006,6 +1020,8 @@ fn refresh_settlement_metrics(
 ) {
     let sids = civ.polis.ids();
     for sid in sids {
+        let Some(s) = civ.polis.get(sid) else { continue; };
+        if !surface.is_loaded(s.site.0, s.site.1) { continue; }
         let mut housing = 2u16;
         let mut storage = 120u32;
         let mut granary = 0u32;
@@ -1091,7 +1107,9 @@ fn plan_organic_construction(
     let sids = civ.polis.ids();
     for sid in sids {
         let Some(s) = civ.polis.get(sid) else { continue; };
-        if s.is_abandoned() || s.risk.site_burning || s.risk.site_lava || s.risk.adjacent_heat {
+        if !surface.is_terrain_walkable(s.site.0, s.site.1)
+            || s.is_abandoned() || s.risk.adjacent_heat
+        {
             continue;
         }
         // Only queue at most one active construction site per settlement to avoid deadlocks.
@@ -1188,7 +1206,8 @@ fn process_demographics(
             let Some(s) = civ.polis.get(sid) else { continue; };
             let enough_food = s.inventory.food >= (u32::from(s.population_count) + 1) * 3;
             let has_beds = s.population_count < s.housing_capacity;
-            let safe = !s.is_abandoned() && !s.risk.site_burning && !s.risk.site_lava && !s.risk.adjacent_heat;
+            let safe = surface.is_terrain_walkable(s.site.0, s.site.1)
+                && !s.is_abandoned() && !s.risk.adjacent_heat;
             let grow = tick.is_multiple_of(8) && safe && has_beds && enough_food && civ.inhabitants.len() < 12_000;
             let parents: Vec<(InhabitantId, HeritableTraits)> = civ
                 .inhabitants
@@ -1223,9 +1242,6 @@ fn process_demographics(
             civ.chronicle.record(tick, EventKind::PopulationMilestone, Some(sid), None, None, u32::from(pop_now + 1));
         }
     }
-
-    // Silence unused warning when compiling without extra checks.
-    let _ = surface;
 }
 
 pub fn choose_needed_occupation(civ: &CivilizationState, sid: SettlementId, traits: HeritableTraits) -> Occupation {
