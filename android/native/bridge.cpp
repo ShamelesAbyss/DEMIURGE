@@ -36,6 +36,7 @@ std::int32_t dm_world_clock_rate(const DmWorld*);
 std::int32_t dm_world_select_clock_rate(DmWorld*, std::int32_t);
 std::int32_t dm_world_toolbar(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t);
 std::int32_t dm_world_scene_v2(const DmWorld*, std::int32_t, std::int32_t, float*, std::int32_t*, std::int32_t, float*);
+std::int32_t dm_world_visual_settings(const DmWorld*);
 std::int32_t dm_world_set_render_profile(DmWorld*, std::int32_t);
 std::int32_t dm_world_set_daynight(DmWorld*, std::int32_t);
 std::int32_t dm_world_upgrade_pantheon(DmWorld*);
@@ -99,6 +100,16 @@ public:
 
     void zoom(jfloat factor, jfloat x, jfloat y, jint width, jint height) {
         dm_world_zoom(world_, factor, x, y, width, height);
+    }
+
+    jint visualSettings(jint action) {
+        if (action == -1) return dm_world_visual_settings(world_);
+        if (action >= 0 && action <= 3) {
+            if (!dm_world_set_render_profile(world_, action)) return -1;
+        } else if (action == 4 || action == 5) {
+            if (!dm_world_set_daynight(world_, action - 4)) return -1;
+        } else return -1;
+        return dm_world_visual_settings(world_);
     }
 
     bool centerLab(bool apply) { return dm_world_center_lab(world_, apply ? 1 : 0) != 0; }
@@ -452,6 +463,17 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_biomeBrushShape(
     }
     auto* host = from_handle(handle);
     return host ? host->world.biomeBrushShape(request) : -2;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_visualSettings(
+    JNIEnv*, jclass, jlong handle, jboolean isolated, jint action) {
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        return host ? host->world.visualSettings(action) : -1;
+    }
+    auto* host = from_handle(handle);
+    return host ? host->world.visualSettings(action) : -1;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

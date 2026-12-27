@@ -406,6 +406,17 @@ pub unsafe extern "C" fn dm_make_civilization_atlas(out: *mut u8, len: i32) -> i
     i32::from(crate::aurelia_atlas::compose_civilization_atlas(bytes))
 }
 
+/// View-only settings: low two bits are graphics profile; bit 2 enables day/night.
+///
+/// # Safety
+/// Non-null view must be a live view from create and not concurrently accessed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_visual_settings(view: *const WorldView) -> i32 {
+    (unsafe { view.as_ref() }).map_or(-1, |world| {
+        i32::from(world.render_profile() as u8) | (i32::from(world.daynight_enabled()) << 2)
+    })
+}
+
 /// Selects an AEGIS-aligned rendering profile (`0` Efficiency .. `3` Overdrive).
 ///
 /// # Safety
@@ -3406,4 +3417,45 @@ mod tests {
             dm_world_destroy(a);
         }
     }
+    #[test]
+    fn visual_settings_follow_live_daylight_and_leave_snapshot_byte_identical() {
+        const W:i32=588;
+        const H:i32=1174;
+        unsafe {
+            let w=dm_world_create();
+            let snapshot=|| {
+                let mut data=vec![0u8;demiurge_core::civilization_snapshot::MAX_WORLD_V4_BYTES];
+                let count=dm_world_snapshot(w,data.as_mut_ptr(),data.len() as i32);
+                assert!(count>0); data.truncate(count as usize); data
+            };
+            let scene=|| {
+                let mut q=vec![[0f32;16];4096]; let mut flags=vec![0i32;4096]; let mut sun=0.;
+                let n=dm_world_scene_v2(w,W,H,q.as_mut_ptr().cast(),flags.as_mut_ptr(),4096,&mut sun);
+                assert!(n>0);
+                (sun,n)
+            };
+            assert_eq!(dm_world_visual_settings(core::ptr::null()),-1);
+            assert_eq!(dm_world_visual_settings(w),1); // Balanced, day/night disabled
+            let step=(0..H).rev().step_by(4).find_map(|y|(0..W).step_by(4).find_map(|x|
+                (terrain_toolbar::hit(W,H,x as f32,y as f32)==Some(Some(terrain_toolbar::TOOL_STEP)))
+                    .then_some((x as f32,y as f32)))).unwrap();
+            assert_eq!(dm_world_tap(w,W,H,step.0,step.1),2);
+            for _ in 0..8 { assert_eq!(dm_world_tap(w,W,H,294.,587.),3); }
+            let saved=snapshot();
+            assert_eq!(scene().0,1.0);
+            for (profile,capacity) in [(0,1024),(1,2048),(2,3072),(3,4096)] {
+                assert_eq!(dm_world_set_render_profile(w,profile),1);
+                assert_eq!(dm_world_visual_settings(w),profile);
+                assert_eq!(dm_world_set_daynight(w,1),1);
+                assert_eq!(dm_world_visual_settings(w),profile|4);
+                let (sun,n)=scene();
+                assert!((0.05..1.0).contains(&sun) && n<=capacity);
+                assert_eq!(dm_world_set_daynight(w,0),1);
+                assert_eq!(scene().0,1.0);
+                assert_eq!(snapshot(),saved);
+            }
+            dm_world_destroy(w);
+        }
+    }
+
 }
