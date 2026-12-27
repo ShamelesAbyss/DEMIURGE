@@ -2077,7 +2077,18 @@ mod tests {
                 assert_eq!(pick_world_tile(&viewport,W,H,px,py),Some((x,y)));
                 dm_world_tap(world,W,H,px,py)
             };
+            let meal_label = |color: [f32;4]| {
+                let mut quads = [[0.;16];crate::camp_panel::MAX_QUADS];
+                let n = (&*world).emit_camp_inspector(W,H,&mut quads);
+                assert!(n > 0);
+                let left = (W - 88 * 6) / 2;
+                quads[..n].iter().filter(|q| q[8..12] == color
+                    && q[0] >= (left + 44*6) as f32 && q[2] <= (left + 84*6) as f32
+                    && q[1] >= (19+42*6) as f32 && q[3] <= (19+47*6) as f32).count()
+            };
             assert_eq!(tap(X,Y),2); // Pan remains inspection-only.
+            assert_eq!(camp.reoccupation_meal_gap(&lab), Some(2));
+            assert!(meal_label([1.0,0.67,0.48,1.0]) > 0);
             assert_eq!(bytes(),abandoned);
             choose(terrain_toolbar::TOOL_CAMP);
             assert_eq!(tap(X,Y),-5); // Still no food.
@@ -2085,7 +2096,11 @@ mod tests {
             choose(terrain_toolbar::TOOL_DRAIN);
             assert_eq!(tap(X-2,Y),3);
             let drained=bytes();
-            assert_eq!(settlement_snapshot::restore(&drained).unwrap().camp.unwrap(),camp);
+            let rechecked = settlement_snapshot::restore(&drained).unwrap();
+            assert_eq!(rechecked.camp.unwrap(),camp);
+            assert_eq!(camp.reoccupation_meal_gap(&rechecked.lab.experiment.unwrap().0), Some(0));
+            assert!(meal_label([0.49,0.91,0.73,1.0]) > 0);
+            assert_eq!(bytes(),drained);
             choose(terrain_toolbar::TOOL_CAMP);
             assert_eq!(tap(X+1,Y),-5);
             assert_eq!(bytes(),drained);

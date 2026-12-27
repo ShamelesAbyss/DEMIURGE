@@ -426,7 +426,9 @@ impl WorldView {
         let ledger = camp.ledger();
         crate::camp_panel::compose_supply(width, height, camp.population(), camp.houses(),
             ledger.food.stored, ledger.wood.stored, status, Some(camp.supply_traces(region)), placement,
-            camp.next_resident_food_requirement(), self.camp_population_change, out)
+            camp.next_resident_food_requirement(),
+            (placement == CampCondition::Empty).then(|| camp.reoccupation_meal_gap(region)).flatten(),
+            self.camp_population_change, out)
     }
 
     pub(crate) fn emit_camp_routes(&self, width: i32, height: i32, out: &mut [[f32; 16]]) -> usize {
