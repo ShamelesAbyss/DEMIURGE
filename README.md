@@ -79,6 +79,7 @@ is a separate host experiment, not a game mode.
 | [Timber Salvage](https://github.com/ShamelesAbyss/DEMIURGE/pull/103) | Watch settlers reroute to nearby timber threatened by fire, without increasing their harvest limit. |
 | [Wet Rations](https://github.com/ShamelesAbyss/DEMIURGE/pull/105) and [water outlines](https://github.com/ShamelesAbyss/DEMIURGE/pull/106) | See exactly where Rain or Drain changed water; a flooded camp can show a usable food route while timber work remains blocked. |
 | [Quench](https://github.com/ShamelesAbyss/DEMIURGE/pull/108) | Select the cyan **Q** and tap inside the Surface Lab to extinguish nearby flames without flooding the ground or advancing time. Fire can spread back. |
+| [Wildlife heat avoidance](https://github.com/ShamelesAbyss/DEMIURGE/pull/109) | Watch animals choose routes farther from fire and lava; grazers still prioritize avoiding immediate threats from predators. |
 
 These changes are not in the signed First Life download or the frozen Clockwork signing candidate. [Canopy Weave build 42](https://github.com/ShamelesAbyss/DEMIURGE/pull/104) is a reproducible unsigned checkpoint from an earlier source revision, not an installer. Host tests cover gameplay and save replay; these features have not been verified in a signed Android build.
 
