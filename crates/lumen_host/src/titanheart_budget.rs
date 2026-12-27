@@ -22,6 +22,25 @@ pub const QUAD_FLAG_CRITICAL: i32 = 1 << 8;
 /// Matches `eidolith::lumen` `FX_PARTICLE` (`1 << 12`) — soft radial falloff on selector 0.
 pub const QUAD_FLAG_PARTICLE: i32 = 1 << 12;
 
+// Exact pinned AION's non-critical foreground lane. This function emits no
+// critical quads; its caller must account for other world emitters separately.
+const AION_WORLD_CAP: usize = 3072;
+
+#[derive(Debug)]
+struct SceneQuota { actors: usize, banners: usize, structures: usize, territory: usize }
+
+fn allocate_scene_quota(cap: usize, buildings: usize, citizens: usize, banners: usize) -> SceneQuota {
+    // When two or more entity classes are visible, leave an explicit share
+    // for each. A one-record view gives the building first claim, if any.
+    let structural_min=usize::from(buildings!=0).min(cap);
+    let actors=citizens.min((cap/3).max(1)).min(cap-structural_min);
+    let remaining=cap-actors-structural_min;
+    let banners=banners.min((cap/8).max(1)).min(remaining);
+    let structures=buildings.min(cap-actors-banners);
+    let territory=cap.saturating_sub(buildings.saturating_add(citizens).saturating_add(banners));
+    SceneQuota { actors, banners, structures, territory }
+}
+
 /// AEGIS Governor rendering profiles modeled on EIDOLITH v0.6.0 AION.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,7 +156,7 @@ pub fn emit_civilization_scene(
     flags: &mut [i32],
     report: &mut RenderBudgetReport,
 ) -> usize {
-    let cap = quads.len().min(flags.len()).min(profile.max_total_fg_quads());
+    let cap = quads.len().min(flags.len()).min(profile.max_total_fg_quads()).min(AION_WORLD_CAP);
     if cap == 0 || view_w <= 0 || view_h <= 0 || v.tile_pitch <= 0.0 {
         return 0;
     }
@@ -154,61 +173,90 @@ pub fn emit_civilization_scene(
         r > 0.0 && l < view_w as f32 && b > 0.0 && t < view_h as f32
     };
 
-    // 1. Subtle territory border pips at Distant/Medium zoom (disjoint settlement colors).
-    if zoom != ZoomTier::Close {
-        for (&(tx, ty), claim) in civ.territory.iter() {
-            if used >= cap { break; }
-            if !civ.territory.is_border_tile(tx, ty) { continue; }
-            let (l, t) = project_tile(tx, ty);
-            let r = l + v.tile_pitch;
-            let b = t + v.tile_pitch;
-            if !on_screen(l, t, r, b) { continue; }
-            let Some(s) = civ.polis.get(claim.owner) else { continue; };
-            let [cr, cg, cb] = s.heraldry.primary_rgb;
-            let (rf, gf, bf) = (cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0);
-            quads[used] = [l, t, r, b, 0.0, 0.0, 0.0, 0.0, rf, gf, bf, 0.30, rf, gf, bf, 0.30];
-            flags[used] = 0;
-            used += 1;
-            report.territory_emitted += 1;
-        }
-    }
-
-    // 2. Depth-sorted infrastructure (roads/bridges/farms) first, then upright buildings.
-    let mut b_indices: Vec<usize> = (0..civ.buildings.len()).collect();
-    b_indices.sort_by_key(|&i| {
-        let b = &civ.buildings[i];
-        let layer = match b.kind {
-            BuildingKind::Road | BuildingKind::Farm => 0u8,
-            BuildingKind::Bridge | BuildingKind::Dock => 1u8,
-            _ => 2u8,
-        };
-        (layer, b.y, b.x)
-    });
-
-    // Reserve slots for inhabitants + banners before placing cosmetic FX.
-    let fx_budget = if zoom == ZoomTier::Distant { 0 } else { profile.max_cosmetic_fx() };
-    let world_cap = cap.saturating_sub(fx_budget.min(cap / 4));
-
-    for bi in b_indices {
-        if used >= world_cap { break; }
-        let b = &civ.buildings[bi];
-        if zoom == ZoomTier::Distant && !b.kind.is_major_landmark() && !matches!(b.kind, BuildingKind::Tent | BuildingKind::Campfire) {
-            continue;
-        }
-        let (tx, ty) = project_tile(b.x, b.y);
-        let scale = match b.kind {
+    let building_rect = |b: &demiurge_core::civilization::architekton::BuildingRecord| {
+        let (tx,ty)=project_tile(b.x,b.y);
+        let scale=match b.kind {
             BuildingKind::Fortress | BuildingKind::CivicHall => 1.55,
             BuildingKind::GuardTower | BuildingKind::Warehouse | BuildingKind::Market => 1.38,
             BuildingKind::Road | BuildingKind::Farm | BuildingKind::Bridge => 1.06,
             _ => 1.26,
         };
-        let edge = (v.tile_pitch * scale).floor().max(2.0);
-        let left = (tx + v.tile_pitch * 0.5 - edge * 0.5).floor();
-        let bottom = (ty + v.tile_pitch * 0.92).floor();
-        let top = bottom - edge;
-        let right = left + edge;
-        if !on_screen(left, top, right, bottom) { continue; }
+        let edge=(v.tile_pitch*scale).floor().max(2.0);
+        let left=(tx+v.tile_pitch*0.5-edge*0.5).floor();
+        let bottom=(ty+v.tile_pitch*0.92).floor();
+        (left,bottom-edge,left+edge,bottom)
+    };
+    let actor_rect = |c: &demiurge_core::civilization::hominis::Inhabitant| {
+        let (tx,ty)=project_tile(c.x,c.y);
+        let scale=match c.traits.build_scale {0=>0.90,2=>1.08,_=>0.98};
+        let edge=(v.tile_pitch*scale).floor().max(3.0);
+        let left=(tx+v.tile_pitch*0.5-edge*0.5).floor();
+        let bottom=(ty+v.tile_pitch*0.88).floor();
+        (left,bottom-edge,left+edge,bottom)
+    };
+    let banner_rect = |site: (u16,u16)| {
+        let (tx,ty)=project_tile(site.0,site.1);
+        let size=(v.tile_pitch*1.15).floor().max(4.0);
+        let left=(tx+v.tile_pitch*0.62).floor();
+        let bottom=(ty+v.tile_pitch*0.45).floor();
+        (left,bottom-size,left+size,bottom)
+    };
 
+    // Frustum-filter before sorting. Only drawable entities may reserve space.
+    let mut buildings: Vec<_> = civ.buildings.iter().filter(|b| {
+        if zoom==ZoomTier::Distant && !b.kind.is_major_landmark() && !matches!(b.kind,BuildingKind::Tent|BuildingKind::Campfire) {
+            return false;
+        }
+        let (l,t,r,b)=building_rect(b);
+        on_screen(l,t,r,b)
+    }).collect();
+    let mut citizens: Vec<_>=if zoom==ZoomTier::Distant {Vec::new()} else {
+        civ.inhabitants.iter().filter(|c| {
+            let (l,t,r,b)=actor_rect(c);
+            on_screen(l,t,r,b)
+        }).collect()
+    };
+    let banners=civ.polis.iter().filter(|s| {
+        let (l,t,r,b)=banner_rect(s.site);
+        on_screen(l,t,r,b)
+    }).count();
+    let quota=allocate_scene_quota(cap,buildings.len(),citizens.len().min(profile.max_citizens()),banners);
+
+    // Select major landmarks / solid buildings before infrastructure under
+    // pressure, then restore original painter order for the selected records.
+    let layer=|kind|match kind {
+        BuildingKind::Road | BuildingKind::Farm => 0u8,
+        BuildingKind::Bridge | BuildingKind::Dock => 1u8,
+        _=>2u8,
+    };
+    buildings.sort_by_key(|b| (!b.kind.is_major_landmark(), 2-layer(b.kind), b.y, b.x));
+    buildings.truncate(quota.structures);
+    buildings.sort_by_key(|b| (layer(b.kind),b.y,b.x));
+    citizens.sort_by_key(|c| (c.y,c.x,c.id.0));
+
+    // Lower-priority map pips are still drawn underneath, but may only use
+    // capacity left by all drawable architecture, banners and inhabitants.
+    let pip_cap=quota.territory.min(cap/8);
+    if zoom!=ZoomTier::Close && pip_cap!=0 {
+        for (&(tx,ty),claim) in civ.territory.iter() {
+            if used>=pip_cap {break;}
+            if !civ.territory.is_border_tile(tx,ty) {continue;}
+            let (l,t)=project_tile(tx,ty);
+            let r=l+v.tile_pitch;
+            let b=t+v.tile_pitch;
+            if !on_screen(l,t,r,b) {continue;}
+            let Some(s)=civ.polis.get(claim.owner) else {continue;};
+            let [cr,cg,cb]=s.heraldry.primary_rgb;
+            let (rf,gf,bf)=(cr as f32/255.0,cg as f32/255.0,cb as f32/255.0);
+            quads[used]=[l,t,r,b,0.,0.,0.,0.,rf,gf,bf,0.30,rf,gf,bf,0.30];
+            flags[used]=0;
+            used+=1;
+            report.territory_emitted+=1;
+        }
+    }
+
+    for b in buildings {
+        let (left,top,right,bottom)=building_rect(b);
         let slot = building_slot_id(b.kind, b.stage, b.crop_growth);
         let [u0, v0, u1, v1] = slot_uv(slot, false);
         quads[used] = [left, top, right, bottom, u0, v0, u1, v1, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
@@ -217,19 +265,17 @@ pub fn emit_civilization_scene(
         report.buildings_emitted += 1;
     }
 
-    // 3. Settlement heraldic banners & real stockpile piles (close/medium zoom).
+    // Actual selected banner records cannot consume the reserved actor share.
+    let world_cap=cap-quota.actors;
     for s in civ.polis.iter() {
-        if used >= world_cap { break; }
-        let (tx, ty) = project_tile(s.site.0, s.site.1);
-        let size = (v.tile_pitch * 1.15).floor().max(4.0);
-        let left = (tx + v.tile_pitch * 0.62).floor();
-        let bottom = (ty + v.tile_pitch * 0.45).floor();
-        if on_screen(left, bottom - size, left + size, bottom) {
+        if used>=world_cap || report.banners_emitted>=quota.banners {break;}
+        let (left,top,right,bottom)=banner_rect(s.site);
+        if on_screen(left,top,right,bottom) {
             let [u0, v0, u1, v1] = slot_uv(banner_slot_id(s.heraldry.emblem), false);
             let [cr, cg, cb] = s.heraldry.primary_rgb;
             let [sr, sg, sb] = s.heraldry.secondary_rgb;
             quads[used] = [
-                left, bottom - size, left + size, bottom, u0, v0, u1, v1,
+                left, top, right, bottom, u0, v0, u1, v1,
                 cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0, 1.0,
                 sr as f32 / 255.0, sg as f32 / 255.0, sb as f32 / 255.0, 1.0,
             ];
@@ -237,7 +283,13 @@ pub fn emit_civilization_scene(
             used += 1;
             report.banners_emitted += 1;
         }
-        if zoom == ZoomTier::Close {
+    }
+    let stockpile_cap=cap.saturating_sub(citizens.len().min(profile.max_citizens()));
+    if zoom == ZoomTier::Close {
+        for s in civ.polis.iter() {
+            if used>=stockpile_cap {break;}
+            let (tx,ty)=project_tile(s.site.0,s.site.1);
+
             let piles = [
                 (ResourceKind::Wood, s.inventory.wood, -0.78f32, 0.25f32),
                 (ResourceKind::Stone, s.inventory.stone, 0.88f32, 0.30f32),
@@ -245,7 +297,7 @@ pub fn emit_civilization_scene(
                 (ResourceKind::Ore, s.inventory.ore, 0.84f32, 0.78f32),
             ];
             for (kind, amount, dx, dy) in piles {
-                if amount == 0 || used >= world_cap { continue; }
+                if amount == 0 || used >= stockpile_cap { continue; }
                 let ps = (v.tile_pitch * 0.72).floor().max(2.0);
                 let pl = (tx + dx * v.tile_pitch).floor();
                 let pt = (ty + dy * v.tile_pitch).floor();
@@ -259,28 +311,12 @@ pub fn emit_civilization_scene(
         }
     }
 
-    // 4. Depth-sorted inhabitants (culled by frustum and zoom/profile budget).
-    if zoom != ZoomTier::Distant {
-        let mut c_indices: Vec<usize> = (0..civ.inhabitants.len()).collect();
-        c_indices.sort_by_key(|&i| (civ.inhabitants[i].y, civ.inhabitants[i].x, civ.inhabitants[i].id.0));
-        let max_c = profile.max_citizens();
-        for ci in c_indices {
-            if used >= world_cap || report.citizens_emitted >= max_c {
-                report.citizens_culled_or_lod += 1;
-                continue;
-            }
-            let c = &civ.inhabitants[ci];
-            let (tx, ty) = project_tile(c.x, c.y);
-            let scale = match c.traits.build_scale { 0 => 0.90, 2 => 1.08, _ => 0.98 };
-            let edge = (v.tile_pitch * scale).floor().max(3.0);
-            let left = (tx + v.tile_pitch * 0.5 - edge * 0.5).floor();
-            let bottom = (ty + v.tile_pitch * 0.88).floor();
-            let top = bottom - edge;
-            let right = left + edge;
-            if !on_screen(left, top, right, bottom) {
-                report.citizens_culled_or_lod += 1;
-                continue;
-            }
+    // Sorted visible actors receive their reserved space; unused structure
+    // space remains available to actors before any cosmetic FX.
+    {
+        let max_c=profile.max_citizens().min(cap-used);
+        for c in citizens.into_iter().take(max_c) {
+            let (left,top,right,bottom)=actor_rect(c);
             let anim = if c.anim == CitizenAnimState::Walk && (c.step_phase % 2 == 1) {
                 CitizenAnimState::Idle
             } else {
@@ -299,11 +335,11 @@ pub fn emit_civilization_scene(
             used += 1;
             report.citizens_emitted += 1;
         }
-    } else {
-        report.citizens_culled_or_lod += civ.inhabitants.len();
     }
+    report.citizens_culled_or_lod += civ.inhabitants.len().saturating_sub(report.citizens_emitted);
 
     // 5. Cosmetic LUMEN II FX (only from remaining fx_budget — NEVER steals entity/UI slots).
+    let fx_budget=if zoom==ZoomTier::Distant {0} else {profile.max_cosmetic_fx()};
     if fx_budget > 0 && used < cap {
         let fx_limit = (used + fx_budget).min(cap);
         for b in &civ.buildings {
@@ -368,6 +404,71 @@ mod tests {
     use demiurge_core::terrain_edits::TerrainEdits;
 
     #[test]
+    fn quota_keeps_actors_and_signals_under_building_pressure() {
+        let q=allocate_scene_quota(12,80,80,10);
+        assert_eq!((q.structures,q.actors,q.banners,q.territory),(7,4,1,0));
+        let q=allocate_scene_quota(2,80,80,10);
+        assert_eq!((q.structures,q.actors,q.banners,q.territory),(1,1,0,0));
+        let q=allocate_scene_quota(1,80,80,10);
+        assert_eq!((q.structures,q.actors,q.banners,q.territory),(1,0,0,0));
+        assert_eq!(allocate_scene_quota(0,80,80,10).actors,0);
+    }
+
+    #[test]
+    fn real_medium_view_keeps_three_semantic_layers_before_territory_and_fx() {
+        let mut terrain=TerrainEdits::new(42);
+        terrain.paint((64..=79).flat_map(|y|(64..=95).map(move |x|(x,y))),Biome::Forest).unwrap();
+        terrain.paint((80..=95).flat_map(|y|(64..=95).map(move |x|(x,y))),Biome::Forest).unwrap();
+        let region=SurfaceRegion::new(&terrain,80,80).unwrap();
+        let mut civ=CivilizationState::new(42);
+        civ.found_settlement(&SingleRegionSurface::new(42,&region),74,74,12).unwrap();
+        let v=WorldViewport {offset_x:64,offset_y:64,cols:32,rows:32,
+            origin_x:0.,origin_y:0.,tile_pitch:12.};
+        assert!(civ.territory.iter().count()>3);
+        let mut quads=[[0.;16];3];
+        let mut flags=[0;3];
+        let mut rep=RenderBudgetReport::default();
+        let n=emit_civilization_scene(&civ,&v,384,384,RenderProfile::Overdrive,0.30,&mut quads,&mut flags,&mut rep);
+        assert_eq!(n,3);
+        assert_eq!((rep.buildings_emitted,rep.banners_emitted,rep.citizens_emitted),(1,1,1));
+        assert_eq!((rep.territory_emitted,rep.fx_emitted),(0,0));
+        assert_eq!(flags,[CIV_TEX_SELECTOR;3]);
+    }
+
+    #[test]
+    fn actor_only_view_reclaims_remaining_capacity_up_to_profile_limit() {
+        let mut terrain=TerrainEdits::new(42);
+        terrain.paint((64..=79).flat_map(|y|(64..=95).map(move |x|(x,y))),Biome::Forest).unwrap();
+        terrain.paint((80..=95).flat_map(|y|(64..=95).map(move |x|(x,y))),Biome::Forest).unwrap();
+        let region=SurfaceRegion::new(&terrain,80,80).unwrap();
+        let mut civ=CivilizationState::new(42);
+        civ.found_settlement(&SingleRegionSurface::new(42,&region),74,74,12).unwrap();
+        civ.buildings.clear();
+        for settlement in civ.polis.iter_mut() { settlement.site=(300,300); }
+        civ.territory=Default::default();
+        // Deliberately crowded direct render fixture, not a claim about
+        // simulation counts or frame rate. No buildings/banners in this view.
+        let first=civ.inhabitants[0].clone();
+        let start=civ.inhabitants.len();
+        for index in start..120 {
+            let mut c=first.clone();
+            c.id.0=1_000+index as u64;
+            civ.inhabitants.push(c);
+        }
+        let v=WorldViewport {offset_x:64,offset_y:64,cols:32,rows:32,
+            origin_x:0.,origin_y:0.,tile_pitch:12.};
+        for (cap,expected) in [(8,8),(140,96)] {
+            let mut quads=vec![[0.;16];cap];
+            let mut flags=vec![0;cap];
+            let mut rep=RenderBudgetReport::default();
+            let n=emit_civilization_scene(&civ,&v,384,384,RenderProfile::Efficiency,0.30,&mut quads,&mut flags,&mut rep);
+            assert_eq!(n,expected);
+            assert_eq!(rep.citizens_emitted,expected);
+            assert_eq!((rep.buildings_emitted,rep.banners_emitted,rep.territory_emitted,rep.fx_emitted),(0,0,0,0));
+        }
+    }
+
+    #[test]
     fn budget_profiles_never_exceed_cap_and_prioritize_buildings_and_citizens_over_fx() {
         let mut terrain = TerrainEdits::new(42);
         terrain.paint((64..=79).flat_map(|y| (64..=95).map(move |x| (x, y))), Biome::Forest).unwrap();
@@ -390,7 +491,7 @@ mod tests {
             let mut flags = vec![0i32; max_q];
             let mut rep = RenderBudgetReport::default();
             let n = emit_civilization_scene(&civ, &view, 800, 800, profile, 0.25, &mut quads, &mut flags, &mut rep);
-            assert!(n <= max_q);
+            assert!(n <= max_q.min(AION_WORLD_CAP));
             assert!(rep.buildings_emitted > 0);
             assert!(rep.citizens_emitted > 0);
         }

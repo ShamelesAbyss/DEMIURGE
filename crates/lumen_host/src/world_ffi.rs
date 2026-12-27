@@ -3275,7 +3275,11 @@ mod tests {
                 assert!(critical <= 1024 && used.len() - critical <= 3072);
                 assert!(used.contains(&crate::aurelia_atlas::CIV_TEX_SELECTOR));
                 assert!(used.contains(&crate::titanheart_budget::QUAD_FLAG_CRITICAL));
-                assert!(used.contains(&crate::titanheart_budget::QUAD_FLAG_PARTICLE));
+                // At Efficiency, keep entity records instead of mandatory FX
+                // when the four reserved Lab rim records exhaust spare room.
+                if profile != 0 || cap - n as usize > 4 {
+                    assert!(used.contains(&crate::titanheart_budget::QUAD_FLAG_PARTICLE));
+                }
             }
             assert!((0.05..1.0).contains(&daylight_on), "day/night daylight={daylight_on}");
 
