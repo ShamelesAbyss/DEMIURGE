@@ -214,7 +214,18 @@ impl WildlifeGrid {
     /// Within phases, lower stable IDs act first; only cardinal neighbors can
     /// be walked or attacked. Sensory checks are clipped local windows rather
     /// than animal pairs. No frame-time allocation is required by this method.
-    pub fn step(&mut self, mut is_passable: impl FnMut(u16, u16) -> bool) -> Option<WildlifeTick> {
+    pub fn step(&mut self, is_passable: impl FnMut(u16, u16) -> bool) -> Option<WildlifeTick> {
+        self.step_with_heat(is_passable, |_, _| false)
+    }
+
+    /// Acts on current heat at a cardinal edge. Animals prefer fewer
+    /// directly adjacent heat sources among otherwise legal destinations.
+    /// A grazer still avoids immediate hunting range first. Equal exposure
+    /// retains the original movement scores and stable ID ordering.
+    /// No hazard memory, temperature simulation or checkpoint fields.
+    pub fn step_with_heat(&mut self, mut is_passable: impl FnMut(u16, u16) -> bool,
+        is_hot: impl Fn(u16, u16) -> bool) -> Option<WildlifeTick>
+    {
         let tick = self.tick.checked_add(1)?;
         self.tick = tick;
         let mut report = WildlifeTick {
@@ -244,7 +255,7 @@ impl WildlifeGrid {
             let animal = self.animals[i];
             if animal.energy == 0 { continue; }
             let here = self.index(animal.x, animal.y).expect("valid animal cell");
-            let there = self.choose_destination(animal, here);
+            let there = self.choose_destination(animal, here, &is_hot);
             if there != here {
                 let (x, y) = self.coords(there);
                 self.animals[i].x = x;
@@ -370,16 +381,22 @@ impl WildlifeGrid {
         false
     }
 
-    fn choose_destination(&self, animal: Animal, here: usize) -> usize {
+    fn choose_destination(&self, animal: Animal, here: usize, is_hot: &impl Fn(u16,u16) -> bool) -> usize {
         std::iter::once(here)
             .chain(self.neighbors(animal.x, animal.y).into_iter().flatten())
             .filter(|&cell| self.passable[cell] && (cell == here || self.occupancy[cell] == VACANT))
             .max_by_key(|&cell| {
                 let (x, y) = self.coords(cell);
+                let heat_edges = self.neighbors(x, y).into_iter().flatten().filter(|&neighbor| {
+                    let (x,y) = self.coords(neighbor);
+                    is_hot(x,y)
+                }).count();
                 let mut prefer_staying = false;
+                let mut immediate_attack = false;
                 let score = match animal.species {
                     Species::Grazer => {
                         let threat = self.distance_to(x, y, Species::Predator);
+                        immediate_attack = threat <= 1;
                         i32::from(threat) * 32 + i32::from(self.forage[cell].min(16))
                     }
                     Species::Predator => {
@@ -390,7 +407,7 @@ impl WildlifeGrid {
                 };
                 let noise = mix(self.seed ^ self.tick.rotate_left(19)
                     ^ animal.id.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ cell as u64);
-                (score, prefer_staying, noise, cell)
+                (!immediate_attack, core::cmp::Reverse(heat_edges), score, prefer_staying, noise, cell)
             })
             .unwrap_or(here)
     }
@@ -418,6 +435,25 @@ mod tests {
         assert_eq!(r.grazing_energy, r.forage_eaten * u64::from(ENERGY_PER_FORAGE));
         assert!(r.predator_energy <= r.prey_energy_removed);
         if r.kills == 0 { assert_eq!(r.predator_energy, 0); }
+    }
+
+    #[test]
+    fn grazer_prefers_a_hot_edge_over_immediate_hunting_range() {
+        let food = vec![0; 15];
+        let mut grid = WildlifeGrid::new(1,5,3,food).unwrap();
+        let grazer = grid.spawn(Species::Grazer,2,1,32,|_,_| true).unwrap();
+        grid.spawn(Species::Predator,0,1,MAX_ENERGY,|_,_| true).unwrap();
+        // Constrain the grazer to its current hot-adjacent tile or the
+        // cooler tile directly beside a predator. It must not step west.
+        let passable = |x,y| y == 1 && x <= 2;
+        let mut control=grid.clone();
+        let ordinary=control.step(passable).unwrap();
+        let heat=grid.step_with_heat(passable,|x,y| x==2 && y==0).unwrap();
+        let get=|g:&WildlifeGrid|g.animals().iter().find(|a|a.id==grazer).copied();
+        assert_eq!(get(&grid),get(&control));
+        assert_eq!(get(&grid).map(|a|(a.x,a.y)),Some((2,1)));
+        ledger(ordinary);
+        ledger(heat);
     }
 
     #[test]
