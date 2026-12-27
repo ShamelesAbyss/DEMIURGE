@@ -17,7 +17,7 @@ for leg in release candidate; do
     printf '%s %s\n' "$leg" "$ref"
     git -C "$root" archive "$ref" | tar -xf - -C "$src"
     cat "$here/probe.rs" >> "$src/crates/lumen_host/src/world_ffi.rs"
-    (cd "$src"; PROBE_LEG="$leg" "${CARGO:-cargo}" test --locked --offline --lib -p demiurge-lumen-host aion_code48_release_upgrade_replay)
+    (cd "$src"; PROBE_LEG="$leg" "${CARGO:-cargo}" test --locked --offline --lib -p demiurge-lumen-host aion_release_upgrade_replay)
 done
 (cd "$d"; sha256sum -c <<'FIXTURE_SHA256'
 d075d33a973c47d7216c22292549b941082cf01e5c610ce1f49d9ce73d72881d  source.dme

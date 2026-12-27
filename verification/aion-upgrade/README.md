@@ -3,7 +3,7 @@
 With official tag `v0.0.2` available locally and Rust 1.100.1:
 
 ```sh
-verification/aion-upgrade/run.sh <candidate-commit>
+bash verification/aion-upgrade/run.sh <candidate-commit>
 ```
 
 The runner checks the exact tagged release commit, archives both revisions

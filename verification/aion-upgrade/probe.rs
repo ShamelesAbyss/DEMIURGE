@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod aion_code48_upgrade {
+mod aion_release_upgrade {
     use super::*;
     use demiurge_core::settlement_snapshot::{restore, MAX_WORLD_SNAPSHOT_BYTES};
     use std::{env, fs, path::PathBuf};
@@ -35,7 +35,7 @@ mod aion_code48_upgrade {
     }
 
     #[test]
-    fn aion_code48_release_upgrade_replay() {
+    fn aion_release_upgrade_replay() {
         use terrain_toolbar::*;
         let v=dm_world_create();
         if env::var("PROBE_LEG").unwrap()=="release" {
