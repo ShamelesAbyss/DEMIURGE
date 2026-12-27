@@ -3199,23 +3199,29 @@ mod tests {
             assert_eq!(dm_world_tap(world, W, H, near_x, H as f32 * 0.5), -5);
             assert_eq!(snap(world), legacy);
 
-            // Explicit upgrade migrates losslessly to DME4 without duplicating resources.
-            assert_eq!(dm_world_upgrade_pantheon(world), 1);
-            let upgraded = snap(world);
-            assert!(upgraded.starts_with(b"DME4"));
-            let decoded = civilization_snapshot::restore_any(&upgraded).unwrap();
-            assert_eq!(decoded.civilization.as_ref().unwrap().polis.len(), 1);
-
-            // Found a second settlement inside the active Lab (transactional multi-settlement).
+            // An ordinary CAMP tap must migrate and found the second settlement.
             let far_x = W as f32 * 0.5 + 6.0 * v.tile_pitch;
-            if dm_world_tap(world, W, H, far_x, H as f32 * 0.5) == 3 {
-                let two = snap(world);
-                let dec2 = civilization_snapshot::restore_any(&two).unwrap();
-                assert_eq!(dec2.civilization.as_ref().unwrap().polis.len(), 2);
-                assert!((&*world).observatory_settlement().is_some());
-                assert_eq!((&*world).observatory_tab(), crate::observatory_panel::ObservatoryTab::Overview);
-                assert!((&*world).observatory_citizen().is_none());
+            assert_eq!(dm_world_tap(world, W, H, far_x, H as f32 * 0.5), 3);
+            let two = snap(world);
+            assert!(two.starts_with(b"DME4"));
+            let before = civilization_snapshot::restore_any(&two).unwrap().civilization.unwrap();
+            assert_eq!(before.polis.len(), 2);
+            assert!((&*world).observatory_settlement().is_some());
+            assert_eq!((&*world).observatory_tab(), crate::observatory_panel::ObservatoryTab::Overview);
+            assert!((&*world).observatory_citizen().is_none());
+
+            let step_arm = dm_world_create();
+            assert_eq!(dm_world_restore(step_arm, two.as_ptr(), two.len() as i32), 1);
+            for w in [world, step_arm] {
+                choose(w, terrain_toolbar::TOOL_STEP);
+                assert_eq!(dm_world_tap(w, W, H, W as f32 * 0.5, H as f32 * 0.5), 3);
             }
+            let stepped = snap(world);
+            assert_eq!(stepped, snap(step_arm));
+            let after = civilization_snapshot::restore_any(&stepped).unwrap().civilization.unwrap();
+            assert_eq!(after.polis.len(), 2);
+            assert_eq!(after.tick, before.tick + 1);
+            dm_world_destroy(step_arm);
 
             let reopened = dm_world_create();
             let cur = snap(world);
