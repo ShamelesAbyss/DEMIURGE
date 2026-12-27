@@ -29,6 +29,10 @@ jobs:
         run: |
           cargo +1.100.1 test --locked --offline --workspace
           cargo +1.100.1 test --locked --offline -p demiurge-core --example verify_world_export
+      - name: Replay and migrate the official AION save
+        run: |
+          git fetch --no-tags origin refs/tags/v0.0.2:refs/tags/v0.0.2
+          RUSTUP_TOOLCHAIN=1.100.1 bash verification/pantheon-save/run.sh
       - name: Run JVM renderer regression tests
         shell: bash
         run: |
