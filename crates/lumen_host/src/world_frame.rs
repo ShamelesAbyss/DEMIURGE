@@ -857,7 +857,7 @@ impl WorldView {
                     }
                 }
             }
-            // Read the same post-Lab material when a shore/depth neighbour is just
+            // Read the same post-Lab material when a shore/depth/fault neighbour is just
             // outside the viewport; pan/zoom boundaries must not change style.
             let terrain_state = &self.terrain_state;
             let surface = self.surface.as_ref();
