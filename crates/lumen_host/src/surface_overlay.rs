@@ -9,7 +9,9 @@ pub const ASH_DISPLAY_IDS: [i16; 4] = [ASH_ID, 91, 92, 93];
 pub const COOLED_STONE_ID: i16 = 43;
 
 // Display-only cooled basalt aliases. These do not imply a temperature.
-pub(crate) const EMBER_FAULT_FIRST: i16 = 136;
+// AION LUMEN renders terrain IDs 144..=191 full-bright; keep cooled rock
+// in a regular lit range regardless of which edge mask is selected.
+pub(crate) const EMBER_FAULT_FIRST: i16 = 192;
 pub(crate) const EMBER_FAULT_LAST: i16 = EMBER_FAULT_FIRST + 14;
 
 #[cfg(test)]
@@ -277,6 +279,8 @@ mod tests {
 
     #[test]
     fn ember_fault_owns_unused_slots_keeps_quiet_far_side_and_extrudes_edges() {
+        assert_eq!((EMBER_FAULT_FIRST, EMBER_FAULT_LAST), (192, 206));
+        assert!((EMBER_FAULT_FIRST..=EMBER_FAULT_LAST).all(|id| !(144..=191).contains(&id)));
         let mut page=vec![0x6d;448*420*4];
         assert!(crate::terrain_atlas::compose_terrain_atlas(&mut page));
         assert!(crate::fauna_atlas::compose_fauna_atlas(&mut page));
