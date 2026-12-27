@@ -345,6 +345,17 @@ impl WildlifeGrid {
         ((cell % width) as u16, (cell / width) as u16)
     }
 
+    /// Current grazers in open cardinal cells around a currently open origin.
+    /// This observes occupancy and live terrain only, not future AI choices.
+    pub fn adjacent_prey_count(&self, x: u16, y: u16,
+        is_open: impl Fn(u16,u16) -> bool) -> u16 {
+        if self.index(x,y).is_none() || !is_open(x,y) { return 0; }
+        self.neighbors(x,y).into_iter().flatten().filter(|&cell| {
+            let (x,y)=self.coords(cell);
+            self.occupied_by(cell,Species::Grazer).is_some() && is_open(x,y)
+        }).count() as u16
+    }
+
     fn neighbors(&self, x: u16, y: u16) -> [Option<usize>; 4] {
         [
             x.checked_sub(1).and_then(|x| self.index(x, y)),
