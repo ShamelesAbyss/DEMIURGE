@@ -1,8 +1,12 @@
 # DEMIURGE development builds
 
+**Source candidate: Operation Apotheosis (`0.2.0-apotheosis`, code 48).** Full living-world transformation on top of Pantheon v0.0.3 + Hearthwatch PR #143: pinned `EIDOLITH v0.6.0 AION` (`engine_bridge.rs`), **COSMOGENESIS** (`256²..8192²`, 8 archetypes, 16 biomes), **OMNISPHERE** sparse LRU regions + `DME5` chunked persistence, **ANTHROPOS** (`CORTEX` + `HEREDITAS` + `MNEMOSYNE` + `ANT1`/`BRN1`/`MNM1`), **BIOSPHERE** (16 species), **DIVINITY** (48 god powers), **PANTHEON ASCENDANT** (7 eras, 4 cultures, 26 structures, 4 Wonders), **EUPHONIA** (24 kHz stereo PCM adaptive audio), **AESTHERA** (`2048×2048` atlas + original key art & 8 studio transparent sprites + sunlit diorama compositor), **MORPHOS**, **CELESTIAL**, **SOVEREIGN** UI & `DMR3` 4-atlas Vulkan bridge. Source handoff only — not a signed APK release. See [`docs/APOTHEOSIS_HANDOFF.md`](docs/APOTHEOSIS_HANDOFF.md).
+
 This is the index of saved source checkpoints, not a list of APK downloads.
 Every row links to the exact source commit. Source previews are labeled
 separately from installers. Installable APKs belong under [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases) only after signing and device verification.
+
+**Android candidate: [0.1.45 · Hearthwatch](docs/releases/hearthwatch-candidate.md), code 47.** Find settlements directly, put out fires with three brush sizes, and explore more varied snowy ground. This is not a signed release.
 
 **Source preview: [River Signs](docs/RIVER_SIGNS.md).** Terrain renders seed-locked hill terraces without changing biome rules. Rain and Ignite report when an action has no effect. This is a source checkpoint, not an Android release.
 

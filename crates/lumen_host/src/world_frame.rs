@@ -129,26 +129,37 @@ impl PreparedRestore {
 const RAIN_MARK: [f32; 4] = [0.49, 0.88, 1.0, 0.91];
 const DRAIN_MARK: [f32; 4] = [0.57, 1.0, 0.67, 0.91];
 
-/// Only an in-memory receipt from the last successful water brush.
-struct WaterMark {
+const QUENCH_MARK: [f32; 4] = [0.78, 0.67, 1.0, 0.91];
+
+/// Only an in-memory receipt from the last successful bounded brush.
+struct BrushMark {
     color: [f32; 4],
     cells: [Option<Tile>; WATER_BRUSH_MAX_CELLS],
 }
 
-type WaterBefore = [Option<(Tile, u16)>; WATER_BRUSH_MAX_CELLS];
+type BrushBefore = [Option<(Tile, u16)>; WATER_BRUSH_MAX_CELLS];
 
-fn water_before(region: &SurfaceRegion, center: Tile, radius: u8) -> Option<WaterBefore> {
+fn water_level(tile: &demiurge_core::surface_dynamics::SurfaceTile) -> u16 { tile.water }
+fn has_flame(tile: &demiurge_core::surface_dynamics::SurfaceTile) -> u16 { u16::from(tile.burning) }
+
+fn brush_before(
+    region: &SurfaceRegion, center: Tile, radius: u8,
+    sample: fn(&demiurge_core::surface_dynamics::SurfaceTile) -> u16,
+) -> Option<BrushBefore> {
     let mut before = [None; WATER_BRUSH_MAX_CELLS];
     for (slot, cell) in before.iter_mut().zip(SurfaceRegion::water_brush_radius(radius)?.tiles(center).ok()?) {
-        *slot = region.tile(cell.x, cell.y).map(|value| (cell, value.water));
+        *slot = region.tile(cell.x, cell.y).map(|value| (cell, sample(value)));
     }
     Some(before)
 }
 
-impl WaterMark {
-    fn changed(region: &SurfaceRegion, old: WaterBefore, color: [f32; 4]) -> Option<Self> {
-        let cells = old.map(|entry| entry.and_then(|(tile, water)| {
-            region.tile(tile.x, tile.y).filter(|after| after.water != water).map(|_| tile)
+impl BrushMark {
+    fn changed(
+        region: &SurfaceRegion, old: BrushBefore,
+        sample: fn(&demiurge_core::surface_dynamics::SurfaceTile) -> u16, color: [f32; 4],
+    ) -> Option<Self> {
+        let cells = old.map(|entry| entry.and_then(|(tile, value)| {
+            region.tile(tile.x, tile.y).filter(|after| sample(after) != value).map(|_| tile)
         }));
         cells.iter().any(Option::is_some).then_some(Self { color, cells })
     }
@@ -187,7 +198,7 @@ pub struct WorldView {
     terrain: Box<[i16]>,
     light: Box<[u8]>,
     data_revision: u64,
-    water_mark: Option<WaterMark>,
+    water_mark: Option<BrushMark>,
 }
 
 impl Default for WorldView {
@@ -362,6 +373,29 @@ impl WorldView {
         }
         self.civilization = Some(civ);
         self.composited_daynight = !self.daynight_enabled;
+        true
+    }
+
+    pub(crate) fn legacy_camp_finder_row(&self) -> Option<((u16,u16),u8)> {
+        self.camp.as_ref().map(|camp|(camp.site(),camp.population()))
+    }
+
+    pub(crate) fn focus_settlement(&mut self, id: SettlementId) -> bool {
+        // Zero is reserved for the old single-camp format; real civilization IDs start at one.
+        let site = if id.0 == 0 {
+            self.legacy_camp_finder_row().map(|row| row.0)
+        } else {
+            self.civilization.as_ref().and_then(|c| c.polis.get(id)).map(|s| s.site)
+        };
+        let Some(site) = site else { return false; };
+        if !self.camera.recenter(site.0,site.1) { return false; }
+        self.select_tool(0); // disarm any active terrain/weather brush
+        self.observatory_settlement = (id.0 != 0).then_some(id);
+        self.observatory_citizen = None;
+        self.observatory_tab = ObservatoryTab::Overview;
+        self.camp_inspector_open = id.0 == 0;
+        self.wildlife_inspection = None;
+        self.terrain_survey = None;
         true
     }
 
@@ -1061,25 +1095,25 @@ impl WorldView {
         let revision = self.surface_revision.checked_add(1)?;
         if self.surface.is_none() {
             let mut region = SurfaceRegion::new(&self.terrain_state, x, y)?;
-            let before = water_before(&region, Tile { x, y }, self.water_radius)?;
+            let before = brush_before(&region, Tile { x, y }, self.water_radius, water_level)?;
             if region.rain_with_radius(x, y, RAIN_PER_CELL, self.water_radius)?.changed_cells == 0 {
                 return Some(false);
             }
             let wildlife = crate::region_wildlife::RegionWildlife::empty(
                 self.terrain_state.seed(), &region,
             )?;
-            self.water_mark = WaterMark::changed(&region, before, RAIN_MARK);
+            self.water_mark = BrushMark::changed(&region, before, water_level, RAIN_MARK);
             self.surface = Some(region);
             self.wildlife = Some(wildlife);
             self.surface_revision = revision;
             return Some(true);
         }
         let region = self.surface.as_mut()?;
-        let before = water_before(region, Tile { x, y }, self.water_radius)?;
+        let before = brush_before(region, Tile { x, y }, self.water_radius, water_level)?;
         let changed = region.rain_with_radius(x, y, RAIN_PER_CELL, self.water_radius)?.changed_cells != 0;
         if changed {
             self.surface_revision = revision;
-            self.water_mark = WaterMark::changed(region, before, RAIN_MARK);
+            self.water_mark = BrushMark::changed(region, before, water_level, RAIN_MARK);
         }
         Some(changed)
     }
@@ -1088,21 +1122,24 @@ impl WorldView {
         self.water_mark = None;
         let revision = self.surface_revision.checked_add(1)?;
         let region = self.surface.as_mut()?;
-        let before = water_before(region, Tile { x, y }, self.water_radius)?;
+        let before = brush_before(region, Tile { x, y }, self.water_radius, water_level)?;
         let receipt = region.drain_with_radius(x, y, self.water_radius)?;
         if receipt.changed_cells > 0 {
             self.surface_revision = revision;
-            self.water_mark = WaterMark::changed(region, before, DRAIN_MARK);
+            self.water_mark = BrushMark::changed(region, before, water_level, DRAIN_MARK);
         }
         Some(receipt)
     }
 
     pub(crate) fn quench_surface(&mut self, x: u16, y: u16) -> Option<bool> {
+        self.water_mark = None;
         let revision = self.surface_revision.checked_add(1)?;
-        let changed = self.surface.as_mut()?.quench(x,y)? != 0;
+        let region = self.surface.as_mut()?;
+        let before = brush_before(region, Tile { x, y }, self.water_radius, has_flame)?;
+        let changed = region.quench_with_radius(x, y, self.water_radius)? != 0;
         if changed {
             self.surface_revision = revision;
-            self.water_mark = None;
+            self.water_mark = BrushMark::changed(region, before, has_flame, QUENCH_MARK);
         }
         Some(changed)
     }

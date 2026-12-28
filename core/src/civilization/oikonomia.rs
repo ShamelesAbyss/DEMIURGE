@@ -23,6 +23,8 @@ use super::{CivilizationState, CivilizationTickReport};
 const MAX_BFS_NODES: usize = 64;
 const SPOILAGE_INTERVAL_TICKS: u64 = 20;
 const FOOD_FEED_INTERVAL: u64 = 4;
+const STORE_MEAL_RADIUS: u16 = 3;
+const URGENT_MEAL_HUNGER: u8 = 65;
 const CONSTRUCTION_SEARCH_RADIUS: u16 = 6;
 const RESOURCE_SEARCH_RADIUS: u16 = 8;
 
@@ -52,8 +54,22 @@ pub fn next_step_towards(
     goal: (u16, u16),
     max_nodes: usize,
 ) -> Option<(u16, u16)> {
-    if start == goal { return None; }
+    next_step_within(surface, bridges, start, goal, max_nodes, 0, true)
+}
+
+// Pantry trips require a real route within the search budget, not just a
+// closer-looking tile, or they would indefinitely interrupt stranded work.
+fn next_step_within(
+    surface: &dyn WorldSurfaceAccess,
+    bridges: &BTreeSet<(u16, u16)>,
+    start: (u16, u16),
+    goal: (u16, u16),
+    max_nodes: usize,
+    radius: u16,
+    allow_partial: bool,
+) -> Option<(u16, u16)> {
     let dist_total = start.0.abs_diff(goal.0) + start.1.abs_diff(goal.1);
+    if dist_total <= radius { return None; }
     if dist_total == 1 {
         return is_tile_passable(surface, bridges, goal.0, goal.1).then_some(goal);
     }
@@ -75,10 +91,8 @@ pub fn next_step_towards(
             if !is_tile_passable(surface, bridges, nx, ny) { continue; }
             let first = if cur == start { (nx, ny) } else { visited[&cur] };
             visited.insert((nx, ny), first);
-            if (nx, ny) == goal {
-                return Some(first);
-            }
             let d = nx.abs_diff(goal.0) + ny.abs_diff(goal.1);
+            if d <= radius { return Some(first); }
             if d < best_dist {
                 best_dist = d;
                 best_fallback = first;
@@ -86,7 +100,7 @@ pub fn next_step_towards(
             queue.push_back((nx, ny));
         }
     }
-    (best_fallback != start).then_some(best_fallback)
+    (allow_partial && best_fallback != start).then_some(best_fallback)
 }
 
 #[inline]
@@ -240,8 +254,8 @@ pub fn step_civilization(
         }
 
         // Eat real food from settlement store when hungry and near home or camp.
-        if civ.inhabitants[idx].hunger >= 35 {
-            let near_store = cx.abs_diff(site.0) + cy.abs_diff(site.1) <= 3;
+        if civ.inhabitants[idx].health > 0 && civ.inhabitants[idx].hunger >= 35 {
+            let near_store = cx.abs_diff(site.0) + cy.abs_diff(site.1) <= STORE_MEAL_RADIUS;
             if near_store {
                 if let Some(s) = civ.polis.get_mut(sid) {
                     if s.inventory.take(ResourceKind::Food, 1) == 1 {
@@ -362,6 +376,16 @@ pub fn step_civilization(
                 move_citizen(&mut civ.inhabitants[idx], nx, ny);
                 civ.ledger.record_traffic(surface, nx, ny);
             }
+        } else if civ.inhabitants[idx].hunger >= URGENT_MEAL_HUNGER
+            && civ.inhabitants[idx].carry.is_empty()
+            && !matches!(civ.inhabitants[idx].goal, ActionGoal::TradeOutbound | ActionGoal::TradeReturn | ActionGoal::Relocate)
+            && civ.polis.get(sid).is_some_and(|settlement| settlement.inventory.food > 0)
+            && let Some((nx, ny)) = next_step_within(
+                surface, &bridges, (cx, cy), site, bfs_budget, STORE_MEAL_RADIUS, false)
+        {
+            civ.inhabitants[idx].goal = ActionGoal::Eat;
+            move_citizen(&mut civ.inhabitants[idx], nx, ny);
+            civ.ledger.record_traffic(surface, nx, ny);
         } else if intent == LogosIntent::Rest || civ.inhabitants[idx].energy < 18 {
             civ.inhabitants[idx].goal = ActionGoal::Rest;
             if cx.abs_diff(site.0) + cy.abs_diff(site.1) > 2 {

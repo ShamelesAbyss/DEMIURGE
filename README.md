@@ -10,6 +10,10 @@ DEMIURGE is an original god sandbox for Android. Shape the terrain, put life int
 
 ## Download Pantheon v0.0.3
 
+> **In Review — Operation Apotheosis (`0.2.0-apotheosis`, code 48):** Source transformation branch `ag/operation-apotheosis` adds COSMOGENESIS (`256²..8192²`), OMNISPHERE + `DME5`, ANTHROPOS (`CORTEX`/`HEREDITAS`/`MNEMOSYNE`), 16-species BIOSPHERE, 48 DIVINITY powers, PANTHEON ASCENDANT, EUPHONIA stereo audio, **AESTHERA III painterly HD living-world diorama art** (32 baked studio sprites + 8 gouache terrain swatches in `assets/runtime/aesthera_painterly_2048.png` & `terrain_painterly_448.png`), CELESTIAL VFX, SOVEREIGN UI, and full `EIDOLITH v0.6.0 AION` integration. See [`docs/APOTHEOSIS_HANDOFF.md`](docs/APOTHEOSIS_HANDOFF.md) · [Visual Bible](docs/AESTHERA_VISUAL_BIBLE.md) · [Benchmarks](docs/APOTHEOSIS_BENCHMARKS.md) · [Asset Manifest](docs/ASSET_MANIFEST.md).
+>
+> <p align="center"><img src="docs/media/apotheosis/00_demiurge_painterly_hero_vista.png" width="840" alt="DEMIURGE AESTHERA III sunlit painterly living-world diorama — CPU-composited studio preview from 32 baked sprites and 8 gouache terrain swatches"><br><sub>AESTHERA III painterly diorama (CPU-composited studio preview; on-device Pixel 10 Pro Fold Vulkan <b>UNMEASURED</b>). Also see <a href="docs/media/apotheosis/01_before_pantheon_vs_after_painterly.png">Before vs After</a> · <a href="docs/media/apotheosis/02_painterly_lighting_moods.png">Lighting Moods</a> · <a href="docs/media/apotheosis/03_painterly_powers_and_weather.png">Powers &amp; Weather</a> · <a href="docs/media/apotheosis/04_painterly_atlas_2048_preview.png">2048² GPU Atlas</a>.</sub></p>
+
 [**Download the signed Android ARM64 APK**](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.3/DEMIURGE-Pantheon-code46-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.3) · [Previous AION release](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.2)
 
 - **Build:** `0.1.44-pantheon` (Android code 46) · [Released source](https://github.com/ShamelesAbyss/DEMIURGE/commit/03a5db9c71f3507c78fd4c589a0747768b7b52f5)
@@ -111,6 +115,17 @@ without changing the saved world.
 [Procedural settlement stages](docs/media/pantheon/settlement-progression-stages.png)
 
 The gallery shows host-rendered output, not a phone screenshot.
+
+### Hearthwatch · code 47 candidate
+
+**World controls → Find a settlement** lists live settlements by name,
+population and map position. Tap one to center it and open the Observatory
+without changing zoom or the save. **Quench** supports a single tile, the
+original cross, or a 13-tile brush. Snowy regions use world-anchored,
+procedural wind lips, ice bowls, and slate ridges.
+
+[Candidate notes and verification scope](docs/releases/hearthwatch-candidate.md).
+The signed Android download above is still Pantheon v0.0.3.
 
 ### AION · what the engine upgrade changes
 

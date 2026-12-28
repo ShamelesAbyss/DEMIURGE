@@ -106,12 +106,20 @@ esac
     fail 'this retired switch is only supported at the isolated-trial source revision'
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 46 --version-name 0.1.44-pantheon \
+    --version-code 48 --version-name 0.2.0-apotheosis \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
 printf 'EIDOLITH AION v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
+if [[ -d "$ROOT/assets/runtime" ]]; then
+    mkdir -p "$STAGE/pkg/assets/runtime" "$STAGE/pkg/assets/art"
+    cp -f "$ROOT/assets/runtime/"* "$STAGE/pkg/assets/runtime/"
+    [[ -f "$ROOT/assets/art/demiurge_key_art_banner.jpg" ]] && \
+        cp -f "$ROOT/assets/art/demiurge_key_art_banner.jpg" "$STAGE/pkg/assets/art/"
+    [[ -f "$ROOT/assets/manifest.json" ]] && \
+        cp -f "$ROOT/assets/manifest.json" "$STAGE/pkg/assets/manifest.json"
+fi
 bash "$ROOT/android/tools/add-apk-members.sh" "$STAGE/pkg" "$STAGE/base.apk"
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/base.apk" "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"
 "$BUILD_TOOLS/zipalign" -c -P 16 4 "$STAGE/Demiurge-wildlife-arm64-unsigned.apk"

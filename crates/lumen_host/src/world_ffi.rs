@@ -168,7 +168,7 @@ pub unsafe extern "C" fn dm_world_tap(
     let visible_tool = if world.biome_brush().is_some() { terrain_toolbar::NO_QUICK_TOOL }
         else { world.selected_tool() };
     if terrain_toolbar::hit_radius_chip(width, height, visible_tool, x, y) {
-        if terrain_toolbar::is_water_radius_tool(visible_tool) {
+        if terrain_toolbar::is_surface_radius_tool(visible_tool) {
             world.cycle_water_radius();
         } else {
             world.cycle_paint_radius();
@@ -288,7 +288,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let selected_biome = world.biome_brush();
     let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
-    let radius = if terrain_toolbar::is_water_radius_tool(tool) {
+    let radius = if terrain_toolbar::is_surface_radius_tool(tool) {
         world.water_radius()
     } else {
         world.paint_radius()
@@ -417,6 +417,44 @@ pub unsafe extern "C" fn dm_world_visual_settings(view: *const WorldView) -> i32
     })
 }
 
+/// Emits ASCII records (ID, tab, label, newline) as a bounded NUL-terminated string.
+/// Returns 0 for absent civilizations or insufficient space, without partial output.
+///
+/// # Safety
+/// Non-null view must be a live view. Non-null out must be disjoint and writable for cap bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_settlement_list(view: *const WorldView, out: *mut u8, cap: i32) -> i32 {
+    use std::fmt::Write;
+    let Some(world) = (unsafe { view.as_ref() }) else { return 0; };
+    if out.is_null() || cap<=0 { return 0; }
+    let mut text=String::new();
+    if let Some(civ) = world.civilization() {
+        for s in civ.polis.iter() {
+            let name=if s.name.is_empty() { "SETTLEMENT" } else { s.name.as_str() };
+            let _=writeln!(&mut text,"{}\t{} - Population {} - ({}, {})",
+                s.id.0,name,s.population_count,s.site.0,s.site.1);
+        }
+    } else if let Some(((x,y),count))=world.legacy_camp_finder_row() {
+        let _=writeln!(&mut text,"0\tCAMP - Population {count} - ({x}, {y})");
+    }
+    if text.is_empty() || text.len()>=cap as usize { return 0; }
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(),out,text.len());
+        out.add(text.len()).write(0);
+    }
+    text.len() as i32
+}
+
+/// Centers the camera and opens a current settlement's Observatory, without simulation edits.
+///
+/// # Safety
+/// Non-null view must be a live, exclusively accessed view from create.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_world_focus_settlement(view: *mut WorldView, id: u32) -> i32 {
+    (unsafe { view.as_mut() }).map_or(0, |v| i32::from(v.focus_settlement(
+        demiurge_core::civilization::ids::SettlementId(id))))
+}
+
 /// Selects an AEGIS-aligned rendering profile (`0` Efficiency .. `3` Overdrive).
 ///
 /// # Safety
@@ -504,7 +542,7 @@ pub unsafe extern "C" fn dm_world_scene_v2(
     let selected_biome = world.biome_brush();
     let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
-    let radius = if terrain_toolbar::is_water_radius_tool(tool) {
+    let radius = if terrain_toolbar::is_surface_radius_tool(tool) {
         world.water_radius()
     } else {
         world.paint_radius()
@@ -921,6 +959,100 @@ mod tests {
             for p in [world,reopened] { choose(p,terrain_toolbar::TOOL_STEP); assert_eq!(hit(p),3); }
             assert_eq!((&*world).snapshot_edits(),(&*reopened).snapshot_edits());
             dm_world_destroy(reopened);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn native_quench_radius_snuffs_only_affected_flames_and_replays() {
+        use demiurge_core::{lab_snapshot, terrain_edits::TerrainEdits};
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        const MARK: [f32; 4] = [0.78, 0.67, 1.0, 0.91];
+        let mut edits = TerrainEdits::new(4507);
+        edits.paint((256..=267).flat_map(|y| (256..=267).map(move |x| (x, y))),
+            Biome::Forest).unwrap();
+        let initial = edits.snapshot();
+        unsafe {
+            let world = dm_world_create();
+            assert_eq!(dm_world_restore(world, initial.as_ptr(), initial.len() as i32), 1);
+            let v = (&*world).viewport(W, H).unwrap();
+            let point = |x: u16, y: u16| {
+                ((i32::from(x) - i32::from(v.offset_x)) as f32 * v.tile_pitch + v.origin_x + v.tile_pitch / 2.,
+                 (i32::from(y) - i32::from(v.offset_y)) as f32 * v.tile_pitch + v.origin_y + v.tile_pitch / 2.)
+            };
+            let find = |match_control: &dyn Fn(f32, f32) -> bool| {
+                (0..H).rev().step_by(3).find_map(|y| (0..W).step_by(3).find_map(|x|
+                    match_control(x as f32, y as f32).then_some((x as f32, y as f32)))).unwrap()
+            };
+            let choose = |view, tool| {
+                let (x, y) = find(&|x, y| terrain_toolbar::hit(W, H, x, y) == Some(Some(tool)));
+                assert_eq!(dm_world_tap(view, W, H, x, y), if tool == terrain_toolbar::TOOL_QUENCH {7} else {2});
+            };
+            let press = |view, x, y| {
+                let (px, py) = point(x, y);
+                dm_world_tap(view, W, H, px, py)
+            };
+            let bytes = |view: *mut WorldView| (&*view).snapshot_edits().unwrap();
+            let quads = |view| {
+                let mut quads = [[0.; 16]; 1024];
+                let mut flags = [0; 1024];
+                let n = dm_world_toolbar(view, W, H, quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024);
+                assert!((1..=1024).contains(&n));
+                quads.into_iter().take(n as usize).filter(|q| q[8..12] == MARK).collect::<Vec<_>>()
+            };
+            choose(world, terrain_toolbar::TOOL_STEP);
+            assert_eq!(press(world, 256, 256), 3);
+            choose(world, terrain_toolbar::TOOL_IGNITE);
+            // (257,256) is two cells from the center and needs R2. The fire
+            // at (256,256) is just outside R2 and remains a live source.
+            let fires = [(259, 256), (260, 256), (257, 256), (256, 256)];
+            for (x, y) in fires { assert_eq!(press(world, x, y), 3); }
+            let burning = bytes(world);
+            let (mut expected, animals) = lab_snapshot::restore(&burning).unwrap().experiment.unwrap();
+            choose(world, terrain_toolbar::TOOL_QUENCH);
+            assert_eq!((&*world).water_radius(), 1);
+            let (x, y) = find(&|x, y| terrain_toolbar::hit_radius_chip(W, H, terrain_toolbar::TOOL_QUENCH, x, y));
+            assert_eq!(dm_world_tap(world, W, H, x, y), 2); // R1 → R2
+            assert_eq!(bytes(world), burning);
+            assert_eq!((&*world).water_radius(), 2);
+            assert_eq!((&*world).paint_radius(), 1);
+            assert_eq!(press(world, 259, 255), -4);
+            assert_eq!(bytes(world), burning);
+            assert!(quads(world).is_empty());
+            assert_eq!(press(world, 259, 256), 3);
+            assert_eq!(expected.quench_with_radius(259, 256, 2), Some(3));
+            let extinguished = bytes(world);
+            let (changed, next_animals) = lab_snapshot::restore(&extinguished).unwrap().experiment.unwrap();
+            assert_eq!(changed, expected); // All fuel, water, lava, stone and ticks unchanged.
+            assert_eq!(next_animals.checkpoint(), animals.checkpoint());
+            assert!(changed.tile(256, 256).unwrap().burning);
+            let marks = quads(world);
+            assert_eq!(marks.len(), 12);
+            for (x, y) in fires.into_iter().take(3) {
+                let left = (f32::from(x) - f32::from(v.offset_x)).mul_add(v.tile_pitch, v.origin_x).floor();
+                let top = (f32::from(y) - f32::from(v.offset_y)).mul_add(v.tile_pitch, v.origin_y).floor();
+                assert!(marks.iter().any(|q| q[0] == left && q[1] == top));
+            }
+            assert_eq!(press(world, 259, 256), -14);
+            assert!(quads(world).is_empty());
+            assert_eq!(bytes(world), extinguished);
+            let fresh = dm_world_create();
+            assert_eq!(dm_world_restore(fresh, extinguished.as_ptr(), extinguished.len() as i32), 1);
+            assert_eq!(bytes(fresh), extinguished);
+            assert!(quads(fresh).is_empty());
+            assert_eq!((&*fresh).water_radius(), 1);
+            // Step once through native input on each viewport after the save.
+            for ptr in [world, fresh] {
+                choose(ptr, terrain_toolbar::TOOL_STEP);
+                let v = (&*ptr).viewport(W, H).unwrap();
+                let (tx, ty) = (&*ptr).region_origin().unwrap();
+                let px = (i32::from(tx+8)-i32::from(v.offset_x)) as f32 * v.tile_pitch + v.origin_x + v.tile_pitch / 2.;
+                let py = (i32::from(ty+8)-i32::from(v.offset_y)) as f32 * v.tile_pitch + v.origin_y + v.tile_pitch / 2.;
+                assert_eq!(dm_world_tap(ptr, W, H, px, py), 3);
+            }
+            assert_eq!(bytes(world), bytes(fresh));
+            dm_world_destroy(fresh);
             dm_world_destroy(world);
         }
     }
@@ -3273,6 +3405,74 @@ mod tests {
     }
 
     #[test]
+    fn pantheon_urgent_resident_walks_for_a_real_meal_without_reviving_casualties() {
+        use demiurge_core::{civilization::{CivilizationState, hominis::ActionGoal,
+            surface_access::SingleRegionSurface},
+            civilization_snapshot::{self,MAX_WORLD_V4_BYTES}, surface_region::{SurfaceRegion,REGION_SIDE,REGION_TILES},
+            terrain_edits::TerrainEdits,wildlife_grid::WildlifeGrid};
+        const W:i32=588;
+        const H:i32=1174;
+        let (x,y)=(80u16,80u16);
+        let mut terrain=TerrainEdits::new(42);
+        for yy in 64..96 { terrain.paint((64..96).map(|xx|(xx,yy)),Biome::Grass).unwrap(); }
+        let lab=SurfaceRegion::new(&terrain,x,y).unwrap();
+        let wild=WildlifeGrid::new(42,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let mut civ=CivilizationState::new(42);
+        let sid=civ.found_settlement(&SingleRegionSurface::new(42,&lab),x,y,3).unwrap();
+        assert!(civ.polis.get(sid).unwrap().inventory.food > 0);
+        let walker=civ.inhabitants[0].id;
+        let casualty=civ.inhabitants[1].id;
+        let first=&mut civ.inhabitants[0];
+        first.x=x+4; first.y=y; first.hunger=80;
+        let second=&mut civ.inhabitants[1];
+        second.health=1; second.hunger=95;
+        let initial=civilization_snapshot::snapshot(&terrain,&lab,&wild,&civ).unwrap();
+        unsafe {
+            let snap=|w:*mut WorldView| {
+                let mut bytes=vec![0;MAX_WORLD_V4_BYTES];
+                let n=dm_world_snapshot(w,bytes.as_mut_ptr(),bytes.len() as i32);
+                assert!(n>0); bytes.truncate(n as usize); bytes
+            };
+            let open=|bytes:&[u8]| {
+                let w=dm_world_create();
+                assert_eq!(dm_world_restore(w,bytes.as_ptr(),bytes.len() as i32),1);
+                assert_eq!(snap(w),bytes);
+                w
+            };
+            let choose_step=|w| {
+                let p=(0..H).rev().step_by(4).find_map(|py|(0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(terrain_toolbar::TOOL_STEP))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(w,W,H,p.0,p.1),2);
+            };
+            let step=|w:*mut WorldView| {
+                let v=(&*w).viewport(W,H).unwrap();
+                let px=(f32::from(x-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x);
+                let py=(f32::from(y-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y);
+                assert_eq!(dm_world_tap(w,W,H,px,py),3);
+            };
+            let w=open(&initial);
+            choose_step(w); step(w);
+            let after_walk=snap(w);
+            let walked=civilization_snapshot::restore_any(&after_walk).unwrap().civilization.unwrap();
+            let arrived=walked.inhabitants.iter().find(|c|c.id==walker).unwrap();
+            assert_eq!((arrived.x,arrived.y,arrived.goal),(x+3,y,ActionGoal::Eat));
+            assert!(!walked.inhabitants.iter().any(|c|c.id==casualty));
+            assert_eq!(walked.polis.get(sid).unwrap().stats.food_consumed,0);
+            let replay=open(&after_walk);
+            choose_step(replay); step(replay); step(w);
+            let fed=snap(w);
+            assert_eq!(fed,snap(replay));
+            let reopened=civilization_snapshot::restore_any(&fed).unwrap().civilization.unwrap();
+            let fed_citizen=reopened.inhabitants.iter().find(|c|c.id==walker).unwrap();
+            assert_eq!(fed_citizen.hunger,arrived.hunger-42);
+            assert_eq!(reopened.polis.get(sid).unwrap().stats.food_consumed,1);
+            dm_world_destroy(replay); dm_world_destroy(w);
+        }
+    }
+
+    #[test]
     fn pantheon_scene_v2_respects_profiles_critical_ui_atlas_and_daynight() {
         const W: i32 = 1080;
         const H: i32 = 2340;
@@ -3455,6 +3655,75 @@ mod tests {
                 assert_eq!(snapshot(),saved);
             }
             dm_world_destroy(w);
+        }
+    }
+
+    #[test]
+    fn android_settlement_finder_lists_real_labels_and_centers_selected_site_without_save_edits() {
+        use demiurge_core::{civilization::{CivilizationState, surface_access::SingleRegionSurface},
+            civilization_snapshot, surface_region::{SurfaceRegion,REGION_SIDE,REGION_TILES},
+            terrain_edits::TerrainEdits, wildlife_grid::WildlifeGrid};
+        let mut terrain=TerrainEdits::new(4507);
+        for y in 64..96 { terrain.paint((64..96).map(|x|(x,y)),Biome::Forest).unwrap(); }
+        let lab=SurfaceRegion::new(&terrain,80,80).unwrap();
+        let land=SingleRegionSurface::new(4507,&lab);
+        let mut civ=CivilizationState::new(4507);
+        let first=civ.found_settlement(&land,74,74,4).unwrap();
+        let second=civ.found_settlement(&land,86,86,5).unwrap();
+        let wild=WildlifeGrid::new(4507,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let save=civilization_snapshot::snapshot(&terrain,&lab,&wild,&civ).unwrap();
+        unsafe {
+            let view=dm_world_create();
+            let mut labels=[0x55u8;8192];
+            assert_eq!(dm_world_settlement_list(view,labels.as_mut_ptr(),8192),0);
+            assert_eq!(dm_world_focus_settlement(view,first.0),0);
+            let (bx,by)=(0..1174).rev().step_by(4).find_map(|y|(0..588).step_by(4).find_map(|x|
+                (terrain_toolbar::hit(588,1174,x as f32,y as f32)==Some(Some(terrain_toolbar::TOOL_CAMP)))
+                    .then_some((x as f32,y as f32)))).unwrap();
+            assert_eq!(dm_world_tap(view,588,1174,bx,by),2);
+            assert_eq!(dm_world_tap(view,588,1174,294.,587.),3);
+            let legacy=(&*view).snapshot_edits().unwrap();
+            let len=dm_world_settlement_list(view,labels.as_mut_ptr(),8192) as usize;
+            assert!(labels[..len].starts_with(b"0\tCAMP - Population "));
+            assert_eq!(dm_world_focus_settlement(view,0),1);
+            assert!((&*view).camp_inspector_open());
+            assert_eq!((&*view).snapshot_edits().unwrap(),legacy);
+            labels.fill(0x55);
+            assert_eq!(dm_world_restore(view,save.as_ptr(),save.len() as i32),1);
+            assert_eq!(dm_world_settlement_list(view,labels.as_mut_ptr(),1),0);
+            assert_eq!(labels[0],0x55);
+            let n=dm_world_settlement_list(view,labels.as_mut_ptr(),8192) as usize;
+            assert!(n>0);
+            assert_eq!(labels[n],0);
+            let labels=core::str::from_utf8(&labels[..n]).unwrap();
+            let site_a=format!("{}\t{} - Population 4 - (74, 74)",first.0,civ.polis.get(first).unwrap().name.as_str());
+            let site_b=format!("{}\t{} - Population 5 - (86, 86)",second.0,civ.polis.get(second).unwrap().name.as_str());
+            assert_eq!(labels.lines().collect::<Vec<_>>(),[&site_a,&site_b]);
+            assert_eq!(dm_world_zoom(view,2.,294.,587.,588,1174),1);
+            let pitch=(&*view).viewport(588,1174).unwrap().tile_pitch;
+            assert_eq!(dm_world_pan(view,600.,300.,588,1174),1);
+            assert_eq!(dm_world_biome_brush(view,4),4);
+            assert_eq!(dm_world_focus_settlement(view,u32::MAX),0);
+            assert_eq!(dm_world_biome_brush(view,-1),4);
+            assert_eq!(dm_world_focus_settlement(view,second.0),1);
+            assert_eq!(dm_world_biome_brush(view,-1),-1);
+            assert_eq!((&*view).observatory_settlement(),Some(second));
+            assert_eq!((&*view).viewport(588,1174).unwrap().tile_pitch,pitch);
+            for (w,h) in [(588,1174),(2076,2152)] {
+                let projection=(&*view).viewport(w,h).unwrap();
+                let cx=(w as f32/2.-projection.origin_x)/projection.tile_pitch+f32::from(projection.offset_x);
+                let cy=(h as f32/2.-projection.origin_y)/projection.tile_pitch+f32::from(projection.offset_y);
+                assert!((cx-86.).abs()<0.002 && (cy-86.).abs()<0.002);
+                let mut expect=[[0f32;16];720];
+                let n=(&*view).emit_observatory(w,h,&mut expect);
+                let mut q=[[0f32;16];4096]; let mut flags=[0;4096];
+                let used=dm_world_scene_v2(view,w,h,q.as_mut_ptr().cast(),flags.as_mut_ptr(),4096,core::ptr::null_mut());
+                assert!(n>0 && q[..used as usize].ends_with(&expect[..n]));
+            }
+            assert_eq!((&*view).snapshot_edits().unwrap(),save);
+            assert_eq!(dm_world_restore(view,save.as_ptr(),save.len() as i32),1);
+            assert!(!(&*view).observatory_open());
+            dm_world_destroy(view);
         }
     }
 

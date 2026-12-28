@@ -266,4 +266,92 @@ inline bool decode_any(const std::uint8_t* raw, std::size_t size, FrameV2& scrat
     scratch.meta = m;
     return true;
 }
+
+// DMR3 — Operation Apotheosis protocol: sky gradient (`sky_top_argb`, `sky_horizon_argb`),
+// `daylight`, `bg_quads` (up to 2048), `fg_quads` (up to 4096), all 4 texture selectors
+// (`0..=4`), critical UI bit (`1 << 8`), and AION shader FX bits (`9..=16`).
+inline constexpr std::size_t kHeaderBytesV3 = 64;
+inline constexpr unsigned kMaxBgQuadsV3 = 2048;
+inline constexpr unsigned kMaxFgQuadsV3 = 4096;
+inline constexpr std::uint32_t kAionFxMask = 0x0001FE00u; // bits 9..=16
+
+struct MetaV3 {
+    std::uint32_t width, height, cols, rows, bg_quads, fg_quads;
+    float origin_x, origin_y, pitch;
+    std::int32_t sky_top_argb, sky_horizon_argb;
+    float daylight;
+    std::uint64_t tick;
+};
+
+struct FrameV3 {
+    MetaV3 meta{};
+    std::array<std::int16_t, kMaxCells> terrain{};
+    std::array<std::uint8_t, kMaxCells> lights{};
+    std::array<float, kMaxBgQuadsV3 * kFloatLanes> background{};
+    std::array<std::int32_t, kMaxBgQuadsV3> bg_flags{};
+    std::array<float, kMaxFgQuadsV3 * kFloatLanes> foreground{};
+    std::array<std::int32_t, kMaxFgQuadsV3> fg_flags{};
+};
+
+inline constexpr bool valid_flag_v3(std::uint32_t flag) {
+    const std::uint32_t sel = flag & 0xFFu;
+    const std::uint32_t rest = flag & ~(0xFFu | kCriticalForeground | kAionFxMask);
+    return sel <= 4u && rest == 0u;
+}
+
+inline bool valid_quad_v3(const float* q, std::uint32_t flag) {
+    if (!valid_flag_v3(flag) || !(q[0] < q[2]) || !(q[1] < q[3])) return false;
+    for (unsigned i = 0; i < kFloatLanes; ++i) {
+        if (!std::isfinite(q[i])) return false;
+        if (i < 4 ? std::fabs(q[i]) > 131072.f : (q[i] < 0.f || q[i] > 1.f)) return false;
+    }
+    return true;
+}
+
+inline std::size_t byte_count_v3(const MetaV3& m) {
+    if (!m.width || !m.height || m.width > 65536 || m.height > 65536 ||
+        !m.cols || !m.rows || m.cols > kViewSide || m.rows > kViewSide ||
+        m.bg_quads > kMaxBgQuadsV3 || m.fg_quads > kMaxFgQuadsV3 ||
+        !std::isfinite(m.pitch) || m.pitch <= 0.f || m.pitch > 65536.f ||
+        !std::isfinite(m.origin_x) || !std::isfinite(m.origin_y) ||
+        !std::isfinite(m.daylight) || m.daylight < 0.05f || m.daylight > 1.0f) return 0;
+    return kHeaderBytesV3 + std::size_t(m.cols) * m.rows * 3 + std::size_t(m.bg_quads + m.fg_quads) * 68;
+}
+
+inline bool decode_v3(const std::uint8_t* raw, std::size_t size, FrameV3& scratch) {
+    scratch.meta = {};
+    if (!raw || size < kHeaderBytesV3 || std::memcmp(raw, "DMR3", 4) || u32(raw + 4) != size) return false;
+    const MetaV3 m{
+        u32(raw + 8), u32(raw + 12), u32(raw + 16), u32(raw + 20),
+        u32(raw + 24), u32(raw + 28),
+        f32(raw + 32), f32(raw + 36), f32(raw + 40),
+        static_cast<std::int32_t>(u32(raw + 44)),
+        static_cast<std::int32_t>(u32(raw + 48)),
+        f32(raw + 52),
+        std::uint64_t(u32(raw + 56)) | (std::uint64_t(u32(raw + 60)) << 32)
+    };
+    if (byte_count_v3(m) != size) return false;
+    const auto* read = raw + kHeaderBytesV3;
+    for (unsigned i = 0; i < m.cols * m.rows; ++i, read += 3) {
+        if (read[0] >= 240 || read[1] || read[2] > 15) return false;
+        scratch.terrain[i] = read[0];
+        scratch.lights[i] = read[2];
+    }
+    for (unsigned i = 0; i < m.bg_quads; ++i, read += 68) {
+        const auto fl = u32(read + 64);
+        auto* q = scratch.background.data() + i * kFloatLanes;
+        for (unsigned j = 0; j < kFloatLanes; ++j) q[j] = f32(read + j * 4);
+        if (!valid_quad_v3(q, fl)) return false;
+        scratch.bg_flags[i] = static_cast<std::int32_t>(fl);
+    }
+    for (unsigned i = 0; i < m.fg_quads; ++i, read += 68) {
+        const auto fl = u32(read + 64);
+        auto* q = scratch.foreground.data() + i * kFloatLanes;
+        for (unsigned j = 0; j < kFloatLanes; ++j) q[j] = f32(read + j * 4);
+        if (!valid_quad_v3(q, fl)) return false;
+        scratch.fg_flags[i] = static_cast<std::int32_t>(fl);
+    }
+    scratch.meta = m;
+    return true;
+}
 } // namespace demiurge::wire

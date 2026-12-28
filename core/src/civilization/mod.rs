@@ -5,6 +5,7 @@
 //! `DME1`/`DME2`/`DME3` -> `DME4` migration without modifying or breaking existing saves.
 
 pub mod architekton;
+pub mod ascendant;
 pub mod codec;
 pub mod concordia;
 pub mod hominis;

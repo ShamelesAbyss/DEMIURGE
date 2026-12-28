@@ -1,0 +1,458 @@
+{
+  "schema": "demiurge-asset-manifest-v1",
+  "operation": "APOTHEOSIS",
+  "version": "0.2.0-apotheosis",
+  "engine_baseline": {
+    "name": "EIDOLITH",
+    "release": "v0.6.0 AION",
+    "commit": "2fd856309ec4ab59da8cbd4d62896404790d1c62"
+  },
+  "studio_evaluation": {
+    "source": "https://github.com/ShamelesAbyss/Chimera-Foundry",
+    "inspected": true,
+    "notes": "Evaluated Atelier packs (Hero Forge Mireglass Warden, Lanternfen Mechanisms, Living World Eye Reeds, Colossus, Riparian). Selected pure deterministic Rust atlas synthesis for runtime APK shipping to guarantee exact 4-slot Vulkan upload layout, zero duplicated filler, zero license ambiguity, and reproducible SHA-256 verification. Chimera-Foundry motion/gutter/alpha standards (top-left origin, nearest-edge gutters, straight alpha) are followed across all AESTHERA atlases."
+  },
+  "runtime_atlases": [
+    {
+      "id": "terrain_atlas_v2",
+      "binding": "u_terrain_atlas",
+      "selector": 1,
+      "width": 448,
+      "height": 420,
+      "format": "RGBA8888",
+      "bytes": 752640,
+      "generator": "crates/lumen_host/src/terrain_atlas.rs",
+      "contents": "240 slots (24x24 interior + 2px gutter): 16 biomes, organic variants, coastlines, waves, snow drifts, volcanic magma, emissive Aether & Crystal tiles"
+    },
+    {
+      "id": "aesthera_sprite_atlas_v1",
+      "binding": "u_surveyor_atlas",
+      "selector": 2,
+      "width": 2048,
+      "height": 2048,
+      "format": "RGBA8888",
+      "bytes": 16777216,
+      "generator": "crates/lumen_host/src/aesthera_atlas.rs",
+      "contents": "32x32, 48x48, and 64x64 genuine procedural pixel art: 5 tree families x 4 stages, environmental props, ruins, 16 species directional animation frames, expressive multi-frame citizens, 4 culture palettes, complete architecture & 4 64x64 Wonders"
+    },
+    {
+      "id": "sovereign_ui_atlas_v1",
+      "binding": "u_ui_atlas",
+      "selector": 3,
+      "width": 1024,
+      "height": 1024,
+      "format": "RGBA8888",
+      "bytes": 4194304,
+      "generator": "crates/lumen_host/src/sovereign_ui_atlas.rs",
+      "contents": "48 distinct 32x32 god-power icons, 5 category emblems, bronze/gold celestial panel frames, resource glyphs, crisp bitmap typography"
+    },
+    {
+      "id": "celestial_scene_atlas_v1",
+      "binding": "u_scene_atlas",
+      "selector": 4,
+      "width": 512,
+      "height": 512,
+      "format": "RGBA8888",
+      "bytes": 1048576,
+      "generator": "crates/lumen_host/src/celestial_atlas.rs",
+      "contents": "God-power VFX decals, meteors, lightning bolts, tornadoes, tsunamis, Aegis blessings, Blight curses, eclipse corona, Colossus & Herald guardians, cloud shadows, water caustics"
+    }
+  ],
+  "audio": {
+    "id": "euphonia_procedural_synth_v1",
+    "generator": "core/src/euphonia.rs",
+    "sample_rate_hz": 24000,
+    "channels": 2,
+    "format": "PCM16LE",
+    "packaged_bytes": 0,
+    "notes": "100% original real-time procedural synthesis: D Lydian adaptive music, biome ambience, spatial panning, 5-category god-power SFX, UI tones. Zero copyrighted melodies."
+  },
+  "total_gpu_atlas_bytes": 22772736,
+  "packaged_external_media_bytes": 5499069,
+  "generated_source_art": [
+    {
+      "path": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "bytes": 582259,
+      "sha256": "e504112022ef1f120cb6e477eee97dd000108384a89e53e5f5b64055f55c16e8",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "path": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "bytes": 689123,
+      "sha256": "515817dbc461b06fa64d3a3651ab35c28854197324aae5f9f3c494e20f64d873",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "path": "assets/art/demiurge_key_art_banner.jpg",
+      "bytes": 1072299,
+      "sha256": "86761cea44c04e2b10d5b84b473da0d2744b107d64a9bee7dbfe6832a046ad56",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "path": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "bytes": 644849,
+      "sha256": "f48525feb1f69b6254cc8eff5bc51fd8f62b76c426c852f8ae52ed9437ff4191",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "path": "assets/art/demiurge_painterly_ground_sheet.jpg",
+      "bytes": 969977,
+      "sha256": "1ebf6b9c8cf08cdb9823e896a6e31de29b5f382b8afbcaac1d7f0d80cce5bac2",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "path": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "bytes": 710423,
+      "sha256": "4454b101730cb6f2055bbfe784be940672dc197e711850d2b1c3bcd44c1a1d56",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    }
+  ],
+  "baked_sprites": [
+    {
+      "id": "walled_citadel",
+      "path": "assets/art/sprites/walled_citadel.png",
+      "width": 236,
+      "height": 254,
+      "bytes": 111468,
+      "sha256": "01da7b84bd1c8b682864e734d21bc8b756523c64278cc0571189daac023cb7c6",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "cliff_castle",
+      "path": "assets/art/sprites/cliff_castle.png",
+      "width": 243,
+      "height": 281,
+      "bytes": 126906,
+      "sha256": "ba01356713f9ca93727f77808b36bf45088908ddf321c14274ec3dc095c4d412",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "terracotta_cottage",
+      "path": "assets/art/sprites/terracotta_cottage.png",
+      "width": 243,
+      "height": 211,
+      "bytes": 101065,
+      "sha256": "a9448ebd59d51431573c9a5e09c4bb8ee82539d6dcfc407916cc6934efa1da92",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "cobalt_cottage",
+      "path": "assets/art/sprites/cobalt_cottage.png",
+      "width": 236,
+      "height": 251,
+      "bytes": 111463,
+      "sha256": "2bf0fadbd2bc9856b23b3db5a9b218f0c72224a9928b8de3f76e2fa9a25560c1",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "stone_bridge",
+      "path": "assets/art/sprites/stone_bridge.png",
+      "width": 241,
+      "height": 174,
+      "bytes": 78724,
+      "sha256": "82f7182fe3979144f8a69eb0fa7f4de4a800b6249cc9098e80f3b97e4f9e5456",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "marble_ruins",
+      "path": "assets/art/sprites/marble_ruins.png",
+      "width": 243,
+      "height": 234,
+      "bytes": 110853,
+      "sha256": "c98982ac2a5cbdd75852d5c12079c814b197a80f3bc2c37eecaf8c1d605e1166",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "watchtower",
+      "path": "assets/art/sprites/watchtower.png",
+      "width": 180,
+      "height": 311,
+      "bytes": 100061,
+      "sha256": "8f564f4f4a528e9e3aafda2a70fb7693c6e3e18a256f14a42c72cfbabc897065",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "sun_spire_wonder",
+      "path": "assets/art/sprites/sun_spire_wonder.png",
+      "width": 190,
+      "height": 336,
+      "bytes": 119938,
+      "sha256": "02200a93bec224c9f37b0adb08b1555136f17819ae4dcb7a16cdd797d831465f",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "oak_grove",
+      "path": "assets/art/sprites/oak_grove.png",
+      "width": 304,
+      "height": 284,
+      "bytes": 162890,
+      "sha256": "0c5b343b9d4c1ed40309b641c0ed9369fc7d74951a59b7b8d33a7f94b18deae5",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "alpine_spruce",
+      "path": "assets/art/sprites/alpine_spruce.png",
+      "width": 296,
+      "height": 302,
+      "bytes": 163207,
+      "sha256": "dc5a0a3c485bfb6fa5efb4d9f2ed359b6e3c0c8d0926f0e6791791d71b1a04b6",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "snow_peaks",
+      "path": "assets/art/sprites/snow_peaks.png",
+      "width": 320,
+      "height": 275,
+      "bytes": 142109,
+      "sha256": "6a666e38907d0f38d99a8db65114bd88404b5d8019d4a4e8d74f8b272bddca12",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "cliff_waterfall",
+      "path": "assets/art/sprites/cliff_waterfall.png",
+      "width": 299,
+      "height": 270,
+      "bytes": 151290,
+      "sha256": "3178407cf4684a61ada7316ae8eeda455fa7cbbbb36b745d684e8c8c21bc2a88",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "marble_obelisk",
+      "path": "assets/art/sprites/marble_obelisk.png",
+      "width": 300,
+      "height": 297,
+      "bytes": 151373,
+      "sha256": "1ba12b2618f10c7a654f2f85ed43ec5c0489e2698505d8d1dd3e87ca196e385f",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "meadow_flowers",
+      "path": "assets/art/sprites/meadow_flowers.png",
+      "width": 320,
+      "height": 220,
+      "bytes": 144699,
+      "sha256": "ea372ef5092f0fba0dc9f0b5dfe474840c94fb9cad5a1d5b1faffcd621314b0e",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "aether_crystal",
+      "path": "assets/art/sprites/aether_crystal.png",
+      "width": 320,
+      "height": 296,
+      "bytes": 152434,
+      "sha256": "12bc9aa4b5b651f4f448dff201c1338812b3a2fd879eba9220bcf157c88453ab",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "river_willow",
+      "path": "assets/art/sprites/river_willow.png",
+      "width": 304,
+      "height": 291,
+      "bytes": 164230,
+      "sha256": "063989226bdbb13278cc4e1e78ee679f576c1865195c15ad356af8be884abee5",
+      "source_sheet": "assets/art/demiurge_flora_terrain_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "stone_colossus",
+      "path": "assets/art/sprites/stone_colossus.png",
+      "width": 282,
+      "height": 310,
+      "bytes": 172365,
+      "sha256": "31605232a8482718cd5eced45dee143d876354571aa49fabd2defe3cd941c55d",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "horned_titan",
+      "path": "assets/art/sprites/horned_titan.png",
+      "width": 280,
+      "height": 302,
+      "bytes": 157316,
+      "sha256": "7dd172bb455c945f2fc1f32c4c2759ccfc020af36a8894536e7217f8ce62063c",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "crimson_drake",
+      "path": "assets/art/sprites/crimson_drake.png",
+      "width": 324,
+      "height": 307,
+      "bytes": 174032,
+      "sha256": "c8e73395d17d4beb97c326b0a350ce9fb3cbe13ebcd4f17e2e6508828b5e4b0d",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "sapphire_wyvern",
+      "path": "assets/art/sprites/sapphire_wyvern.png",
+      "width": 303,
+      "height": 294,
+      "bytes": 166818,
+      "sha256": "a933345979da13ac0b2481aa79c19bbd8603d442660315a834707d0de3ec3a96",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "tundra_mammoth",
+      "path": "assets/art/sprites/tundra_mammoth.png",
+      "width": 297,
+      "height": 264,
+      "bytes": 149510,
+      "sha256": "a83791ada5dc9615bf819f9776a35373a1ae329593537bc7934fa791cabbbaf5",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "canopy_stag",
+      "path": "assets/art/sprites/canopy_stag.png",
+      "width": 287,
+      "height": 296,
+      "bytes": 118251,
+      "sha256": "abba54e7de1fd578de56e0ba92955ba5eb659eed87a8f64b23dcc08804a08d35",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "dusk_prowler",
+      "path": "assets/art/sprites/dusk_prowler.png",
+      "width": 319,
+      "height": 208,
+      "bytes": 95998,
+      "sha256": "614ae07c37ab3725578b4594a59a7d3d50af6655c4e55549a82211825b4c0bdc",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "villagers",
+      "path": "assets/art/sprites/villagers.png",
+      "width": 259,
+      "height": 194,
+      "bytes": 90339,
+      "sha256": "7a06a5af5fbb29e35046afb9512fc9e7627746a77e019b26c56629ce334d55bd",
+      "source_sheet": "assets/art/demiurge_mythic_fauna_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "farmstead",
+      "path": "assets/art/sprites/farmstead.png",
+      "width": 309,
+      "height": 250,
+      "bytes": 155500,
+      "sha256": "9b44f8666ba773d4b9cf39c0b5fe24fdab330dd788b3b300cee0fab4520a119d",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "watermill",
+      "path": "assets/art/sprites/watermill.png",
+      "width": 321,
+      "height": 271,
+      "bytes": 163787,
+      "sha256": "a52e396f068c1263f0d7e732936369bc95694f56b233a945d0d223d6a196bba5",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "market_square",
+      "path": "assets/art/sprites/market_square.png",
+      "width": 317,
+      "height": 204,
+      "bytes": 138795,
+      "sha256": "00928d580909f623f1189ac6139b054952427b947ff748bd2f44fb87c34d30f0",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "harbor_pier",
+      "path": "assets/art/sprites/harbor_pier.png",
+      "width": 299,
+      "height": 232,
+      "bytes": 126657,
+      "sha256": "efc902cc1d70e631ca9ac8d9f2b6662e885f66fe92d9575e1699d9386e678916",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "gatehouse",
+      "path": "assets/art/sprites/gatehouse.png",
+      "width": 293,
+      "height": 312,
+      "bytes": 168731,
+      "sha256": "0f6356745ab1d78306ddb967dcad882ffa44fc49354fbf92ef84b54a8b4f0593",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "aether_sanctum",
+      "path": "assets/art/sprites/aether_sanctum.png",
+      "width": 276,
+      "height": 299,
+      "bytes": 161683,
+      "sha256": "99b69d9bdf5049e203a078f7de24f29792988f4a85a961dfd171e1bf049a9789",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "aqueduct",
+      "path": "assets/art/sprites/aqueduct.png",
+      "width": 302,
+      "height": 284,
+      "bytes": 164019,
+      "sha256": "71525d76ec167e4ca319801c706b22f4ed20a03d80658491c3dc10d68a8f8fc7",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    },
+    {
+      "id": "blacksmith",
+      "path": "assets/art/sprites/blacksmith.png",
+      "width": 302,
+      "height": 314,
+      "bytes": 164646,
+      "sha256": "f3f63faa2fc91b1821892e84273ea59e42f4ed12422144ece02caa13591238d7",
+      "source_sheet": "assets/art/demiurge_settlement_life_sheet.jpg",
+      "origin": "Original DEMIURGE AESTHERA III painterly studio art"
+    }
+  ],
+  "runtime_gpu_atlases": [
+    {
+      "id": "aesthera_painterly_2048",
+      "path": "assets/runtime/aesthera_painterly_2048.png",
+      "width": 2048,
+      "height": 2048,
+      "bytes": 4097271,
+      "sha256": "488bdb2c893b82bcce6af53839beeb08cc62f164274f46c1479c921d578aa683",
+      "vulkan_slot": "u_surveyor_atlas (slot 1; legacy 512x512 preserved)"
+    },
+    {
+      "id": "terrain_painterly_448",
+      "path": "assets/runtime/terrain_painterly_448.png",
+      "width": 448,
+      "height": 420,
+      "bytes": 320303,
+      "sha256": "a108b6f76271c4e3f3f51c24157e0bd497bd1593de34b84f9bac9ed937618246",
+      "vulkan_slot": "u_terrain_atlas (slot 0; 16x15 24x24 tiles + 2px gutters)"
+    },
+    {
+      "id": "aesthera_painterly_manifest",
+      "path": "assets/runtime/aesthera_painterly_manifest.json",
+      "bytes": 9196,
+      "sha256": "9d6cb55d641d0133d94ca4d7a4b2be2bf2dfb97dac9f2c0d366d1f675ce54473"
+    }
+  ]
+}

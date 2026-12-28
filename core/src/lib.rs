@@ -1,12 +1,20 @@
 #![forbid(unsafe_code)]
 //! Authoritative deterministic terrain. Independent of Android UI and frame cadence.
 
+pub mod anthropos;
+pub mod asset_manifest;
 pub mod backup_inspection;
 pub mod biome_field;
+pub mod biosphere;
 pub mod brush_mask;
 pub mod civilization;
 pub mod civilization_snapshot;
+pub mod cosmogenesis;
+pub mod divinity;
+pub mod engine_bridge;
+pub mod euphonia;
 pub mod lab_snapshot;
+pub mod omnisphere;
 pub mod settlement;
 pub mod settlement_snapshot;
 pub mod sim_clock;
@@ -19,7 +27,7 @@ pub use snapshot::SnapshotError;
 
 pub const WADE_MAX: u8 = 4;
 pub const MAX_WATER: u8 = 120;
-pub const ENGINE_REVISION: &str = "df648a1e032a4903f7773ceb5f142f5d1baca695";
+pub const ENGINE_REVISION: &str = "2fd856309ec4ab59da8cbd4d62896404790d1c62";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {

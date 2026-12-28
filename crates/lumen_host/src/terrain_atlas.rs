@@ -8,6 +8,9 @@ const INTERIOR: usize = 24;
 const GUTTER: usize = 2;
 // 32–40 biome material, 41–43 reactions, 48–57 fauna, 60–61 camp.
 const GRASS_BASE_ID: i16 = 35;
+const SNOW_BASE_ID: i16 = 39;
+// Below AION's 144–191 full-bright range; display only.
+const SNOW_DISPLAY_IDS: [i16; 3] = [107, 108, 109];
 // Decorative meadow pigments, not additional simulation terrain.
 pub(crate) const MEADOW_DISPLAY_IDS: [i16; 3] = [104, 105, 106];
 pub const FOREST_BASE_ID: i16 = 36;
@@ -64,13 +67,19 @@ pub(crate) fn apply_terrain_display_variants(seed: u64, x: u16, y: u16, cols: u1
     debug_assert!(cols > 0);
     let width = usize::from(cols);
     for (i,id) in ids.iter_mut().enumerate() {
-        if !matches!(*id, GRASS_BASE_ID | FOREST_BASE_ID | HILLS_BASE_ID | ASH_ID | FIRE_ID) { continue; }
+        if !matches!(*id, GRASS_BASE_ID | FOREST_BASE_ID | HILLS_BASE_ID | SNOW_BASE_ID | ASH_ID | FIRE_ID) { continue; }
         let x = u32::from(x) + (i % width) as u32;
         let y = u32::from(y) + (i / width) as u32;
         if *id == FOREST_BASE_ID {
             *id = forest_display_id(seed,x,y);
         } else if *id == GRASS_BASE_ID {
             *id = meadow_display_id(seed,x as usize,y as usize);
+        } else if *id == SNOW_BASE_ID {
+            let salt = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(9) ^ 0x54a3_1e97;
+            let choice = usize::from(hash(x as usize, y as usize, salt) >> 6);
+            if choice > 0 {
+                *id = SNOW_DISPLAY_IDS[choice - 1];
+            }
         } else if *id == FIRE_ID {
             let salt = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(17) ^ 0x99c2_b4ef;
             *id = FIRE_DISPLAY_IDS[usize::from(hash(x as usize,y as usize,salt) >> 6)];
@@ -399,6 +408,54 @@ fn wind_snow(x: usize,y: usize) -> Color {
     if granular > 205 && line==1 { blend(base,[255,252,236],48) } else { base }
 }
 
+/// Ice shelves, wind-carved bowls and slate protrusions interrupt the base
+/// drift without an extra draw or a change to the snow biome. Feather all
+/// three shapes into the exact original two-pixel seam rings.
+fn snow_drift(x: usize, y: usize, variant: usize) -> Color {
+    let base = wind_snow(x, y);
+    let edge = x.min(y).min(INTERIOR - 1 - x).min(INTERIOR - 1 - y);
+    if edge < 2 {
+        return base;
+    }
+    let (dx, dy) = (x as i32 - [11, 11, 13][variant], y as i32 - [12, 13, 11][variant]);
+    let grain = field(x, y, 4, 0x7855 + variant as u32 * 37);
+    let (color, weight) = match variant {
+        0 => {
+            // A broad crescent with a shaded lee and an illuminated lip.
+            let d = dy + dx * dx / 13 - dx / 5;
+            let taper = (10 - dx.abs()).max(0) * 19;
+            match d {
+                -3..=-1 => ([248, 247, 229], taper / 2),
+                0..=1 => ([108, 155, 185], taper * 4 / 5),
+                2..=4 => ([139, 178, 201], taper / 2),
+                _ => (base, 0),
+            }
+        }
+        1 => {
+            // Shallow exposed blue ice under the shelter of a snowbank.
+            let cross = dy + dx / 4;
+            let valley = (142 - 2 * dx * dx - 8 * cross * cross + (grain - 128) / 4).max(0);
+            let glass = blend([88, 141, 169], [155, 204, 220], 90 + grain / 2);
+            (glass, valley)
+        }
+        _ => {
+            // A slender dark ridge interrupted by two snow-covered shoulders.
+            let cross = dx + dy / 2;
+            let profile = (6 - cross.abs()).max(0) * (8 - dy.abs()).max(0);
+            let tone = if cross < -1 { [121, 149, 158] } else { [69, 92, 116] };
+            (tone, (profile * 4 + (grain - 128) / 6).clamp(0, 180))
+        }
+    };
+    let blend_gate = [0, 0, 45, 98, 157, 255][edge.min(5)];
+    let offset = [(3, 0), (4, 2), (0, 4)][variant];
+    let base = blend(
+        base,
+        wind_snow((x + offset.0) % INTERIOR, (y + offset.1) % INTERIOR),
+        blend_gate * 3 / 4,
+    );
+    blend(base, color, weight.min(blend_gate))
+}
+
 fn ember_plates(x: usize,y: usize) -> Color {
     // Cut the periodic field through quiet facets rather than a bright line.
     let (x,y) = ((x + 4) % INTERIOR,(y + 20) % INTERIOR);
@@ -494,7 +551,8 @@ pub fn compose_terrain_atlas(rgba: &mut [u8]) -> bool {
     let saplings = FOREST_SAPLING_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Forest,s,true));
     let terraces = HILL_VARIANT_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Hills,s+1,false));
     let meadows = MEADOW_DISPLAY_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Grass,s+1,false));
-    for (id, terrain, variant, sapling) in originals.chain(variants).chain(saplings).chain(terraces).chain(meadows) {
+    let snow = SNOW_DISPLAY_IDS.into_iter().enumerate().map(|(s,id)| (id as usize,Terrain::Snow,s+1,false));
+    for (id, terrain, variant, sapling) in originals.chain(variants).chain(saplings).chain(terraces).chain(meadows).chain(snow) {
         let ox = (id % COLUMNS) * STRIDE;
         let oy = (id / COLUMNS) * STRIDE;
         for ay in 0..STRIDE {
@@ -503,6 +561,7 @@ pub fn compose_terrain_atlas(rgba: &mut [u8]) -> bool {
                 let x = ax.saturating_sub(GUTTER).min(INTERIOR - 1);
                 let [r, g, b] = if sapling { forest_sapling(x,y,variant) }
                     else if variant == 0 { pixel(terrain,x,y) }
+                    else if matches!(terrain,Terrain::Snow) { snow_drift(x,y,variant-1) }
                     else if matches!(terrain,Terrain::Grass) { meadow_variant(x,y,variant-1) }
                     else if matches!(terrain,Terrain::Hills) { highland_variant(x,y,variant-1) }
                     else { forest_variant(x,y,variant) };
@@ -636,10 +695,38 @@ mod tests {
             assert_eq!(a[(row+2)*12+2..(row+3)*12],b[row*10..(row+1)*10]);
         }
         for id in HILL_DISPLAY_IDS { assert!(a.contains(&id)); }
-        let mut unaffected = [32,33,34,38,39,40,43,62,69];
+        let mut unaffected = [32,33,34,38,40,43,62,69];
         let old = unaffected;
         apply_terrain_display_variants(4507,124,118,12,&mut unaffected);
         assert_eq!(unaffected,old);
+    }
+
+    #[test]
+    fn snow_drift_styles_are_distinct_edge_matched_and_world_locked() {
+        let mut wide = [SNOW_BASE_ID; 12 * 8];
+        let mut cropped = [SNOW_BASE_ID; 8 * 5];
+        apply_terrain_display_variants(4507, 111, 39, 12, &mut wide);
+        apply_terrain_display_variants(4507, 113, 41, 8, &mut cropped);
+        for row in 0..5 {
+            assert_eq!(&wide[(row + 2) * 12 + 2..(row + 2) * 12 + 10], &cropped[row * 8..row * 8 + 8]);
+        }
+        let page = atlas();
+        for (k, id) in SNOW_DISPLAY_IDS.into_iter().enumerate() {
+            assert!(wide.contains(&id));
+            assert!(!(144..=191).contains(&id));
+            let mut changed = 0;
+            for y in 0..STRIDE {
+                for x in 0..STRIDE {
+                    let base = tile_sample(&page, SNOW_BASE_ID, x, y);
+                    let current = tile_sample(&page, id, x, y);
+                    if x.min(y).min(STRIDE - 1 - x).min(STRIDE - 1 - y) < GUTTER + 2 {
+                        assert_eq!(current, base);
+                    }
+                    changed += usize::from(current != base);
+                }
+            }
+            assert!(changed > 55, "snow variant {k} must have its own visible shape");
+        }
     }
 
     #[test]
@@ -652,7 +739,7 @@ mod tests {
             for x in 0..WIDTH {
                 let id = ((y / STRIDE) * COLUMNS + x / STRIDE) as i16;
                 let value = rgba_at(&out, x, y);
-                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) || FOREST_SAPLING_IDS.contains(&id) || HILL_VARIANT_IDS.contains(&id) || MEADOW_DISPLAY_IDS.contains(&id) {
+                if (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).contains(&id) || FOREST_VARIANT_IDS.contains(&id) || FOREST_SAPLING_IDS.contains(&id) || HILL_VARIANT_IDS.contains(&id) || MEADOW_DISPLAY_IDS.contains(&id) || SNOW_DISPLAY_IDS.contains(&id) {
                     assert_eq!(value[3], 255);
                 } else {
                     assert_eq!(value, rgba_at(&initial, x, y));
@@ -664,7 +751,7 @@ mod tests {
     #[test]
     fn gutters_match_all_edges_and_corners() {
         let out = atlas();
-        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS).chain(FOREST_SAPLING_IDS).chain(HILL_VARIANT_IDS).chain(MEADOW_DISPLAY_IDS) {
+        for id in (TERRAIN_ATLAS_FIRST_ID..=TERRAIN_ATLAS_LAST_ID).chain(FOREST_VARIANT_IDS).chain(FOREST_SAPLING_IDS).chain(HILL_VARIANT_IDS).chain(MEADOW_DISPLAY_IDS).chain(SNOW_DISPLAY_IDS) {
             for y in 0..STRIDE {
                 for x in 0..STRIDE {
                     assert_eq!(
