@@ -26,6 +26,8 @@ void dm_world_destroy(DmWorld*);
 std::int32_t dm_world_pan(DmWorld*, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_zoom(DmWorld*, float, float, float, std::int32_t, std::int32_t);
 std::int32_t dm_world_frame(DmWorld*, std::int32_t, std::int32_t, DmWorldPacket*);
+std::int32_t dm_world_settlement_list(const DmWorld*, std::uint8_t*, std::int32_t);
+std::int32_t dm_world_focus_settlement(DmWorld*, std::uint32_t);
 std::int32_t dm_world_center_lab(DmWorld*, std::int32_t);
 std::int32_t dm_world_tap(DmWorld*, std::int32_t, std::int32_t, float, float);
 std::int32_t dm_world_biome_brush(DmWorld*, std::int32_t);
@@ -110,6 +112,17 @@ public:
             if (!dm_world_set_daynight(world_, action - 4)) return -1;
         } else return -1;
         return dm_world_visual_settings(world_);
+    }
+
+    jstring settlementList(JNIEnv* env) const {
+        // 64 settlements, bounded ASCII names and numeric fields.
+        std::array<std::uint8_t, 8192> rows{};
+        const auto len = dm_world_settlement_list(world_, rows.data(), static_cast<std::int32_t>(rows.size()));
+        return len > 0 ? env->NewStringUTF(reinterpret_cast<const char*>(rows.data())) : nullptr;
+    }
+    bool focusSettlement(jlong id) {
+        return id >= 0 && id <= 0xffffffffLL
+            && dm_world_focus_settlement(world_, static_cast<std::uint32_t>(id)) != 0;
     }
 
     bool centerLab(bool apply) { return dm_world_center_lab(world_, apply ? 1 : 0) != 0; }
@@ -474,6 +487,28 @@ Java_com_shamelessabyss_demiurge_DemiurgeActivity_visualSettings(
     }
     auto* host = from_handle(handle);
     return host ? host->world.visualSettings(action) : -1;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_settlementList(
+    JNIEnv* env, jclass, jlong handle, jboolean isolated) {
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        return host ? host->world.settlementList(env) : nullptr;
+    }
+    auto* host = from_handle(handle);
+    return host ? host->world.settlementList(env) : nullptr;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_shamelessabyss_demiurge_DemiurgeActivity_focusSettlement(
+    JNIEnv*, jclass, jlong handle, jboolean isolated, jlong id) {
+    if (isolated != JNI_FALSE) {
+        auto* host = from_handle<IsolatedWorld>(handle);
+        return host && host->world.focusSettlement(id) ? JNI_TRUE : JNI_FALSE;
+    }
+    auto* host = from_handle(handle);
+    return host && host->world.focusSettlement(id) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

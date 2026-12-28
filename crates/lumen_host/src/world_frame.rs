@@ -376,6 +376,29 @@ impl WorldView {
         true
     }
 
+    pub(crate) fn legacy_camp_finder_row(&self) -> Option<((u16,u16),u8)> {
+        self.camp.as_ref().map(|camp|(camp.site(),camp.population()))
+    }
+
+    pub(crate) fn focus_settlement(&mut self, id: SettlementId) -> bool {
+        // Zero is reserved for the old single-camp format; real civilization IDs start at one.
+        let site = if id.0 == 0 {
+            self.legacy_camp_finder_row().map(|row| row.0)
+        } else {
+            self.civilization.as_ref().and_then(|c| c.polis.get(id)).map(|s| s.site)
+        };
+        let Some(site) = site else { return false; };
+        if !self.camera.recenter(site.0,site.1) { return false; }
+        self.select_tool(0); // disarm any active terrain/weather brush
+        self.observatory_settlement = (id.0 != 0).then_some(id);
+        self.observatory_citizen = None;
+        self.observatory_tab = ObservatoryTab::Overview;
+        self.camp_inspector_open = id.0 == 0;
+        self.wildlife_inspection = None;
+        self.terrain_survey = None;
+        true
+    }
+
     pub(crate) fn observatory_open(&self) -> bool {
         self.observatory_settlement.is_some() || self.observatory_citizen.is_some()
     }

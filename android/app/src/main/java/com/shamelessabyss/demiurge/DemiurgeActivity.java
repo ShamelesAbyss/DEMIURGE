@@ -85,6 +85,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     private static native int biomeBrush(long host, boolean isolated, int request);
     private static native int biomeBrushShape(long host, boolean isolated, int request);
     private static native int visualSettings(long host, boolean isolated, int action);
+    private static native String settlementList(long host, boolean isolated);
+    private static native boolean focusSettlement(long host, boolean isolated, long id);
     private static native boolean centerLab(long host, boolean isolated, boolean apply);
     private static native int selectClockRate(long host, boolean isolated, int request);
     private static native long prepareWorldRestore(byte[] payload);
@@ -653,16 +655,17 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         final long session = saveSession;
         final boolean hasLab = centerLab(owner, isolated, false);
         final String[] labels = hasLab
-                ? new String[] {"Visual settings", "Lab speed", "Center Lab", "Controls guide"}
-                : new String[] {"Visual settings", "Lab speed", "Controls guide"};
+                ? new String[] {"Find a settlement", "Visual settings", "Lab speed", "Center Lab", "Controls guide"}
+                : new String[] {"Find a settlement", "Visual settings", "Lab speed", "Controls guide"};
         catalogDialog = new AlertDialog.Builder(this).setTitle("World controls")
                 .setItems(labels, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (catalogDialog != dialog || !canShowWorldCatalog()
                                 || host != owner || saveSession != session) return;
-                        if (which == 0) openVisualSettings();
-                        else if (which == 1) openLabSpeed();
-                        else if (hasLab && which == 2) {
+                        if (which == 0) openSettlementFinder();
+                        else if (which == 1) openVisualSettings();
+                        else if (which == 2) openLabSpeed();
+                        else if (hasLab && which == 3) {
                             if (centerLab(owner, isolated, true)) finishViewChange(dialog);
                         } else {
                             catalogDialog = new AlertDialog.Builder(DemiurgeActivity.this)
@@ -670,6 +673,36 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                                     .setMessage(WorldBackupInspector.editorControlsGuide())
                                     .setPositiveButton("Close", null).show();
                         }
+                    }
+                }).setNegativeButton("Close", null).show();
+    }
+
+    private void openSettlementFinder() {
+        final long owner = host;
+        final long session = saveSession;
+        final String current = settlementList(owner, isolated);
+        if (current == null || current.isEmpty()) {
+            catalogDialog = new AlertDialog.Builder(this).setTitle("Find a settlement")
+                    .setMessage("No camps or settlements to inspect in this world.")
+                    .setPositiveButton("Close", null).show();
+            return;
+        }
+        final String[] labels = current.split("\n");
+        final long[] ids = new long[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            int sep = labels[i].indexOf('\t');
+            if (sep < 1) return;
+            try { ids[i] = Long.parseLong(labels[i].substring(0, sep)); }
+            catch (NumberFormatException invalid) { return; }
+            labels[i] = labels[i].substring(sep + 1);
+        }
+        catalogDialog = new AlertDialog.Builder(this).setTitle("Find a settlement")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (catalogDialog != dialog || !canShowWorldCatalog()
+                                || host != owner || saveSession != session
+                                || which < 0 || which >= ids.length) return;
+                        if (focusSettlement(owner, isolated, ids[which])) finishViewChange(dialog);
                     }
                 }).setNegativeButton("Close", null).show();
     }
