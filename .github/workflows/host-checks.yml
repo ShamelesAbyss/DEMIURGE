@@ -25,6 +25,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Fetch pinned Rust dependencies
+        run: cargo +1.100.1 fetch --locked
       - name: Run offline Rust tests
         run: |
           cargo +1.100.1 test --locked --offline --workspace
