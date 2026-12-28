@@ -1,55 +1,69 @@
 <p align="center">
-  <img src="docs/media/genesis-ascendant.svg" alt="DEMIURGE · Genesis Ascendant — an original god sandbox" width="960">
+  <img src="docs/media/branding/apotheosis-banner.gif" width="960" alt="DEMIURGE: Apotheosis — The Ascension of Worlds. A sunlit realm of rivers, mountain keeps, and a walled citadel.">
 </p>
 
-# DEMIURGE
-
-**Shape a world. See what lives.**
-
-DEMIURGE is an original god sandbox for Android. Shape the terrain, put life into it, and see how water, fire, wildlife, and settlements respond. Rust owns the simulation and EIDOLITH draws the world through native Vulkan. The current signed Android release uses **EIDOLITH v0.6.0 AION** for its Vulkan renderer.
-
-## Download Pantheon v0.0.3
-
-> **Apotheosis · Android candidate (code 48):** Open **Apotheosis** from the main screen or **World Files** to create a separate seeded painterly realm. Tap to cast, drag to pan, pinch to zoom, and use **Play** or **Step** to run the world. Its DME5 save is separate from existing Pantheon worlds. The asset gallery below is studio art, not Android gameplay. [Handoff and verification](docs/APOTHEOSIS_HANDOFF.md) · [Visual Bible](docs/AESTHERA_VISUAL_BIBLE.md) · [Asset Manifest](docs/ASSET_MANIFEST.md).
->
-> <p align="center"><img src="docs/media/apotheosis/00_demiurge_painterly_hero_vista.png" width="840" alt="DEMIURGE AESTHERA III sunlit painterly living-world diorama — CPU-composited studio preview from 32 baked sprites and 8 gouache terrain swatches"><br><sub>AESTHERA III painterly diorama (CPU-composited studio preview; on-device Pixel 10 Pro Fold Vulkan <b>UNMEASURED</b>). Also see <a href="docs/media/apotheosis/01_before_pantheon_vs_after_painterly.png">Before vs After</a> · <a href="docs/media/apotheosis/02_painterly_lighting_moods.png">Lighting Moods</a> · <a href="docs/media/apotheosis/03_painterly_powers_and_weather.png">Powers &amp; Weather</a> · <a href="docs/media/apotheosis/04_painterly_atlas_2048_preview.png">2048² GPU Atlas</a>.</sub></p>
-
-[**Download the signed Android ARM64 APK**](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.3/DEMIURGE-Pantheon-code46-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.3) · [Previous AION release](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.2)
-
-- **Build:** `0.1.44-pantheon` (Android code 46) · [Released source](https://github.com/ShamelesAbyss/DEMIURGE/commit/03a5db9c71f3507c78fd4c589a0747768b7b52f5)
-- **APK SHA-256:** `6e1dd8029055239deef29ccd73fe4a013763f6058b78dadca126dc0f2195d7fb`
-- **Verification:** 251 Rust tests, archived AION save migration, unsigned ARM64 packaging, production signing continuity and public APK checksum. Physical Android/Fold testing is still unverified.
-- **Upgrade:** Back up your AION world first and install over the existing app. Keep the old copy separately; worlds migrated to Pantheon's DME4 cannot reopen in AION.
-
-## Start playing
-
-| Try this | What happens |
-| :--- | :--- |
-| **Pan, zoom, and paint** | Shape a seeded **512 × 512** map with water, forest, and lava. |
-| **Start the Surface Lab** | Choose **Step** and tap the map to start a **32 × 32** local simulation. Use **Rain**, **Ignite**, and the time controls to see how it reacts. |
-| **Place wildlife and found a camp** | Place grazers or prowlers. Inspect a camp’s residents, shelters, food, wood, and current conditions. |
-| **Protect your world** | **Backup** exports the current world. **Inspect Backup** validates and describes a selected file without loading it or replacing the active world. |
+<h1 align="center">DEMIURGE</h1>
+<p align="center"><strong>Raise the land. Let the world answer.</strong><br>
+An original god sandbox for Android, built in Rust and rendered natively in Vulkan by EIDOLITH AION.</p>
 
 <p align="center">
-  <img src="docs/media/first-life-android-camp.png" width="280" alt="Actual DEMIURGE v0.0.1 Android gameplay showing a new camp, two inhabitants in the population counter, wildlife, lava tiles and the game toolbar">
-  <br><sub>First Life v0.0.1 on the hosted Android 15 test device. Actual game output, not a mockup.</sub>
+  <a href="https://github.com/ShamelesAbyss/DEMIURGE/releases/latest"><strong>Get the latest signed APK</strong></a> &nbsp;·&nbsp;
+  <a href="docs/APOTHEOSIS_HANDOFF.md">Technical handoff</a> &nbsp;·&nbsp;
+  <a href="docs/AESTHERA_VISUAL_BIBLE.md">Art direction</a> &nbsp;·&nbsp;
+  <a href="docs/media/branding/apotheosis-banner.jpg">Still banner</a>
 </p>
 
-**First Life v0.0.1 archive.** [ARM64 APK](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.1/DEMIURGE-v0.0.1-First-Life-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1) · [SHA-256](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.1/DEMIURGE-v0.0.1-First-Life-SHA256.txt). The historical LEVIATHAN APK installed and rendered on hosted Android 15 using SwiftShader Vulkan. Lava edits survived Home and a cold reopen; Rain changed the terrain; a camp could be founded; and a backup exported through Android’s picker opened read-only. Physical Fold transition behavior, GPU performance, battery, and sustained frame rate have not been qualified.
+## Apotheosis · The Ascension of Worlds
 
-**First Life limits.** The 32 × 32 Surface Lab is the active simulation, not the whole editable map. First Life does not have world import, multiple persistent settlements, kingdoms, neural inhabitants, or a finished world-management menu. The **Wet Glints** renderer path is for static markers, not animated rain.
+Start with a seed. Cut a river through a valley, call rain, bring in wildlife, or watch fire redraw the edge of a forest. Apotheosis gives that experiment its own playable Android realm, built around painterly terrain and sprites placed from live world state rather than a fixed illustration.
 
-## Genesis Ascendant
-
-The goal is a world that keeps changing when you look away, with a visual identity of its own and inhabitants whose decisions can alter the course of a settlement.
-
-| Workstream | Direction |
+| What to try | Where to find it |
 | :--- | :--- |
-| **Omnisphere · World-scale simulation** | Persistent regions, cross-chunk water and migration, and deterministic updates off-camera. Larger maps and populations earn their place through benchmarks. |
-| **Anthropos · The Awakening of Minds** | Distinct inhabitants with local senses, needs, memory, and compact, adaptive neural controllers written in Rust. The planned **Neural Observatory** will show their actual activations and decisions. Deterministic game rules still own movement, resources, and saves. |
-| **Aesthera · Procedural art** | Less repetitive forests, distinct ash and basalt, more organic edges, readable settlements, and animation driven by what the simulation actually does. |
-| **Titanheart · AION integration** | Extend the Vulkan path and evaluate engine terrain, ecology, particles, and scheduling against the game’s needs. Profile rather than assume foldable performance. |
-| **Divinity · Interface and worlds** | A coherent game UI, more legible controls, safe confirmed restore, and eventually multiple worlds without silently overwriting a save. |
+| **Make a realm** | Open **Apotheosis** from the main screen or **World Files**. Enter a seed and choose a size and world shape. |
+| **Sculpt and intervene** | Tap **Powers** to pick from 29 actions, including **Generate lake**, **Paint forest**, **Rain**, **Quench**, and **Meteor shower**. Adjust the footprint under **Brush**. |
+| **Explore the land** | Drag to pan or pinch to zoom. Painterly scenery follows the terrain; authored wildlife can appear in the live world. |
+| **Watch or take a turn** | Use **Play**, **Pause**, or **Step** to see what changes. |
+| **Return to your realm** | Tap **Save**, then open Apotheosis again. It has a separate DME5 file; it does not convert or overwrite your Pantheon world. |
+
+**Availability:** code 48 is the Apotheosis Android build. Use [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases) for signed installs. The source tree may be ahead of the latest packaged release.
+
+## The painterly world
+
+<p align="center">
+  <a href="docs/media/apotheosis/00_demiurge_painterly_hero_vista.png"><img src="docs/media/branding/aesthera-studio-preview.jpg" width="840" alt="Studio composition showing forest clusters, winding waterways and bridges, snow-capped peaks, and a walled town."></a><br>
+  <sub>AESTHERA III studio composition from DEMIURGE's art library. Not an Android gameplay screenshot.</sub>
+</p>
+
+[Before and after](docs/media/apotheosis/01_before_pantheon_vs_after_painterly.png) · [Lighting studies](docs/media/apotheosis/02_painterly_lighting_moods.png) · [Weather and powers](docs/media/apotheosis/03_painterly_powers_and_weather.png) · [Atlas and provenance](docs/ASSET_MANIFEST.md)
+
+- **Art:** eight gouache terrain swatches and a 32-sprite painterly atlas are packaged; the realm requires both terrain and sprite textures before it starts.
+- **World:** seeded terrain and biome-driven props, changing surface conditions, and a Rust ecosystem. The painted stag, drake, and prowler have authored sprites; other species use the native fallback art.
+- **Engine:** the Android host sends DMR3 terrain, lights, and layered quads to the pinned [EIDOLITH v0.6.0 AION](https://github.com/ShamelesAbyss/EIDOLITH/tree/2fd856309ec4ab59da8cbd4d62896404790d1c62) renderer. The scene is rendered in Vulkan, not shown as a pre-rendered map.
+
+## Two ways to play
+
+**Apotheosis** is the new painterly sandbox. **Pantheon** is still the established world mode, with Surface Lab weather, camps, settlements, trade, and its existing save and backup system. Back up an existing world before updating, and install over the previous signed build rather than uninstalling first.
+
+The broader Apotheosis source includes deeper civilization, neural, audio, and interface systems. The new Android realm does **not** expose the full civilization progression, Sovereign panels, adaptive audio, or all 48 powers. The reference galleries show visual direction, not a promise that the game can reproduce every scene in them.
+
+## What was verified
+
+| Check | Result |
+| :--- | :--- |
+| Locked Rust workspace | 277 tests passed |
+| Real Android packet decoder | A screen-coordinate lake cast changed a DMR3 terrain tile; malformed packets rejected |
+| Save and reopen | DME5 terrain and ecosystem replay passed; legacy AION save replay passed separately |
+| Android release build | Non-debug ARM64; both painterly atlas hashes and embedded AION SPIR-V checked; 16 KiB ZIP and ELF alignment |
+| Physical Fold | Unverified; no sustained frame-rate, battery, or thermal claims |
+
+[Build Android from source](android/tools/README.md) · [Save and Android handoff](docs/APOTHEOSIS_HANDOFF.md) · [Benchmark methods and limits](docs/APOTHEOSIS_BENCHMARKS.md)
+
+## Project history
+
+[Full changelog](CHANGELOG.md) · [Pantheon](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.3) · [AION](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.2) · [First Life](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.1)
+
+<details>
+<summary>Earlier test builds, features, and engine checkpoints</summary>
 
 ### Clockwork · earlier source checkpoint
 
@@ -133,19 +147,5 @@ The signed Android download above is still Pantheon v0.0.3.
 
 DEMIURGE still owns its simulation and saves. The renderer pin does not turn on AION's new population, streaming, scheduling, or other simulation modules, and the presence of new shader code does not activate new effects by itself.
 
-## Build and verify
 
-- **Engine:** [EIDOLITH v0.6.0 · AION](https://github.com/ShamelesAbyss/EIDOLITH/tree/2fd856309ec4ab59da8cbd4d62896404790d1c62) in v0.0.2 and on main; the archived First Life build uses LEVIATHAN
-- **Runtime:** Rust owns world state and simulation; C++17 and JNI connect the Android host to the native Vulkan renderer. The package verifies the pinned LUMEN II shaders and a narrow, documented foreground-particle patch.
-- **Art:** The game generates its terrain and sprites in code. See the [nine-biome art plan](docs/OBJECTIVE.md#nine-biome-art-plan). This README’s banner and release capture are documentation, not game assets.
-
-With the pinned Rust 1.100.1 toolchain:
-
-```sh
-cargo test --locked --offline --workspace
-cargo build --locked --offline --release -p demiurge-lumen-host --target aarch64-linux-android
-```
-
-For packaging, follow [Android ARM64 build instructions](android/tools/README.md). The build creates an **unsigned** APK; it is not a replacement for the release download. See the [release gates](docs/RELEASE_GATE.md), [engine provenance](docs/THIRD_PARTY.md), and [development objective](docs/OBJECTIVE.md).
-
-[Changelog and exact checkpoints](CHANGELOG.md) · [Pull requests](https://github.com/ShamelesAbyss/DEMIURGE/pulls) · [All releases](https://github.com/ShamelesAbyss/DEMIURGE/releases)
+</details>
