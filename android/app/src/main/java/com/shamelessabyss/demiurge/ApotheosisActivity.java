@@ -300,6 +300,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private void connectIfReady() {
         if (!resumed || !started || holder == null || width <= 0 || height <= 0
                 || !holder.getSurface().isValid()) return;
+        stopPlaying(); // a new surface needs fresh proof before time can run again
         if (!attachRealm(host, holder.getSurface(), width, height)) {
             attached = false;
             proven = false;
