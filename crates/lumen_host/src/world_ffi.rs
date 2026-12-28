@@ -168,7 +168,7 @@ pub unsafe extern "C" fn dm_world_tap(
     let visible_tool = if world.biome_brush().is_some() { terrain_toolbar::NO_QUICK_TOOL }
         else { world.selected_tool() };
     if terrain_toolbar::hit_radius_chip(width, height, visible_tool, x, y) {
-        if terrain_toolbar::is_water_radius_tool(visible_tool) {
+        if terrain_toolbar::is_surface_radius_tool(visible_tool) {
             world.cycle_water_radius();
         } else {
             world.cycle_paint_radius();
@@ -288,7 +288,7 @@ pub unsafe extern "C" fn dm_world_toolbar(
     let selected_biome = world.biome_brush();
     let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
-    let radius = if terrain_toolbar::is_water_radius_tool(tool) {
+    let radius = if terrain_toolbar::is_surface_radius_tool(tool) {
         world.water_radius()
     } else {
         world.paint_radius()
@@ -504,7 +504,7 @@ pub unsafe extern "C" fn dm_world_scene_v2(
     let selected_biome = world.biome_brush();
     let tool = if selected_biome.is_some() { terrain_toolbar::NO_QUICK_TOOL } else { world.selected_tool() };
     let rate = world.clock_state();
-    let radius = if terrain_toolbar::is_water_radius_tool(tool) {
+    let radius = if terrain_toolbar::is_surface_radius_tool(tool) {
         world.water_radius()
     } else {
         world.paint_radius()
@@ -921,6 +921,100 @@ mod tests {
             for p in [world,reopened] { choose(p,terrain_toolbar::TOOL_STEP); assert_eq!(hit(p),3); }
             assert_eq!((&*world).snapshot_edits(),(&*reopened).snapshot_edits());
             dm_world_destroy(reopened);
+            dm_world_destroy(world);
+        }
+    }
+
+    #[test]
+    fn native_quench_radius_snuffs_only_affected_flames_and_replays() {
+        use demiurge_core::{lab_snapshot, terrain_edits::TerrainEdits};
+        const W: i32 = 588;
+        const H: i32 = 1174;
+        const MARK: [f32; 4] = [0.78, 0.67, 1.0, 0.91];
+        let mut edits = TerrainEdits::new(4507);
+        edits.paint((256..=267).flat_map(|y| (256..=267).map(move |x| (x, y))),
+            Biome::Forest).unwrap();
+        let initial = edits.snapshot();
+        unsafe {
+            let world = dm_world_create();
+            assert_eq!(dm_world_restore(world, initial.as_ptr(), initial.len() as i32), 1);
+            let v = (&*world).viewport(W, H).unwrap();
+            let point = |x: u16, y: u16| {
+                ((i32::from(x) - i32::from(v.offset_x)) as f32 * v.tile_pitch + v.origin_x + v.tile_pitch / 2.,
+                 (i32::from(y) - i32::from(v.offset_y)) as f32 * v.tile_pitch + v.origin_y + v.tile_pitch / 2.)
+            };
+            let find = |match_control: &dyn Fn(f32, f32) -> bool| {
+                (0..H).rev().step_by(3).find_map(|y| (0..W).step_by(3).find_map(|x|
+                    match_control(x as f32, y as f32).then_some((x as f32, y as f32)))).unwrap()
+            };
+            let choose = |view, tool| {
+                let (x, y) = find(&|x, y| terrain_toolbar::hit(W, H, x, y) == Some(Some(tool)));
+                assert_eq!(dm_world_tap(view, W, H, x, y), if tool == terrain_toolbar::TOOL_QUENCH {7} else {2});
+            };
+            let press = |view, x, y| {
+                let (px, py) = point(x, y);
+                dm_world_tap(view, W, H, px, py)
+            };
+            let bytes = |view: *mut WorldView| (&*view).snapshot_edits().unwrap();
+            let quads = |view| {
+                let mut quads = [[0.; 16]; 1024];
+                let mut flags = [0; 1024];
+                let n = dm_world_toolbar(view, W, H, quads.as_mut_ptr().cast(), flags.as_mut_ptr(), 1024);
+                assert!((1..=1024).contains(&n));
+                quads.into_iter().take(n as usize).filter(|q| q[8..12] == MARK).collect::<Vec<_>>()
+            };
+            choose(world, terrain_toolbar::TOOL_STEP);
+            assert_eq!(press(world, 256, 256), 3);
+            choose(world, terrain_toolbar::TOOL_IGNITE);
+            // (257,256) is two cells from the center and needs R2. The fire
+            // at (256,256) is just outside R2 and remains a live source.
+            let fires = [(259, 256), (260, 256), (257, 256), (256, 256)];
+            for (x, y) in fires { assert_eq!(press(world, x, y), 3); }
+            let burning = bytes(world);
+            let (mut expected, animals) = lab_snapshot::restore(&burning).unwrap().experiment.unwrap();
+            choose(world, terrain_toolbar::TOOL_QUENCH);
+            assert_eq!((&*world).water_radius(), 1);
+            let (x, y) = find(&|x, y| terrain_toolbar::hit_radius_chip(W, H, terrain_toolbar::TOOL_QUENCH, x, y));
+            assert_eq!(dm_world_tap(world, W, H, x, y), 2); // R1 → R2
+            assert_eq!(bytes(world), burning);
+            assert_eq!((&*world).water_radius(), 2);
+            assert_eq!((&*world).paint_radius(), 1);
+            assert_eq!(press(world, 259, 255), -4);
+            assert_eq!(bytes(world), burning);
+            assert!(quads(world).is_empty());
+            assert_eq!(press(world, 259, 256), 3);
+            assert_eq!(expected.quench_with_radius(259, 256, 2), Some(3));
+            let extinguished = bytes(world);
+            let (changed, next_animals) = lab_snapshot::restore(&extinguished).unwrap().experiment.unwrap();
+            assert_eq!(changed, expected); // All fuel, water, lava, stone and ticks unchanged.
+            assert_eq!(next_animals.checkpoint(), animals.checkpoint());
+            assert!(changed.tile(256, 256).unwrap().burning);
+            let marks = quads(world);
+            assert_eq!(marks.len(), 12);
+            for (x, y) in fires.into_iter().take(3) {
+                let left = (f32::from(x) - f32::from(v.offset_x)).mul_add(v.tile_pitch, v.origin_x).floor();
+                let top = (f32::from(y) - f32::from(v.offset_y)).mul_add(v.tile_pitch, v.origin_y).floor();
+                assert!(marks.iter().any(|q| q[0] == left && q[1] == top));
+            }
+            assert_eq!(press(world, 259, 256), -14);
+            assert!(quads(world).is_empty());
+            assert_eq!(bytes(world), extinguished);
+            let fresh = dm_world_create();
+            assert_eq!(dm_world_restore(fresh, extinguished.as_ptr(), extinguished.len() as i32), 1);
+            assert_eq!(bytes(fresh), extinguished);
+            assert!(quads(fresh).is_empty());
+            assert_eq!((&*fresh).water_radius(), 1);
+            // Step once through native input on each viewport after the save.
+            for ptr in [world, fresh] {
+                choose(ptr, terrain_toolbar::TOOL_STEP);
+                let v = (&*ptr).viewport(W, H).unwrap();
+                let (tx, ty) = (&*ptr).region_origin().unwrap();
+                let px = (i32::from(tx+8)-i32::from(v.offset_x)) as f32 * v.tile_pitch + v.origin_x + v.tile_pitch / 2.;
+                let py = (i32::from(ty+8)-i32::from(v.offset_y)) as f32 * v.tile_pitch + v.origin_y + v.tile_pitch / 2.;
+                assert_eq!(dm_world_tap(ptr, W, H, px, py), 3);
+            }
+            assert_eq!(bytes(world), bytes(fresh));
+            dm_world_destroy(fresh);
             dm_world_destroy(world);
         }
     }

@@ -372,6 +372,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             return true;
                         }
                         if (result == -14) {
+                            requestDraw(); // Remove the prior Quench receipt, as with rejected Rain.
                             Toast.makeText(DemiurgeActivity.this, "No fire in this Quench area.", Toast.LENGTH_SHORT).show();
                             return true;
                         }

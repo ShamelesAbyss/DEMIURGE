@@ -334,9 +334,15 @@ impl SurfaceRegion {
     /// Extinguish burning cells in the clipped radius-one cross. No energy,
     /// fuel, fluid, or clock changes; later fire can spread back normally.
     pub fn quench(&mut self, x: u16, y: u16) -> Option<u8> {
-        self.local(x,y)?;
+        self.quench_with_radius(x, y, 1)
+    }
+
+    /// Precision, cross, or small circular firefighting footprint. A center
+    /// outside the Lab rejects the whole cast even when the footprint overlaps.
+    pub fn quench_with_radius(&mut self, x: u16, y: u16, radius: u8) -> Option<u8> {
+        self.local(x, y)?;
         let mut changed = 0;
-        for cell in Self::water_brush().tiles(Tile { x,y }).expect("bounded center") {
+        for cell in Self::water_brush_radius(radius)?.tiles(Tile { x, y }).expect("bounded center") {
             if let Some((lx,ly)) = self.local(cell.x,cell.y) {
                 changed += u8::from(self.grid.extinguish(lx,ly).expect("valid local cell"));
             }

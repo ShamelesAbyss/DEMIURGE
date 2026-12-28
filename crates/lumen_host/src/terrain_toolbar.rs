@@ -237,12 +237,12 @@ fn emit(l:&Layout, selected:u8, rate:Option<SimRate>, p:&mut Writer<'_>) {
 }
 
 // The radius chip never splits, shifts, or overlaps an existing button.
-pub(crate) fn is_water_radius_tool(selected: u8) -> bool {
-    matches!(selected, TOOL_RAIN | TOOL_DRAIN)
+pub(crate) fn is_surface_radius_tool(selected: u8) -> bool {
+    matches!(selected, TOOL_RAIN | TOOL_DRAIN | TOOL_QUENCH)
 }
 fn radius_chip(width: i32, height: i32, selected: u8) -> Option<Rect> {
     if (!(1..=3).contains(&selected) && selected != NO_QUICK_TOOL
-        && !is_water_radius_tool(selected)) || width < 220 || height < 220 { return None; }
+        && !is_surface_radius_tool(selected)) || width < 220 || height < 220 { return None; }
     let l = layout(width, height)?;
     let right_power = l.buttons[usize::from(TOOL_METEOR)];
     let (x0, y0, bw, bh) = if right_power.y1 <= l.buttons[0].y0 {
@@ -265,7 +265,7 @@ fn emit_radius_chip(b: Rect, selected: u8, radius: u8, biome: Option<Biome>, wri
     writer.solid(b.inset(1), BUTTON);
     let bw = b.x1 - b.x0;
     let bh = b.y1 - b.y0;
-    if is_water_radius_tool(selected) {
+    if is_surface_radius_tool(selected) {
         // Native HUD space is shared with the camp inspector. Keep the water
         // label to a handful of strokes rather than a pixel per glyph bit.
         let x = b.x0 + (bw - 26) / 2;
