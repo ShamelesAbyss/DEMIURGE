@@ -4,6 +4,8 @@ This is the index of saved source checkpoints, not a list of APK downloads.
 Every row links to the exact source commit. Source previews are labeled
 separately from installers. Installable APKs belong under [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases) only after signing and device verification.
 
+**Android candidate: [0.1.45 · Hearthwatch](docs/releases/hearthwatch-candidate.md), code 47.** Find settlements directly, put out fires with three brush sizes, and explore more varied snowy ground. This is not a signed release.
+
 **Source preview: [River Signs](docs/RIVER_SIGNS.md).** Terrain renders seed-locked hill terraces without changing biome rules. Rain and Ignite report when an action has no effect. This is a source checkpoint, not an Android release.
 
 **Source preview: [Timber Ledger](docs/TIMBER_LEDGER.md).** A real stockpile shows beside the camp only while it holds timber. Camps stop harvesting when the remaining homes are fully funded, leaving the surplus in the forest. No new APK or Android version.

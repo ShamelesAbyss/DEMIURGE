@@ -112,6 +112,17 @@ without changing the saved world.
 
 The gallery shows host-rendered output, not a phone screenshot.
 
+### Hearthwatch · code 47 candidate
+
+**World controls → Find a settlement** lists live settlements by name,
+population and map position. Tap one to center it and open the Observatory
+without changing zoom or the save. **Quench** supports a single tile, the
+original cross, or a 13-tile brush. Snowy regions use world-anchored,
+procedural wind lips, ice bowls, and slate ridges.
+
+[Candidate notes and verification scope](docs/releases/hearthwatch-candidate.md).
+The signed Android download above is still Pantheon v0.0.3.
+
 ### AION · what the engine upgrade changes
 
 [Android build 44](https://github.com/ShamelesAbyss/DEMIURGE/pull/111) compiles the released AION Vulkan renderer and its exact bundled shaders. The archived First Life world reopened and replayed its next Step exactly in the native host test. This is save compatibility evidence on the host, not an Android in-place upgrade.

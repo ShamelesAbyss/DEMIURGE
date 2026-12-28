@@ -21,3 +21,5 @@ The probe uses the Android host's actual Rust atlas export and a naturally
 snowy region from its camera/viewport path. The before panel maps just the new
 snow IDs back to the unchanged base atlas cell. This is an offline comparison
 of native payloads, not a Vulkan capture, APK test, or performance measurement.
+
+![Before and after from the native terrain payload](native-snow-comparison.png)
