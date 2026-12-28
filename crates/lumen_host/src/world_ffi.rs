@@ -3405,6 +3405,74 @@ mod tests {
     }
 
     #[test]
+    fn pantheon_urgent_resident_walks_for_a_real_meal_without_reviving_casualties() {
+        use demiurge_core::{civilization::{CivilizationState, hominis::ActionGoal,
+            surface_access::SingleRegionSurface},
+            civilization_snapshot::{self,MAX_WORLD_V4_BYTES}, surface_region::{SurfaceRegion,REGION_SIDE,REGION_TILES},
+            terrain_edits::TerrainEdits,wildlife_grid::WildlifeGrid};
+        const W:i32=588;
+        const H:i32=1174;
+        let (x,y)=(80u16,80u16);
+        let mut terrain=TerrainEdits::new(42);
+        for yy in 64..96 { terrain.paint((64..96).map(|xx|(xx,yy)),Biome::Grass).unwrap(); }
+        let lab=SurfaceRegion::new(&terrain,x,y).unwrap();
+        let wild=WildlifeGrid::new(42,REGION_SIDE,REGION_SIDE,vec![0;REGION_TILES]).unwrap();
+        let mut civ=CivilizationState::new(42);
+        let sid=civ.found_settlement(&SingleRegionSurface::new(42,&lab),x,y,3).unwrap();
+        assert!(civ.polis.get(sid).unwrap().inventory.food > 0);
+        let walker=civ.inhabitants[0].id;
+        let casualty=civ.inhabitants[1].id;
+        let first=&mut civ.inhabitants[0];
+        first.x=x+4; first.y=y; first.hunger=80;
+        let second=&mut civ.inhabitants[1];
+        second.health=1; second.hunger=95;
+        let initial=civilization_snapshot::snapshot(&terrain,&lab,&wild,&civ).unwrap();
+        unsafe {
+            let snap=|w:*mut WorldView| {
+                let mut bytes=vec![0;MAX_WORLD_V4_BYTES];
+                let n=dm_world_snapshot(w,bytes.as_mut_ptr(),bytes.len() as i32);
+                assert!(n>0); bytes.truncate(n as usize); bytes
+            };
+            let open=|bytes:&[u8]| {
+                let w=dm_world_create();
+                assert_eq!(dm_world_restore(w,bytes.as_ptr(),bytes.len() as i32),1);
+                assert_eq!(snap(w),bytes);
+                w
+            };
+            let choose_step=|w| {
+                let p=(0..H).rev().step_by(4).find_map(|py|(0..W).step_by(4).find_map(|px| {
+                    let p=(px as f32,py as f32);
+                    (terrain_toolbar::hit(W,H,p.0,p.1)==Some(Some(terrain_toolbar::TOOL_STEP))).then_some(p)
+                })).unwrap();
+                assert_eq!(dm_world_tap(w,W,H,p.0,p.1),2);
+            };
+            let step=|w:*mut WorldView| {
+                let v=(&*w).viewport(W,H).unwrap();
+                let px=(f32::from(x-v.offset_x)+0.5).mul_add(v.tile_pitch,v.origin_x);
+                let py=(f32::from(y-v.offset_y)+0.5).mul_add(v.tile_pitch,v.origin_y);
+                assert_eq!(dm_world_tap(w,W,H,px,py),3);
+            };
+            let w=open(&initial);
+            choose_step(w); step(w);
+            let after_walk=snap(w);
+            let walked=civilization_snapshot::restore_any(&after_walk).unwrap().civilization.unwrap();
+            let arrived=walked.inhabitants.iter().find(|c|c.id==walker).unwrap();
+            assert_eq!((arrived.x,arrived.y,arrived.goal),(x+3,y,ActionGoal::Eat));
+            assert!(!walked.inhabitants.iter().any(|c|c.id==casualty));
+            assert_eq!(walked.polis.get(sid).unwrap().stats.food_consumed,0);
+            let replay=open(&after_walk);
+            choose_step(replay); step(replay); step(w);
+            let fed=snap(w);
+            assert_eq!(fed,snap(replay));
+            let reopened=civilization_snapshot::restore_any(&fed).unwrap().civilization.unwrap();
+            let fed_citizen=reopened.inhabitants.iter().find(|c|c.id==walker).unwrap();
+            assert_eq!(fed_citizen.hunger,arrived.hunger-42);
+            assert_eq!(reopened.polis.get(sid).unwrap().stats.food_consumed,1);
+            dm_world_destroy(replay); dm_world_destroy(w);
+        }
+    }
+
+    #[test]
     fn pantheon_scene_v2_respects_profiles_critical_ui_atlas_and_daynight() {
         const W: i32 = 1080;
         const H: i32 = 2340;
