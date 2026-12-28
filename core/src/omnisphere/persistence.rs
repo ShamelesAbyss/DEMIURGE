@@ -45,7 +45,8 @@ pub fn encode_region_chunk(region: &ResidentRegion) -> Result<Vec<u8>, Persisten
     out.extend_from_slice(&region.coord.rx.to_le_bytes());
     out.extend_from_slice(&region.coord.ry.to_le_bytes());
     out.extend_from_slice(&region.summary.last_sim_tick.to_le_bytes());
-    out.extend_from_slice(&u32::from(region.summary.modified_cells).to_le_bytes());
+    let modified_count = region.cells.iter().filter(|c| c.modified).count() as u32;
+    out.extend_from_slice(&modified_count.to_le_bytes());
     for c in region.cells.iter() {
         out.push(c.biome as u8);
         out.push(c.elevation);
@@ -64,6 +65,19 @@ pub fn encode_region_chunk(region: &ResidentRegion) -> Result<Vec<u8>, Persisten
     let crc = crc32_ieee(&out);
     out.extend_from_slice(&crc.to_le_bytes());
     Ok(out)
+}
+
+/// Access one cell of an internal, previously validated RGN5 chunk.
+pub(super) fn archived_cell(bytes: &[u8], index: usize) -> Option<RegionCell> {
+    if index >= REGION_CELLS { return None; }
+    let off = 22 + index * CELL_BYTES;
+    let b = bytes.get(off..off + CELL_BYTES)?;
+    Some(RegionCell {
+        biome: BiomeKind::from_u8(b[0])?, elevation: b[1], moisture: b[2],
+        temperature: b[3], water: u16::from_le_bytes([b[4], b[5]]), fire: b[6],
+        lava: b[7], ash: b[8], forage: b[9], timber: b[10], fertility: b[11],
+        magic: b[12], modified: b[13] != 0,
+    })
 }
 
 pub fn decode_region_chunk(bytes: &[u8]) -> Result<ResidentRegion, PersistenceError> {
@@ -255,8 +269,11 @@ pub fn decode_dme5_bundle(bytes: &[u8]) -> Result<Dme5Bundle, PersistenceError> 
         }
         let data = body[off..off + len].to_vec();
         // Validate chunk checksum immediately so corrupt bundles fail closed
-        let _ = decode_region_chunk(&data)?;
-        chunks.insert(RegionCoord { rx, ry }, data);
+        let coord = RegionCoord { rx, ry };
+        if rx >= settings.size.regions_per_side() || ry >= settings.size.regions_per_side() ||
+            decode_region_chunk(&data)?.coord != coord || chunks.insert(coord, data).is_some() {
+            return Err(PersistenceError::CorruptPayload);
+        }
         off += len;
     }
 

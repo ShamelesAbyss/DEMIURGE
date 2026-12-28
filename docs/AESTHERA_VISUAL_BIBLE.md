@@ -49,7 +49,7 @@ To capture DEMIURGE's full sunlit 3/4 overhead mythic diorama identity without b
 ### Runtime GPU Packages (`assets/runtime/`)
 - **`aesthera_painterly_2048.png`** (`4,097,271` bytes, `2048×2048` RGBA8888): All 32 painted sprites packed at `256×256`–`512×512` (8 hero blocks + 24 detail slots) with 6px anti-halo bleed gutters; **top-left `512×512` strictly reserved empty** so legacy Hearthwatch sprites merge intact on upload to `u_surveyor_atlas` (slot 1). Exact UV & aspect table mirrored in `crates/lumen_host/src/painterly_atlas.rs`.
 - **`terrain_painterly_448.png`** (`320,303` bytes, `448×420` RGBA8888): All 16 biomes and transition slots painted with Lanczos-sampled gouache crops from `demiurge_painterly_ground_sheet.jpg` and 2px extruded gutters (`u_terrain_atlas`, slot 0).
-- **`aesthera_painterly_manifest.json`** (`9,196` bytes): Exact normalized UV rectangles, pixel bounds, and aspect ratios.
+- **`aesthera_painterly_manifest.json`** (`8,670` bytes): Exact normalized UV rectangles, pixel bounds, and aspect ratios.
 
 ### Showcase Gallery (`docs/media/apotheosis/`)
 *Note: All showcase images below are CPU-composited studio previews rendered from the exact 32 baked sprites and 8 gouache terrain swatches — **not** on-device Pixel 10 Pro Fold Vulkan screenshots (`UNMEASURED`).*

@@ -47,6 +47,18 @@ public final class AestheraAssetLoader {
         return mask;
     }
 
+    static int uploadPackagedForRealm(Context context, long hostHandle) {
+        final AssetManager assets = context.getAssets();
+        int mask = 0;
+        if (uploadPngAsset(assets, TERRAIN_ATLAS_ASSET, hostHandle, false, SLOT_TERRAIN, 448, 420, true)) {
+            mask |= 1;
+        }
+        if (uploadPngAsset(assets, PAINTERLY_ATLAS_ASSET, hostHandle, false, SLOT_PAINTERLY_SURVEYOR, 2048, 2048, true)) {
+            mask |= 2;
+        }
+        return mask;
+    }
+
     /**
      * Decodes a PNG asset with straight (non-premultiplied) alpha into packed RGBA8888 bytes
      * and pushes it directly into EIDOLITH's Vulkan atlas slot.
@@ -59,6 +71,11 @@ public final class AestheraAssetLoader {
             int slot,
             int expectedWidth,
             int expectedHeight) {
+        return uploadPngAsset(assets, assetPath, hostHandle, isolated, slot, expectedWidth, expectedHeight, false);
+    }
+
+    private static boolean uploadPngAsset(AssetManager assets, String assetPath, long hostHandle,
+            boolean isolated, int slot, int expectedWidth, int expectedHeight, boolean realm) {
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         opts.inPremultiplied = false;
@@ -89,20 +106,21 @@ public final class AestheraAssetLoader {
                 Log.w(TAG, "Unexpected atlas dimensions for " + assetPath + ": " + w + "x" + h);
                 return false;
             }
-            int count = w * h;
-            int[] argb = new int[count];
-            bmp.getPixels(argb, 0, w, 0, 0, w, h);
-            byte[] rgba = new byte[count * 4];
+            int[] argb = new int[w];
+            byte[] rgba = new byte[w * h * 4];
             int di = 0;
-            for (int i = 0; i < count; i++) {
-                int p = argb[i];
-                rgba[di] = (byte) ((p >> 16) & 0xFF);
-                rgba[di + 1] = (byte) ((p >> 8) & 0xFF);
-                rgba[di + 2] = (byte) (p & 0xFF);
-                rgba[di + 3] = (byte) ((p >> 24) & 0xFF);
-                di += 4;
+            for (int y = 0; y < h; y++) {
+                bmp.getPixels(argb, 0, w, 0, y, w, 1);
+                for (int p : argb) {
+                    rgba[di++] = (byte) (p >>> 16);
+                    rgba[di++] = (byte) (p >>> 8);
+                    rgba[di++] = (byte) p;
+                    rgba[di++] = (byte) (p >>> 24);
+                }
             }
-            boolean ok = ApotheosisBridge.uploadRuntimeAtlas(hostHandle, isolated, slot, w, h, rgba);
+            boolean ok = realm
+                    ? ApotheosisActivity.uploadRealmAtlas(hostHandle, slot, w, h, rgba)
+                    : ApotheosisBridge.uploadRuntimeAtlas(hostHandle, isolated, slot, w, h, rgba);
             if (!ok) {
                 Log.w(TAG, "Vulkan rejected runtime atlas upload for " + assetPath);
             }

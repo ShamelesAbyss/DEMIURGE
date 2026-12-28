@@ -59,6 +59,7 @@ jobs:
           git -C "$EIDOLITH_ROOT" fetch --depth=1 --no-tags https://github.com/ShamelesAbyss/EIDOLITH.git "$pin"
           git -C "$EIDOLITH_ROOT" checkout -q --detach FETCH_HEAD
           test "$(git -C "$EIDOLITH_ROOT" rev-parse HEAD)" = "$pin"
+          cargo fetch --locked --target aarch64-linux-android
           bash android/tools/build-arm64.sh
           apk="$DEMIURGE_ANDROID_OUT/Demiurge-wildlife-arm64-unsigned.apk"
           bt="$ANDROID_BUILD_TOOLS"

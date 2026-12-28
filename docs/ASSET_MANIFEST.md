@@ -23,9 +23,9 @@ All 6 original generated studio art sheets (`demiurge_key_art_banner.jpg`, `demi
   | --- | ---: | --- |
   | `assets/runtime/aesthera_painterly_2048.png` | `4,097,271` | 2048×2048 RGBA8888 painterly atlas (`u_surveyor_atlas` slot 1; top-left 512×512 reserved empty for legacy Hearthwatch) |
   | `assets/runtime/terrain_painterly_448.png` | `320,303` | 448×420 RGBA8888 painterly terrain atlas (`u_terrain_atlas` slot 0; 16×15 tiles + 2px extruded gutters) |
-  | `assets/runtime/aesthera_painterly_manifest.json` | `9,196` | Exact UV rects, pixel bounds, and aspect ratios matching `crates/lumen_host/src/painterly_atlas.rs` |
+  | `assets/runtime/aesthera_painterly_manifest.json` | `8,670` | Exact UV rects, pixel bounds, and aspect ratios matching `crates/lumen_host/src/painterly_atlas.rs` |
   | `assets/art/demiurge_key_art_banner.jpg` | `1,072,299` | Original 16:9 key art banner |
-  - **Total packaged external media**: `5,499,069` bytes (~`5.24 MiB`, excluding `assets/manifest.json` metadata).
+  - **Total packaged external media**: `5,498,543` bytes (~`5.24 MiB`, excluding `assets/manifest.json` metadata).
   - **Runtime upload path**: `AestheraAssetLoader.java` decodes straight-alpha RGBA8888 via `BitmapFactory` (`inPremultiplied = false`) and uploads into Vulkan through `ApotheosisBridge.uploadRuntimeAtlas(...)` -> `RendererHost::uploadRuntimeAtlas(...)` in `android/native/bridge.cpp` (with automatic procedural Rust fallback if an asset is absent).
 
 ## Audio Provenance

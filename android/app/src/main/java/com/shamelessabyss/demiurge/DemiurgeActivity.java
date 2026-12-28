@@ -485,6 +485,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         worlds.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View ignored) { openWorldCatalog(); }
         });
+        Button realm = new Button(this);
+        realm.setText("Apotheosis");
+        realm.setContentDescription("Open a separate painterly Apotheosis world");
+        realm.setOnClickListener(ignored -> startActivity(new Intent(this, ApotheosisActivity.class)));
+        fileButtons.addView(realm, new LinearLayout.LayoutParams(0, -1, 1f));
         fileButtons.addView(worlds, new LinearLayout.LayoutParams(0, -1, 1f));
         fileButtons.addView(inspect, new LinearLayout.LayoutParams(0, -1, 1f));
         column.addView(view, new LinearLayout.LayoutParams(
@@ -1005,7 +1010,9 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             default: break;
                         }
                     }
-                }).setNegativeButton(android.R.string.cancel, null).show();
+                }).setNeutralButton("Apotheosis", (dialog, which) ->
+                        startActivity(new Intent(this, ApotheosisActivity.class)))
+                .setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseBackupDestination() {

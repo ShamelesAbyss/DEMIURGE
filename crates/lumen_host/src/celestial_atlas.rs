@@ -4,6 +4,8 @@
 //! meteor core, lightning arc, tornado vortex, tsunami crest, blessing halo,
 //! blight miasma, eclipse corona, cloud shadow, water caustics, and fire embers.
 
+use demiurge_core::biosphere::SpeciesId;
+
 pub const CELESTIAL_WIDTH: usize = 512;
 pub const CELESTIAL_HEIGHT: usize = 512;
 pub const CELESTIAL_BYTES: usize = CELESTIAL_WIDTH * CELESTIAL_HEIGHT * 4;
@@ -135,5 +137,33 @@ pub fn build_celestial_atlas(out: &mut [u8]) -> bool {
             }
         }
     }
+    // The authored surveyor atlas replaces the old procedural wildlife strip.
+    // Keep the 16×4 actual fallback animation frames in unused celestial rows.
+    let stride = crate::aesthera_atlas::AESTHERA_WIDTH * 4;
+    let mut strip = vec![0; stride * 32];
+    for species in SpeciesId::ALL {
+        for frame in 0..4 {
+            let index = species as usize * 4 + frame;
+            crate::aesthera_atlas::paint_species_sprite(&mut strip, index * 32, 0, species, frame);
+            let sx = index * 32 * 4;
+            let dx = (index % 16) * 32 * 4;
+            let dy = 64 + (index / 16) * 32;
+            for row in 0..32 {
+                let source = row * stride + sx;
+                let dest = (dy + row) * CELESTIAL_WIDTH * 4 + dx;
+                out[dest..dest + 128].copy_from_slice(&strip[source..source + 128]);
+            }
+        }
+    }
     true
+}
+
+
+pub fn fallback_species_uv(species: SpeciesId, frame: u8, flip: bool) -> [f32; 4] {
+    let index = species as usize * 4 + usize::from(frame.min(3));
+    let x = (index % 16) * 32;
+    let y = 64 + (index / 16) * 32;
+    let mut uv = [x as f32 + 1.0, y as f32 + 1.0, x as f32 + 31.0, y as f32 + 31.0];
+    if flip { uv.swap(0, 2); }
+    uv.map(|pixel| pixel / CELESTIAL_WIDTH as f32)
 }

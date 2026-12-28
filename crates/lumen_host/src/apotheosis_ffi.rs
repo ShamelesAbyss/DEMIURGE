@@ -18,9 +18,9 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use demiurge_core::anthropos::{AnthroposEngine, CognitiveTier};
-use demiurge_core::biosphere::BiosphereEcosystem;
+use demiurge_core::biosphere::{BiosphereEcosystem, SpeciesId};
 use demiurge_core::cosmogenesis::{
-    WorldArchetype, WorldGenSettings, WorldSizePreset, render_world_preview_rgba,
+    BiomeKind, WorldArchetype, WorldGenSettings, WorldSizePreset, render_world_preview_rgba,
 };
 use demiurge_core::divinity::{
     BrushSize, DivineVfxEvent, PowerId, PowerIntensity, cast_power,
@@ -34,8 +34,11 @@ use crate::aesthera_terrain::compose_apotheosis_terrain_atlas;
 use crate::celestial_atlas::{CELESTIAL_BYTES, build_celestial_atlas};
 use crate::celestial_fx::{atmosphere_for_state, emit_celestial_vfx};
 use crate::morphos_anim::MorphosInterpolator;
+use crate::painterly_atlas::{PainterlySprite, PAINTERLY_ATLAS_SELECTOR};
 use crate::sovereign_ui::{SovereignDrawer, SovereignHudState, emit_sovereign_hud};
 use crate::sovereign_ui_atlas::{SOVEREIGN_UI_BYTES, build_sovereign_ui_atlas};
+
+mod checkpoint;
 
 pub const DMR3_MAGIC: &[u8; 4] = b"DMR3";
 pub const DMR3_HEADER_BYTES: usize = 64;
@@ -59,6 +62,8 @@ pub struct ApotheosisSession {
     pub camera_x: f32,
     pub camera_y: f32,
     pub tile_pitch: f32,
+    painterly: bool,
+    season_offset: u64,
 }
 
 impl ApotheosisSession {
@@ -88,6 +93,8 @@ impl ApotheosisSession {
             camera_x: center,
             camera_y: center,
             tile_pitch: 24.0,
+            painterly: false,
+            season_offset: 0,
         };
         session.world.stream_around_camera(side / 2, side / 2, 2);
         Ok(session)
@@ -96,7 +103,7 @@ impl ApotheosisSession {
     pub fn step_tick(&mut self) {
         let start = std::time::Instant::now();
         let _ = self.world.step_tick(Some(&mut self.engine));
-        let season_shift = ((self.world.tick / 120) % 2) as i16 * 12 - 6;
+        let season_shift = ((self.world.tick / 120 + self.season_offset) % 2) as i16 * 12 - 6;
         self.ecosystem.step_tick(season_shift);
         for c in self.ecosystem.creatures.iter().take(256) {
             self.morphos.update_authoritative(c.id, c.x, c.y);
@@ -124,7 +131,36 @@ impl ApotheosisSession {
         );
     }
 
-    pub fn cast_selected_at(&mut self, wx: u16, wy: u16) {
+    fn set_camera(&mut self, x: f32, y: f32, pitch: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() || !pitch.is_finite() || pitch <= 0.0 {
+            return false;
+        }
+        let old = (self.camera_x as u16 / 32, self.camera_y as u16 / 32);
+        let max = f32::from(self.world.side()) - 0.5;
+        self.camera_x = x.clamp(0.5, max);
+        self.camera_y = y.clamp(0.5, max);
+        self.tile_pitch = pitch.clamp(24.0, 120.0);
+        let (tx, ty) = (self.camera_x as u16, self.camera_y as u16);
+        if old != (tx / 32, ty / 32) {
+            self.world.stream_around_camera(tx, ty, 2);
+        }
+        true
+    }
+
+    fn view_pitch(&self, view_w: u32, view_h: u32) -> f32 {
+        self.tile_pitch.max(view_w.max(view_h) as f32 / 120.0)
+    }
+
+    fn screen_to_world(&self, x: f32, y: f32, w: u32, h: u32) -> (f32, f32) {
+        let pitch = self.view_pitch(w, h);
+        (self.camera_x + (x - w as f32 * 0.5) / pitch,
+         self.camera_y + (y - h as f32 * 0.5) / pitch)
+    }
+
+    pub fn cast_selected_at(&mut self, wx: u16, wy: u16) -> bool {
+        if !self.world.in_bounds(wx, wy) {
+            return false;
+        }
         let p = self.hud.selected_power;
         let out = cast_power(
             p,
@@ -144,12 +180,27 @@ impl ApotheosisSession {
         if let Some(e) = out.trigger_eclipse {
             self.eclipse_active = e;
         }
+        if out.advance_season {
+            self.season_offset ^= 1;
+        }
+        if matches!(p, PowerId::Rain | PowerId::LightningStorm | PowerId::Tornado) {
+            self.storm_intensity = 0.8;
+        } else if p == PowerId::Snowfall {
+            self.snow_mode = true;
+        } else if matches!(p, PowerId::Drought | PowerId::HeatWave) {
+            self.storm_intensity = 0.0;
+            self.snow_mode = false;
+        }
         self.euphonia.trigger(SoundEvent::PowerCast(p.meta().category), 0.0);
+        true
     }
 
     /// Build a complete `DMR3` wire frame ready for native Vulkan submission.
     pub fn build_dmr3_packet(&self, view_w: u32, view_h: u32, out: &mut [u8]) -> usize {
-        let pitch = self.tile_pitch.max(4.0);
+        if view_w == 0 || view_h == 0 || view_w > 8192 || view_h > 8192 {
+            return 0;
+        }
+        let pitch = self.view_pitch(view_w, view_h);
         let cols = ((view_w as f32 / pitch).ceil() as usize + 2).clamp(1, 128);
         let rows = ((view_h as f32 / pitch).ceil() as usize + 2).clamp(1, 128);
         let side = usize::from(self.world.side());
@@ -171,11 +222,64 @@ impl ApotheosisSession {
         let cell_count = cols * rows;
         let mut terrain = vec![35u8; cell_count];
         let mut lights = vec![base_light; cell_count];
+        let mut sprites = Vec::new();
+        let light_rgb = (atmo.daylight * 0.55 + 0.45).clamp(0.45, 1.0);
         for r in 0..rows {
             for c in 0..cols {
                 if let Some(cell) = self.world.sample_or_cached((start_x + c) as u16, (start_y + r) as u16) {
                     let i = r * cols + c;
-                    terrain[i] = cell.biome.base_atlas_id().clamp(0, 239) as u8;
+                    let visual_biome = if cell.water > 75 && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake) {
+                        BiomeKind::Shallows
+                    } else {
+                        cell.biome
+                    };
+                    let (wx, wy) = (start_x + c, start_y + r);
+                    terrain[i] = if self.painterly {
+                        let seed = self.world.settings.seed ^ ((wx as u64) << 32) ^ wy as u64;
+                        let variation = demiurge_core::engine_bridge::DeterministicRng::new(seed)
+                            .next_bounded(24) as u8;
+                        if cell.lava > 0 {
+                            41
+                        } else if cell.fire > 0 {
+                            42
+                        } else if cell.ash >= 45 && !visual_biome.is_water() {
+                            43
+                        } else {
+                            match visual_biome {
+                                BiomeKind::Beach => 62 + variation % 8,
+                                BiomeKind::Grassland => [35, 104, 105, 106][usize::from(variation % 4)],
+                                BiomeKind::TemperateForest => [36, 44, 45, 46][usize::from(variation % 4)],
+                                BiomeKind::RockyFoothills => [37, 76, 77, 78][usize::from(variation % 4)],
+                                BiomeKind::SnowPeak => [39, 107, 108, 109][usize::from(variation % 4)],
+                                BiomeKind::VolcanicWasteland => 135,
+                                _ => visual_biome.base_atlas_id() as u8,
+                            }
+                        }
+                    } else {
+                        visual_biome.base_atlas_id() as u8
+                    };
+                    if self.painterly && cell.fire == 0 && cell.lava == 0 {
+                        let mut rng = demiurge_core::engine_bridge::DeterministicRng::new(
+                            self.world.settings.seed ^ ((wx as u64) << 32) ^ wy as u64);
+                        let n = rng.next_bounded(100);
+                        let prop = match visual_biome {
+                            BiomeKind::TemperateForest | BiomeKind::DenseJungle if cell.timber > 3 && n < 16 => Some((PainterlySprite::OakGrove, 2.0)),
+                            BiomeKind::Marshland if cell.timber > 3 && n < 13 => Some((PainterlySprite::RiverWillow, 1.7)),
+                            BiomeKind::SnowPeak if n < 8 => Some((PainterlySprite::SnowPeaks, 2.9)),
+                            BiomeKind::Mountain if n < 10 => Some((PainterlySprite::AlpineSpruce, 1.7)),
+                            BiomeKind::RockyFoothills if n < 3 => Some((PainterlySprite::MarbleRuins, 1.8)),
+                            BiomeKind::RockyFoothills if n < 10 => Some((PainterlySprite::AlpineSpruce, 1.5)),
+                            BiomeKind::FlowerMeadow if n < 19 => Some((PainterlySprite::MeadowFlowers, 0.7)),
+                            BiomeKind::Grassland if n < 3 => Some((PainterlySprite::MeadowFlowers, 0.6)),
+                            BiomeKind::CrystalSteppe | BiomeKind::AetherGrove if n < 11 => Some((PainterlySprite::AetherCrystal, 1.3)),
+                            _ => None,
+                        };
+                        if let Some((sprite, height)) = prop {
+                            let sx = origin_x + (c as f32 + 0.5 + rng.next_signed_f32() * 0.3) * pitch;
+                            let sy = origin_y + (r as f32 + 0.78 + rng.next_signed_f32() * 0.18) * pitch;
+                            queue_painterly(&mut sprites, sprite, sx, sy, height * pitch, false, light_rgb);
+                        }
+                    }
                     if cell.fire > 0 || cell.lava > 0 || cell.magic > 120 {
                         lights[i] = 15;
                     }
@@ -188,21 +292,8 @@ impl ApotheosisSession {
         let mut fg_floats: Vec<f32> = Vec::new();
         let mut fg_flags: Vec<i32> = Vec::new();
 
-        // Populate Y-sorted sunlit mythic painterly HD diorama landmarks when zoomed to realm view
-        if pitch <= 16.0 {
-            crate::diorama_scene::emit_painterly_diorama_quads(
-                view_w as f32,
-                view_h as f32,
-                &mut fg_floats,
-                &mut fg_flags,
-            );
-        }
-
         // Populate visible creatures with MORPHOS interpolation
         for cr in &self.ecosystem.creatures {
-            if fg_flags.len() >= 1024 {
-                break;
-            }
             let pose = self.morphos.sample(cr.id, 1.0, pitch);
             let (wx, wy, flip, frame) = match pose {
                 Some(p) => (p.x, p.y, p.facing_x < 0, p.frame),
@@ -213,12 +304,30 @@ impl ApotheosisSession {
             if sx < -pitch || sy < -pitch || sx > view_w as f32 + pitch || sy > view_h as f32 + pitch {
                 continue;
             }
-            let half = (pitch * 0.65).max(8.0);
-            let uv = crate::aesthera_atlas::species_uv(cr.species, frame, flip);
-            fg_floats.extend_from_slice(&[sx - half, sy - half, sx + half, sy + half]);
-            fg_floats.extend_from_slice(&uv);
-            fg_floats.extend_from_slice(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
-            fg_flags.push(crate::aesthera_atlas::AESTHERA_TEX_SELECTOR);
+            let authored = if self.painterly {
+                match cr.species {
+                    SpeciesId::CanopyStag => Some((PainterlySprite::CanopyStag, 1.15)),
+                    SpeciesId::DuskProwler => Some((PainterlySprite::DuskProwler, 0.82)),
+                    SpeciesId::EmberDrake => Some((PainterlySprite::CrimsonDrake, 1.75)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((sprite, tiles)) = authored {
+                queue_painterly(&mut sprites, sprite, sx, sy, pitch * tiles, flip, light_rgb);
+            } else {
+                let half = pitch * 0.65;
+                let uv = crate::celestial_atlas::fallback_species_uv(cr.species, frame, flip);
+                sprites.push((sy, [sx - half, sy - half, sx + half, sy + half,
+                    uv[0], uv[1], uv[2], uv[3], light_rgb, light_rgb, light_rgb, 1.0,
+                    light_rgb, light_rgb, light_rgb, 1.0], crate::celestial_atlas::CELESTIAL_TEX_SELECTOR));
+            }
+        }
+        sprites.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, floats, flag) in sprites.into_iter().take(2048) {
+            fg_floats.extend_from_slice(&floats);
+            fg_flags.push(flag);
         }
 
         emit_celestial_vfx(
@@ -237,16 +346,18 @@ impl ApotheosisSession {
             &mut fg_flags,
         );
 
-        let neural_snap = self.anthropos.inspect(1);
-        emit_sovereign_hud(
-            &self.hud,
-            view_w as f32,
-            view_h as f32,
-            neural_snap.as_ref(),
-            Some(&self.ecosystem),
-            &mut fg_floats,
-            &mut fg_flags,
-        );
+        if self.hud.drawer != SovereignDrawer::None {
+            let neural_snap = self.anthropos.inspect(1);
+            emit_sovereign_hud(
+                &self.hud,
+                view_w as f32,
+                view_h as f32,
+                neural_snap.as_ref(),
+                Some(&self.ecosystem),
+                &mut fg_floats,
+                &mut fg_flags,
+            );
+        }
 
         let bg_q = bg_flags.len().min(DMR3_MAX_BG_QUADS);
         let fg_q = fg_flags.len().min(DMR3_MAX_FG_QUADS);
@@ -295,6 +406,18 @@ impl ApotheosisSession {
         }
         total
     }
+}
+
+fn queue_painterly(
+    sprites: &mut Vec<(f32, [f32; 16], i32)>, sprite: PainterlySprite,
+    x: f32, y: f32, height: f32, flip: bool, light: f32,
+) {
+    let half = height * sprite.aspect() / 2.0;
+    let mut uv = sprite.uv();
+    if flip { uv.swap(0, 2); }
+    sprites.push((y, [x - half, y - height, x + half, y,
+        uv[0], uv[1], uv[2], uv[3], light, light, light, 1.0,
+        light, light, light, 1.0], PAINTERLY_ATLAS_SELECTOR));
 }
 
 // ---------------------------------------------------------------------------
@@ -416,7 +539,57 @@ pub unsafe extern "C" fn dm_apotheosis_select_power(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_cast_at(ptr_s: *mut ApotheosisSession, wx: u16, wy: u16) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
-    s.cast_selected_at(wx, wy);
+    i32::from(s.cast_selected_at(wx, wy))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_set_camera(
+    ptr_s: *mut ApotheosisSession, x: f32, y: f32, pitch: f32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
+    i32::from(s.set_camera(x, y, pitch))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_pan(
+    ptr_s: *mut ApotheosisSession, dx_px: f32, dy_px: f32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
+    let p = s.tile_pitch;
+    i32::from(s.set_camera(s.camera_x - dx_px / p, s.camera_y - dy_px / p, p))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_zoom(
+    ptr_s: *mut ApotheosisSession, factor: f32, x: f32, y: f32, w: u32, h: u32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
+    if !factor.is_finite() || factor <= 0.0 || w == 0 || h == 0 { return 0; }
+    let (wx, wy) = s.screen_to_world(x, y, w, h);
+    let p = (s.tile_pitch * factor).clamp(24.0, 120.0);
+    let effective_pitch = p.max(w.max(h) as f32 / 120.0);
+    i32::from(s.set_camera(wx - (x - w as f32 * 0.5) / effective_pitch,
+                           wy - (y - h as f32 * 0.5) / effective_pitch, p))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_cast_screen(
+    ptr_s: *mut ApotheosisSession, x: f32, y: f32, w: u32, h: u32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
+    if !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
+    let (wx, wy) = s.screen_to_world(x, y, w, h);
+    let limit = f32::from(s.world.side());
+    if !(0.0..limit).contains(&wx) || !(0.0..limit).contains(&wy) { return 0; }
+    i32::from(s.cast_selected_at(wx as u16, wy as u16))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_set_painterly(
+    ptr_s: *mut ApotheosisSession, enabled: i32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
+    s.painterly = enabled != 0;
     1
 }
 
@@ -530,8 +703,7 @@ pub unsafe extern "C" fn dm_apotheosis_save_dme5(
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_ref() }) else { return 0 };
     if out.is_null() || cap <= 0 { return 0; }
-    let brain = s.anthropos.export_brains_and_memories();
-    let Ok(bytes) = s.world.export_dme5(Vec::new(), brain) else { return 0 };
+    let Some(bytes) = s.snapshot() else { return 0 };
     if bytes.len() > cap as usize { return 0; }
     unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
     bytes.len() as i32
@@ -546,11 +718,8 @@ pub unsafe extern "C" fn dm_apotheosis_load_dme5(
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
     if data.is_null() || len <= 0 { return 0; }
     let slice = unsafe { core::slice::from_raw_parts(data, len as usize) };
-    let Ok((world, _civ, brain)) = OmnisphereWorld::import_dme5(slice, 48) else { return 0 };
-    s.world = world;
-    if !brain.is_empty() {
-        let _ = s.anthropos.import_brains_and_memories(&brain);
-    }
+    let Some(replacement) = ApotheosisSession::restore(slice, s.painterly) else { return 0 };
+    *s = replacement;
     1
 }
 
@@ -594,6 +763,78 @@ pub unsafe extern "C" fn dm_apotheosis_search_powers(query: *const c_char, out_i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn painterly_packets_follow_real_edited_tiles_and_camera() {
+        let mut s = ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        s.painterly = true;
+        let (w, h) = (480u32, 360u32);
+        let mut a = vec![0u8; 512 * 1024];
+        let mut b = vec![0u8; 512 * 1024];
+        let wx = s.camera_x as u16;
+        let wy = s.camera_y as u16;
+        for dy in 0..5 {
+            for dx in 0..5 {
+                let cell = s.world.cell_mut(wx + dx, wy + dy).unwrap();
+                cell.biome = BiomeKind::TemperateForest;
+                cell.water = 0;
+                cell.timber = 20;
+                cell.lava = 0;
+            }
+        }
+        let find_quads = |pkt: &[u8], len: usize| {
+            let cols = u32::from_le_bytes(pkt[16..20].try_into().unwrap()) as usize;
+            let rows = u32::from_le_bytes(pkt[20..24].try_into().unwrap()) as usize;
+            pkt[DMR3_HEADER_BYTES + cols * rows * 3..len].chunks_exact(68)
+                .filter(|quad| i32::from_le_bytes(quad[64..68].try_into().unwrap()) == PAINTERLY_ATLAS_SELECTOR)
+                .count()
+        };
+        let a_len = s.build_dmr3_packet(w, h, &mut a);
+        assert!(find_quads(&a, a_len) > 0, "live green grove was not emitted");
+        s.hud.selected_power = PowerId::GenerateLake;
+        s.hud.brush = BrushSize::Single;
+        assert_eq!(unsafe { dm_apotheosis_cast_screen(&mut s, w as f32 / 2.0, h as f32 / 2.0, w, h) }, 1);
+        assert_eq!(s.world.sample_or_cached(wx, wy).unwrap().biome, BiomeKind::Shallows);
+        let b_len = s.build_dmr3_packet(w, h, &mut b);
+        let terrain_size = (w.div_ceil(24) + 2) as usize * (h.div_ceil(24) + 2) as usize * 3;
+        assert_ne!(&a[64..64 + terrain_size], &b[64..64 + terrain_size]);
+        let before = s.screen_to_world(120.0, 160.0, w, h);
+        assert_eq!(unsafe { dm_apotheosis_zoom(&mut s, 2.0, 120.0, 160.0, w, h) }, 1);
+        assert_eq!(before, s.screen_to_world(120.0, 160.0, w, h));
+        assert_eq!(unsafe { dm_apotheosis_pan(&mut s, 64.0, -41.0) }, 1);
+        let c_len = s.build_dmr3_packet(w, h, &mut a);
+        assert_ne!(&a[..c_len], &b[..b_len]);
+        assert_eq!(unsafe { dm_apotheosis_cast_screen(&mut s, -1.0, 0.0, w, h) }, 0);
+    }
+
+    #[test]
+    fn dme5_cold_reopen_preserves_player_changes_and_next_ecosystem_tick() {
+        let mut s = ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        s.painterly = true;
+        assert!(s.set_camera(191.25, 175.0, 43.0));
+        s.hud.selected_power = PowerId::PaintForest;
+        s.hud.brush = BrushSize::Single;
+        assert!(s.cast_selected_at(191, 175));
+        let creature = s.ecosystem.spawn(SpeciesId::DuskProwler, 191.5, 175.5, None).unwrap();
+        for _ in 0..8 { s.step_tick(); }
+        let bytes = s.snapshot().unwrap();
+        assert_eq!(&bytes[..4], b"DME5");
+        let mut different = ApotheosisSession::new(WorldGenSettings { seed: 34223, ..WorldGenSettings::default() }).unwrap();
+        let before = different.snapshot().unwrap();
+        let mut bad = bytes.clone();
+        bad[10] ^= 0x80;
+        assert_eq!(unsafe { dm_apotheosis_load_dme5(&mut different, bad.as_ptr(), bad.len() as i32) }, 0);
+        assert_eq!(before, different.snapshot().unwrap());
+        let mut reopened = ApotheosisSession::restore(&bytes, true).expect("valid full snapshot");
+        assert_eq!(reopened.snapshot().unwrap(), bytes);
+        assert_eq!(reopened.world.sample_or_cached(191, 175), s.world.sample_or_cached(191, 175));
+        assert_eq!(reopened.ecosystem.creatures, s.ecosystem.creatures);
+        assert!(reopened.ecosystem.creatures.iter().any(|c| c.id == creature));
+        assert_eq!(reopened.tile_pitch, 43.0);
+        reopened.step_tick();
+        s.step_tick();
+        assert_eq!(reopened.snapshot(), s.snapshot());
+    }
 
     #[test]
     fn all_four_atlases_and_dmr3_packet_build_cleanly() {
