@@ -28,4 +28,11 @@ public final class ApotheosisBridge {
     public static native byte[] searchPowers(String query);
     public static native byte[] saveDme5(long handle);
     public static native boolean loadDme5(long handle, byte[] payload);
+    /**
+     * Uploads a decoded straight-alpha RGBA8888 runtime atlas straight into EIDOLITH Vulkan.
+     * slot: 0=terrain(448x420), 1=painterly_surveyor(2048x2048, preserves legacy 512x512 quadrant),
+     *       2=linear_ui(VK_FILTER_LINEAR, up to 4096x4096), 3=celestial_scene(512x512).
+     */
+    public static native boolean uploadRuntimeAtlas(
+            long hostHandle, boolean isolated, int slot, int width, int height, byte[] rgba);
 }

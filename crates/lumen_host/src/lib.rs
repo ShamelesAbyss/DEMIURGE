@@ -16,6 +16,7 @@ pub mod fauna_quad;
 pub mod lumen_lighting;
 pub mod morphos_anim;
 pub mod observatory_panel;
+pub mod painterly_atlas;
 pub mod region_wildlife;
 pub mod settlement_atlas;
 pub mod shoreline_atlas;

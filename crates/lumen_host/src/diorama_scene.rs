@@ -180,6 +180,34 @@ pub fn emit_diorama_quads(
     }
 }
 
+/// Emit aspect-correct, Y-sorted AESTHERA III painterly HD studio quads sampled
+/// from `assets/runtime/aesthera_painterly_2048.png` (`u_surveyor_atlas`).
+pub fn emit_painterly_diorama_quads(
+    view_w: f32,
+    view_h: f32,
+    floats: &mut Vec<f32>,
+    flags: &mut Vec<i32>,
+) {
+    let scale = (view_w / 1280.0).min(view_h / 720.0).max(0.45);
+    let mut items = canonical_world_placements();
+    items.sort_by(|a, b| a.ny.total_cmp(&b.ny));
+    for it in items {
+        let sprite = crate::painterly_atlas::from_diorama_piece(it.piece);
+        let h = it.size_px * scale;
+        let w = h * sprite.aspect();
+        let cx = it.nx * view_w;
+        let by = it.ny * view_h;
+        let mut uv = sprite.uv();
+        if it.flip_x {
+            uv.swap(0, 2);
+        }
+        floats.extend_from_slice(&[cx - w * 0.5, by - h, cx + w * 0.5, by]);
+        floats.extend_from_slice(&uv);
+        floats.extend_from_slice(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        flags.push(crate::painterly_atlas::PAINTERLY_ATLAS_SELECTOR);
+    }
+}
+
 /// High-resolution CPU reference renderer outputting the full sunlit mythic diorama
 /// frame directly from the AESTHERA atlas (explicitly a CPU host preview).
 pub fn render_diorama_frame_rgba(

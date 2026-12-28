@@ -188,9 +188,9 @@ impl ApotheosisSession {
         let mut fg_floats: Vec<f32> = Vec::new();
         let mut fg_flags: Vec<i32> = Vec::new();
 
-        // Populate Y-sorted sunlit mythic diorama landmarks when zoomed to realm view
+        // Populate Y-sorted sunlit mythic painterly HD diorama landmarks when zoomed to realm view
         if pitch <= 16.0 {
-            crate::diorama_scene::emit_diorama_quads(
+            crate::diorama_scene::emit_painterly_diorama_quads(
                 view_w as f32,
                 view_h as f32,
                 &mut fg_floats,

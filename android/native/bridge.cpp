@@ -5,6 +5,7 @@
 #include "eidolith_lumen_vk.hpp"
 #include "render_packet.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -230,6 +231,42 @@ struct RendererHost {
             renderer.uploadSceneAtlas(scene.get(), kCelestialBytes);
         }
         return true;
+    }
+
+    bool uploadRuntimeAtlas(jint slot, jint w, jint h, const std::uint8_t* rgba, std::int32_t bytes) {
+        if (!rgba || w <= 0 || h <= 0 || bytes != w * h * 4) return false;
+        if (slot == 0) {
+            if (w != kAtlasWidth || h != kAtlasHeight) return false;
+            return renderer.uploadTerrainAtlas(w, h, rgba, bytes);
+        }
+        if (slot == 1) {
+            if (w > 4096 || h > 4096) return false;
+            if (w == kAestheraWidth && h == kAestheraHeight) {
+                // Preserve the legacy Hearthwatch 512x512 quadrant at (0..512, 0..512)
+                // while upgrading the remaining 15 blocks with real painterly HD sprites.
+                std::unique_ptr<std::uint8_t[]> merged(new (std::nothrow) std::uint8_t[static_cast<std::size_t>(bytes)]);
+                std::unique_ptr<std::uint8_t[]> legacy(new (std::nothrow) std::uint8_t[kAestheraBytes]);
+                if (merged && legacy && dm_make_aesthera_atlas(legacy.get(), kAestheraBytes)) {
+                    std::copy_n(rgba, bytes, merged.get());
+                    constexpr std::size_t kQuadRowBytes = 512 * 4;
+                    constexpr std::size_t kFullRowBytes = static_cast<std::size_t>(kAestheraWidth) * 4;
+                    for (std::size_t row = 0; row < 512; ++row) {
+                        std::copy_n(legacy.get() + row * kFullRowBytes, kQuadRowBytes, merged.get() + row * kFullRowBytes);
+                    }
+                    return renderer.uploadSurveyorAtlas(w, h, merged.get(), bytes);
+                }
+            }
+            return renderer.uploadSurveyorAtlas(w, h, rgba, bytes);
+        }
+        if (slot == 2) {
+            if (w > 4096 || h > 4096) return false;
+            return renderer.uploadUiAtlas(w, h, rgba, bytes);
+        }
+        if (slot == 3) {
+            if (w != kCelestialWidth || h != kCelestialHeight) return false;
+            return renderer.uploadSceneAtlas(rgba, bytes);
+        }
+        return false;
     }
 
     bool attach(JNIEnv* env, jobject surface, jint new_width, jint new_height) {
@@ -874,6 +911,23 @@ APOTHEOSIS_JNI(jboolean, loadDme5)(JNIEnv* env, jclass, jlong handle, jbyteArray
     if (!buf) return JNI_FALSE;
     env->GetByteArrayRegion(data, 0, len, reinterpret_cast<jbyte*>(buf.get()));
     return jbool(dm_apotheosis_load_dme5(sess, buf.get(), len) != 0);
+}
+
+APOTHEOSIS_JNI(jboolean, uploadRuntimeAtlas)(
+    JNIEnv* env, jclass, jlong host_handle, jboolean isolated, jint slot, jint width, jint height, jbyteArray rgba) {
+    if (!host_handle || !rgba || width <= 0 || height <= 0 || width > 4096 || height > 4096) return JNI_FALSE;
+    const std::int64_t expected64 = static_cast<std::int64_t>(width) * static_cast<std::int64_t>(height) * 4;
+    if (expected64 <= 0 || expected64 > 67108864) return JNI_FALSE;
+    const auto expected = static_cast<std::int32_t>(expected64);
+    if (env->GetArrayLength(rgba) != expected) return JNI_FALSE;
+    RendererHost* graphics = isolated != JNI_FALSE
+        ? &from_handle<IsolatedRenderer>(host_handle)->graphics
+        : &from_handle<Host>(host_handle)->graphics;
+    std::unique_ptr<std::uint8_t[]> buf(new (std::nothrow) std::uint8_t[static_cast<std::size_t>(expected)]);
+    if (!buf) return JNI_FALSE;
+    env->GetByteArrayRegion(rgba, 0, expected, reinterpret_cast<jbyte*>(buf.get()));
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    return jbool(graphics->uploadRuntimeAtlas(slot, width, height, buf.get(), expected));
 }
 
 #undef APOTHEOSIS_JNI
