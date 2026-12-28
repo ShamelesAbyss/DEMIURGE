@@ -135,6 +135,8 @@ with ZipFile(sys.argv[1]) as apk:
         if apk.read("META-INF/" + name) != (Path(sys.argv[2]) / name).read_bytes():
             raise SystemExit("packaged downstream provenance does not match validated stage")
 PYPROVENANCE
+python3 "$ROOT/android/tools/verify-painterly-apk.py" \
+    "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$ROOT/assets/manifest.json"
 mv "$STAGE/Demiurge-wildlife-arm64-unsigned.apk" "$OUT/"
 printf 'Unsigned candidate: %s\n' "$OUT/Demiurge-wildlife-arm64-unsigned.apk"
 sha256sum "$OUT/Demiurge-wildlife-arm64-unsigned.apk"

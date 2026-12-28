@@ -1,0 +1,3 @@
+# Provenance hashes use the same bytes on Windows and Linux.
+assets/manifest.json text eol=lf
+assets/runtime/aesthera_painterly_manifest.json text eol=lf

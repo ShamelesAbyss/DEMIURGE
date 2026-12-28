@@ -68,7 +68,7 @@
     "notes": "100% original real-time procedural synthesis: D Lydian adaptive music, biome ambience, spatial panning, 5-category god-power SFX, UI tones. Zero copyrighted melodies."
   },
   "total_gpu_atlas_bytes": 22772736,
-  "packaged_external_media_bytes": 5499069,
+  "packaged_external_media_bytes": 5498543,
   "generated_source_art": [
     {
       "path": "assets/art/demiurge_citadel_architecture_sheet.jpg",
@@ -451,8 +451,8 @@
     {
       "id": "aesthera_painterly_manifest",
       "path": "assets/runtime/aesthera_painterly_manifest.json",
-      "bytes": 9196,
-      "sha256": "9d6cb55d641d0133d94ca4d7a4b2be2bf2dfb97dac9f2c0d366d1f675ce54473"
+      "bytes": 8670,
+      "sha256": "17aaa2e5d844471304cc48b8076dca38e9272ee5313054589ced6a2ae643cfe0"
     }
   ]
 }
