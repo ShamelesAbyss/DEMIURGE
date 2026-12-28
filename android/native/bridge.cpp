@@ -61,6 +61,10 @@ void dm_apotheosis_destroy(DmApotheosisSession*);
 std::int32_t dm_apotheosis_step(DmApotheosisSession*);
 std::int32_t dm_apotheosis_select_power(DmApotheosisSession*, std::uint8_t, std::uint8_t, std::uint8_t);
 std::int32_t dm_apotheosis_cast_at(DmApotheosisSession*, std::uint16_t, std::uint16_t);
+std::int32_t dm_apotheosis_pan(DmApotheosisSession*, float, float);
+std::int32_t dm_apotheosis_zoom(DmApotheosisSession*, float, float, float, std::uint32_t, std::uint32_t);
+std::int32_t dm_apotheosis_cast_screen(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
+std::int32_t dm_apotheosis_set_painterly(DmApotheosisSession*, std::int32_t);
 std::int32_t dm_apotheosis_set_drawer(DmApotheosisSession*, std::uint8_t);
 std::int32_t dm_apotheosis_scene_v3(const DmApotheosisSession*, std::uint32_t, std::uint32_t, std::uint8_t*, std::int32_t);
 std::int32_t dm_apotheosis_audio_pcm(DmApotheosisSession*, std::int16_t*, std::int32_t);
@@ -78,6 +82,9 @@ namespace {
 constexpr std::int32_t kAtlasWidth = 448;
 constexpr std::int32_t kAtlasHeight = 420;
 constexpr std::int32_t kAtlasBytes = 4 * kAtlasWidth * kAtlasHeight;
+constexpr std::int32_t kCivAtlasWidth = 512;
+constexpr std::int32_t kCivAtlasHeight = 512;
+constexpr std::int32_t kCivAtlasBytes = 4 * kCivAtlasWidth * kCivAtlasHeight;
 constexpr std::int32_t kAestheraWidth = 2048;
 constexpr std::int32_t kAestheraHeight = 2048;
 constexpr std::int32_t kAestheraBytes = 4 * kAestheraWidth * kAestheraHeight;
@@ -209,28 +216,27 @@ struct RendererHost {
     bool drawable() const noexcept { return attached && !paused; }
 
     bool initialize() {
-        // Upload all 4 EIDOLITH LUMEN II GPU atlases:
-        //   0/1: 448x420 Apotheosis 16-biome terrain atlas
-        //   2:   2048x2048 AESTHERA diorama/flora/species/citadel atlas (preserves legacy 512x512 quadrant)
-        //   3:   1024x1024 SOVEREIGN UI & 48 god-power icon atlas
-        //   4:   512x512 CELESTIAL weather & god-power VFX atlas
+        // Rust's slice contract requires initialized bytes before synthesis.
         std::unique_ptr<std::uint8_t[]> rgba(new (std::nothrow) std::uint8_t[kAtlasBytes]{});
-        std::unique_ptr<std::uint8_t[]> aesthera(new (std::nothrow) std::uint8_t[kAestheraBytes]{});
+        std::unique_ptr<std::uint8_t[]> civ_rgba(new (std::nothrow) std::uint8_t[kCivAtlasBytes]{});
+        // EIDOLITH copies both atlases to its own staging mailboxes on success.
+        return rgba && civ_rgba
+            && dm_make_world_atlas(rgba.get(), kAtlasBytes)
+            && renderer.uploadTerrainAtlas(kAtlasWidth, kAtlasHeight, rgba.get(), kAtlasBytes)
+            && dm_make_civilization_atlas(civ_rgba.get(), kCivAtlasBytes)
+            && renderer.uploadSurveyorAtlas(kCivAtlasWidth, kCivAtlasHeight, civ_rgba.get(), kCivAtlasBytes);
+    }
+
+    bool initializeApotheosis() {
+        // This Activity requires both packaged terrain and surveyor PNGs.
+        // Only the UI and VFX textures need synthesis before surface attach.
         std::unique_ptr<std::uint8_t[]> ui(new (std::nothrow) std::uint8_t[kSovereignUiBytes]{});
         std::unique_ptr<std::uint8_t[]> scene(new (std::nothrow) std::uint8_t[kCelestialBytes]{});
-        const bool ok_base = rgba && dm_make_apotheosis_terrain_atlas(rgba.get(), kAtlasBytes)
-            && renderer.uploadTerrainAtlas(kAtlasWidth, kAtlasHeight, rgba.get(), kAtlasBytes);
-        if (!ok_base) return false;
-        if (aesthera && dm_make_aesthera_atlas(aesthera.get(), kAestheraBytes)) {
-            renderer.uploadSurveyorAtlas(kAestheraWidth, kAestheraHeight, aesthera.get(), kAestheraBytes);
-        }
-        if (ui && dm_make_sovereign_ui_atlas(ui.get(), kSovereignUiBytes)) {
-            renderer.uploadUiAtlas(kSovereignUiWidth, kSovereignUiHeight, ui.get(), kSovereignUiBytes);
-        }
-        if (scene && dm_make_celestial_scene_atlas(scene.get(), kCelestialBytes)) {
-            renderer.uploadSceneAtlas(scene.get(), kCelestialBytes);
-        }
-        return true;
+        return ui && scene
+            && dm_make_sovereign_ui_atlas(ui.get(), kSovereignUiBytes)
+            && renderer.uploadUiAtlas(kSovereignUiWidth, kSovereignUiHeight, ui.get(), kSovereignUiBytes)
+            && dm_make_celestial_scene_atlas(scene.get(), kCelestialBytes)
+            && renderer.uploadSceneAtlas(scene.get(), kCelestialBytes);
     }
 
     bool uploadRuntimeAtlas(jint slot, jint w, jint h, const std::uint8_t* rgba, std::int32_t bytes) {
@@ -308,6 +314,18 @@ struct RendererHost {
 
     void invalidateTerrain() { submitted_revision = 0; }
 
+    void submitV3(const demiurge::wire::FrameV3& frame) {
+        const auto& m = frame.meta;
+        const auto count = static_cast<std::int32_t>(m.cols * m.rows);
+        // DMR3 carries complete terrain/light arrays. A cast can change tiles
+        // without advancing the world tick, so that tick is not a cache revision.
+        (void)renderer.renderFrame(m.cols, m.rows, frame.terrain.data(), count,
+            frame.lights.data(), count, m.origin_x, m.origin_y, m.pitch, width, height,
+            m.sky_top_argb, m.sky_horizon_argb, m.daylight,
+            frame.background.data(), frame.bg_flags.data(), m.bg_quads,
+            frame.foreground.data(), frame.fg_flags.data(), m.fg_quads, true, true);
+    }
+
     bool submit(const FrameView& frame, bool force_copy = false) {
         if (!drawable()) return false;
         const auto& packet = frame.packet;
@@ -341,6 +359,20 @@ struct IsolatedRenderer {
     RendererHost graphics;
     std::array<std::uint8_t, demiurge::wire::kMaxBytesV2> bytes{};
     demiurge::wire::FrameV2 decoded{};
+};
+
+// The opt-in realm never touches the Pantheon world handle or its saves.
+struct ApotheosisHost {
+    RendererHost graphics;
+    DmApotheosisSession* session = nullptr;
+    static constexpr std::size_t kCap = demiurge::wire::kHeaderBytesV3
+        + demiurge::wire::kMaxCells * 3
+        + (demiurge::wire::kMaxBgQuadsV3 + demiurge::wire::kMaxFgQuadsV3) * 68;
+    std::array<std::uint8_t, kCap> packet{};
+    demiurge::wire::FrameV3 frame{};
+    unsigned atlases = 0;
+
+    ~ApotheosisHost() { dm_apotheosis_destroy(session); }
 };
 
 bool valid_extent(jint width, jint height) noexcept {
@@ -931,3 +963,94 @@ APOTHEOSIS_JNI(jboolean, uploadRuntimeAtlas)(
 }
 
 #undef APOTHEOSIS_JNI
+
+// ---------------------------------------------------------------------------
+// Opt-in drawn world, separate from both Pantheon JNI endpoints.
+// ---------------------------------------------------------------------------
+#define REALM_JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_shamelessabyss_demiurge_ApotheosisActivity_##name
+
+REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint archetype) {
+    if (size < 0 || size > 5 || archetype < 0 || archetype > 7) return 0;
+    std::unique_ptr<ApotheosisHost> host(new (std::nothrow) ApotheosisHost());
+    if (!host || !host->graphics.initializeApotheosis()) return 0;
+    host->session = dm_apotheosis_create(static_cast<std::uint64_t>(seed), size, archetype);
+    return host->session ? to_handle(host.release()) : 0;
+}
+
+REALM_JNI(void, destroyRealm)(JNIEnv*, jclass, jlong handle) {
+    delete from_handle<ApotheosisHost>(handle);
+}
+
+REALM_JNI(jlong, realmSession)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    return host ? to_handle(host->session) : 0;
+}
+
+REALM_JNI(jboolean, attachRealm)(JNIEnv* env, jclass, jlong handle, jobject surface, jint w, jint h) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->atlases == 3u && valid_extent(w, h)
+        && (host->graphics.attached ? host->graphics.resize(w, h) : host->graphics.attach(env, surface, w, h)));
+}
+
+REALM_JNI(void, detachRealm)(JNIEnv*, jclass, jlong handle) {
+    if (auto* host = from_handle<ApotheosisHost>(handle)) host->graphics.detach();
+}
+
+REALM_JNI(void, pauseRealm)(JNIEnv*, jclass, jlong handle, jboolean paused) {
+    if (auto* host = from_handle<ApotheosisHost>(handle)) host->graphics.pause(paused != JNI_FALSE);
+}
+
+REALM_JNI(jboolean, drawRealm)(JNIEnv*, jclass, jlong handle) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host || !host->graphics.drawable() || host->atlases != 3u) return JNI_FALSE;
+    const auto w = static_cast<std::uint32_t>(host->graphics.width);
+    const auto h = static_cast<std::uint32_t>(host->graphics.height);
+    const auto n = dm_apotheosis_scene_v3(host->session, w, h, host->packet.data(), host->packet.size());
+    if (n <= 0 || static_cast<std::size_t>(n) > host->packet.size()
+        || !demiurge::wire::decode_v3(host->packet.data(), n, host->frame)
+        || host->frame.meta.width != w || host->frame.meta.height != h) return JNI_FALSE;
+    host->graphics.submitV3(host->frame);
+    return JNI_TRUE; // packet dispatched; poll realmProof for a fresh accepted present
+}
+
+REALM_JNI(jlongArray, realmProof)(JNIEnv* env, jclass, jlong handle) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return host ? create_proof(env, host->graphics) : nullptr;
+}
+
+REALM_JNI(jboolean, panRealm)(JNIEnv*, jclass, jlong handle, jfloat dx, jfloat dy) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() && dm_apotheosis_pan(host->session, dx, dy) != 0);
+}
+
+REALM_JNI(jboolean, zoomRealm)(JNIEnv*, jclass, jlong handle, jfloat f, jfloat x, jfloat y) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable()
+        && dm_apotheosis_zoom(host->session, f, x, y, host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, castRealm)(JNIEnv*, jclass, jlong handle, jfloat x, jfloat y) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable()
+        && dm_apotheosis_cast_screen(host->session, x, y, host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, uploadRealmAtlas)(JNIEnv* env, jclass, jlong handle, jint slot, jint w, jint h, jbyteArray rgba) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host || !rgba || host->graphics.attached
+        || !((slot == 0 && w == kAtlasWidth && h == kAtlasHeight)
+          || (slot == 1 && w == kAestheraWidth && h == kAestheraHeight))) return JNI_FALSE;
+    const auto count = w * h * 4;
+    if (env->GetArrayLength(rgba) != count) return JNI_FALSE;
+    std::unique_ptr<std::uint8_t[]> buf(new (std::nothrow) std::uint8_t[count]);
+    if (!buf) return JNI_FALSE;
+    env->GetByteArrayRegion(rgba, 0, count, reinterpret_cast<jbyte*>(buf.get()));
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    const bool accepted = slot == 0
+        ? host->graphics.renderer.uploadTerrainAtlas(w, h, buf.get(), count)
+        : host->graphics.renderer.uploadSurveyorAtlas(w, h, buf.get(), count);
+    if (!accepted) return JNI_FALSE;
+    host->atlases |= 1u << slot;
+    return jbool(host->atlases != 3u || dm_apotheosis_set_painterly(host->session, 1) != 0);
+}
+#undef REALM_JNI

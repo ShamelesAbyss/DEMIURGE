@@ -642,7 +642,7 @@ fn paint_env_prop(buf: &mut [u8], ox: usize, oy: usize, kind: EnvPropKind, stage
     }
 }
 
-fn paint_species_sprite(buf: &mut [u8], ox: usize, oy: usize, sp: SpeciesId, frame: usize) {
+pub(crate) fn paint_species_sprite(buf: &mut [u8], ox: usize, oy: usize, sp: SpeciesId, frame: usize) {
     let body_rgb = match sp {
         SpeciesId::VeldtGrazer => [212, 178, 118],
         SpeciesId::CanopyStag => [154, 106, 64],

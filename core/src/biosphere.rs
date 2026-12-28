@@ -8,6 +8,7 @@ use crate::anthropos::{InheritedTraits, breed_traits};
 use crate::cosmogenesis::BiomeKind;
 use crate::engine_bridge::DeterministicRng;
 
+mod checkpoint;
 pub const SPECIES_COUNT: usize = 16;
 pub const OBSERVATORY_HISTORY_LEN: usize = 64;
 
@@ -129,6 +130,7 @@ impl SpeciesId {
     }
 }
 
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreatureAnim {
     Idle,

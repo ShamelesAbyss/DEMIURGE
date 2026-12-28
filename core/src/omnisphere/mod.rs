@@ -77,6 +77,8 @@ impl OmnisphereWorld {
         let coord = RegionCoord::from_tile(tx, ty);
         if let Some(region) = self.cache.get(coord) {
             Some(region.cells[RegionCoord::local_index(tx, ty)])
+        } else if let Some(raw) = self.cache.archived_dirty.get(&coord) {
+            persistence::archived_cell(raw, RegionCoord::local_index(tx, ty))
         } else {
             let s = crate::cosmogenesis::sample_tile(&self.settings, tx, ty);
             Some(RegionCell {
@@ -151,6 +153,8 @@ impl OmnisphereWorld {
                         active_updates += 1;
                     } else if tick % 12 == 0 && c.water > 0 && c.water <= 24 && c.timber > 0 && c.forage < 24 {
                         c.forage = c.forage.saturating_add(1);
+                        c.modified = true;
+                        reg.dirty = true;
                         active_updates += 1;
                     }
                 }

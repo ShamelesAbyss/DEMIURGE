@@ -10,6 +10,11 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
         <service android:name=".LumenService" android:process=":lumen"
             android:exported="false" />
+        <activity android:name=".ApotheosisActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
+            android:resizeableActivity="true" />
         <activity android:name=".DemiurgeActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
