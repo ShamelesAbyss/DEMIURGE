@@ -1,0 +1,168 @@
+{
+  "schema": "demiurge-asset-manifest-v1",
+  "operation": "APOTHEOSIS",
+  "version": "0.2.0-apotheosis",
+  "engine_baseline": {
+    "name": "EIDOLITH",
+    "release": "v0.6.0 AION",
+    "commit": "2fd856309ec4ab59da8cbd4d62896404790d1c62"
+  },
+  "studio_evaluation": {
+    "source": "https://github.com/ShamelesAbyss/Chimera-Foundry",
+    "inspected": true,
+    "notes": "Evaluated Atelier packs (Hero Forge Mireglass Warden, Lanternfen Mechanisms, Living World Eye Reeds, Colossus, Riparian). Selected pure deterministic Rust atlas synthesis for runtime APK shipping to guarantee exact 4-slot Vulkan upload layout, zero duplicated filler, zero license ambiguity, and reproducible SHA-256 verification. Chimera-Foundry motion/gutter/alpha standards (top-left origin, nearest-edge gutters, straight alpha) are followed across all AESTHERA atlases."
+  },
+  "runtime_atlases": [
+    {
+      "id": "terrain_atlas_v2",
+      "binding": "u_terrain_atlas",
+      "selector": 1,
+      "width": 448,
+      "height": 420,
+      "format": "RGBA8888",
+      "bytes": 752640,
+      "generator": "crates/lumen_host/src/terrain_atlas.rs",
+      "contents": "240 slots (24x24 interior + 2px gutter): 16 biomes, organic variants, coastlines, waves, snow drifts, volcanic magma, emissive Aether & Crystal tiles"
+    },
+    {
+      "id": "aesthera_sprite_atlas_v1",
+      "binding": "u_surveyor_atlas",
+      "selector": 2,
+      "width": 2048,
+      "height": 2048,
+      "format": "RGBA8888",
+      "bytes": 16777216,
+      "generator": "crates/lumen_host/src/aesthera_atlas.rs",
+      "contents": "32x32, 48x48, and 64x64 genuine procedural pixel art: 5 tree families x 4 stages, environmental props, ruins, 16 species directional animation frames, expressive multi-frame citizens, 4 culture palettes, complete architecture & 4 64x64 Wonders"
+    },
+    {
+      "id": "sovereign_ui_atlas_v1",
+      "binding": "u_ui_atlas",
+      "selector": 3,
+      "width": 1024,
+      "height": 1024,
+      "format": "RGBA8888",
+      "bytes": 4194304,
+      "generator": "crates/lumen_host/src/sovereign_ui_atlas.rs",
+      "contents": "48 distinct 32x32 god-power icons, 5 category emblems, bronze/gold celestial panel frames, resource glyphs, crisp bitmap typography"
+    },
+    {
+      "id": "celestial_scene_atlas_v1",
+      "binding": "u_scene_atlas",
+      "selector": 4,
+      "width": 512,
+      "height": 512,
+      "format": "RGBA8888",
+      "bytes": 1048576,
+      "generator": "crates/lumen_host/src/celestial_atlas.rs",
+      "contents": "God-power VFX decals, meteors, lightning bolts, tornadoes, tsunamis, Aegis blessings, Blight curses, eclipse corona, Colossus & Herald guardians, cloud shadows, water caustics"
+    }
+  ],
+  "audio": {
+    "id": "euphonia_procedural_synth_v1",
+    "generator": "core/src/euphonia.rs",
+    "sample_rate_hz": 24000,
+    "channels": 2,
+    "format": "PCM16LE",
+    "packaged_bytes": 0,
+    "notes": "100% original real-time procedural synthesis: D Lydian adaptive music, biome ambience, spatial panning, 5-category god-power SFX, UI tones. Zero copyrighted melodies."
+  },
+  "total_gpu_atlas_bytes": 22772736,
+  "packaged_external_media_bytes": 2904265,
+  "generated_source_art": [
+    {
+      "path": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "bytes": 582259,
+      "sha256": "e504112022ef1f120cb6e477eee97dd000108384a89e53e5f5b64055f55c16e8",
+      "origin": "Original DEMIURGE generated art (Operation Apotheosis)"
+    },
+    {
+      "path": "assets/art/demiurge_key_art_banner.jpg",
+      "bytes": 1072299,
+      "sha256": "86761cea44c04e2b10d5b84b473da0d2744b107d64a9bee7dbfe6832a046ad56",
+      "origin": "Original DEMIURGE generated art (Operation Apotheosis)"
+    }
+  ],
+  "baked_sprites": [
+    {
+      "id": "walled_citadel",
+      "path": "assets/art/sprites/walled_citadel.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 151985,
+      "sha256": "f8812ffebd37d13dc74955af350d32a0aa7c82e7642f5408eae82843950013d2",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    },
+    {
+      "id": "cliff_castle",
+      "path": "assets/art/sprites/cliff_castle.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 163994,
+      "sha256": "c809897525c32904e7c3c0f2626967a74c935d689f5359b29704213746bc2e49",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    },
+    {
+      "id": "terracotta_cottage",
+      "path": "assets/art/sprites/terracotta_cottage.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 153118,
+      "sha256": "aa3e615d7fc823e119c2f1a57ac2c8e9cd47f55cd1a3174d0a65e977d6d68921",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    },
+    {
+      "id": "cobalt_cottage",
+      "path": "assets/art/sprites/cobalt_cottage.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 158455,
+      "sha256": "6ee19f1c2e99555d4fbff969def991aa07b99d2e0e03e09a21e025cb2e60854c",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    },
+    {
+      "id": "stone_bridge",
+      "path": "assets/art/sprites/stone_bridge.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 139125,
+      "sha256": "1ea42fb6ee794e59d107259e541cb4d8f1dd74eed50dc4fbc7b235b95cd2aa29",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    },
+    {
+      "id": "marble_ruins",
+      "path": "assets/art/sprites/marble_ruins.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 163168,
+      "sha256": "966fd4afe512621cc6c70fa815a50a60352e56c1fefd5cc50cbe5a0a6241f2bc",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    },
+    {
+      "id": "watchtower",
+      "path": "assets/art/sprites/watchtower.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 157923,
+      "sha256": "f1fe9cc1b79c5c6366503daf7c32e65dbefecc4195c86330c19c82ed44c321fe",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    },
+    {
+      "id": "sun_spire_wonder",
+      "path": "assets/art/sprites/sun_spire_wonder.png",
+      "width": 256,
+      "height": 512,
+      "bytes": 161939,
+      "sha256": "71fda371db00589dbf7045f28e62bf49fd920559bb0ac391a7bbf5d0b8960dd8",
+      "source_sheet": "assets/art/demiurge_citadel_architecture_sheet.jpg",
+      "origin": "Original DEMIURGE generated diorama art"
+    }
+  ]
+}

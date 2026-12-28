@@ -4,11 +4,20 @@ version = 4
 
 [[package]]
 name = "demiurge-core"
-version = "0.1.0"
+version = "0.2.0"
+dependencies = [
+ "eidolith",
+]
 
 [[package]]
 name = "demiurge-lumen-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "demiurge-core",
+ "eidolith",
 ]
+
+[[package]]
+name = "eidolith"
+version = "0.6.0"
+source = "git+https://github.com/ShamelesAbyss/EIDOLITH?rev=2fd856309ec4ab59da8cbd4d62896404790d1c62#2fd856309ec4ab59da8cbd4d62896404790d1c62"

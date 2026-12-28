@@ -10,6 +10,8 @@ DEMIURGE is an original god sandbox for Android. Shape the terrain, put life int
 
 ## Download Pantheon v0.0.3
 
+> **In Review — Operation Apotheosis (`0.2.0-apotheosis`, code 48):** Source transformation branch `ag/operation-apotheosis` adds COSMOGENESIS (`256²..8192²`), OMNISPHERE + `DME5`, ANTHROPOS (`CORTEX`/`HEREDITAS`/`MNEMOSYNE`), 16-species BIOSPHERE, 48 DIVINITY powers, PANTHEON ASCENDANT, EUPHONIA stereo audio, AESTHERA `2048×2048` sunlit mythic diorama art, CELESTIAL VFX, SOVEREIGN UI, and full `EIDOLITH v0.6.0 AION` integration. See [`docs/APOTHEOSIS_HANDOFF.md`](docs/APOTHEOSIS_HANDOFF.md) · [Visual Bible](docs/AESTHERA_VISUAL_BIBLE.md) · [Benchmarks](docs/APOTHEOSIS_BENCHMARKS.md) · [Asset Manifest](docs/ASSET_MANIFEST.md).
+
 [**Download the signed Android ARM64 APK**](https://github.com/ShamelesAbyss/DEMIURGE/releases/download/v0.0.3/DEMIURGE-Pantheon-code46-arm64.apk) · [Release notes](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.3) · [Previous AION release](https://github.com/ShamelesAbyss/DEMIURGE/releases/tag/v0.0.2)
 
 - **Build:** `0.1.44-pantheon` (Android code 46) · [Released source](https://github.com/ShamelesAbyss/DEMIURGE/commit/03a5db9c71f3507c78fd4c589a0747768b7b52f5)

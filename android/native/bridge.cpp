@@ -50,15 +50,42 @@ std::int32_t dm_finish_world_restore(DmWorld*, DmPreparedRestore**);
 std::int32_t dm_inspect_backup(const std::uint8_t*, std::int32_t, std::uint8_t*, std::int32_t);
 std::int32_t dm_make_world_atlas(std::uint8_t*, std::int32_t);
 std::int32_t dm_make_civilization_atlas(std::uint8_t*, std::int32_t);
+std::int32_t dm_make_apotheosis_terrain_atlas(std::uint8_t*, std::int32_t);
+std::int32_t dm_make_aesthera_atlas(std::uint8_t*, std::int32_t);
+std::int32_t dm_make_sovereign_ui_atlas(std::uint8_t*, std::int32_t);
+std::int32_t dm_make_celestial_scene_atlas(std::uint8_t*, std::int32_t);
+struct DmApotheosisSession;
+DmApotheosisSession* dm_apotheosis_create(std::uint64_t, std::uint8_t, std::uint8_t);
+void dm_apotheosis_destroy(DmApotheosisSession*);
+std::int32_t dm_apotheosis_step(DmApotheosisSession*);
+std::int32_t dm_apotheosis_select_power(DmApotheosisSession*, std::uint8_t, std::uint8_t, std::uint8_t);
+std::int32_t dm_apotheosis_cast_at(DmApotheosisSession*, std::uint16_t, std::uint16_t);
+std::int32_t dm_apotheosis_set_drawer(DmApotheosisSession*, std::uint8_t);
+std::int32_t dm_apotheosis_scene_v3(const DmApotheosisSession*, std::uint32_t, std::uint32_t, std::uint8_t*, std::int32_t);
+std::int32_t dm_apotheosis_audio_pcm(DmApotheosisSession*, std::int16_t*, std::int32_t);
+std::int32_t dm_apotheosis_audio_volumes(DmApotheosisSession*, float, float, float, float, float, std::int32_t);
+std::int32_t dm_apotheosis_aegis_telemetry(DmApotheosisSession*, std::uint64_t, std::int32_t, std::int64_t, std::int64_t, std::int32_t, std::int32_t);
+std::int32_t dm_apotheosis_set_governor_mode(DmApotheosisSession*, std::uint8_t);
+std::int32_t dm_apotheosis_save_dme5(const DmApotheosisSession*, std::uint8_t*, std::int32_t);
+std::int32_t dm_apotheosis_load_dme5(DmApotheosisSession*, const std::uint8_t*, std::int32_t);
+std::int32_t dm_apotheosis_oracle_json(DmApotheosisSession*, std::uint8_t*, std::int32_t);
+std::int32_t dm_apotheosis_search_powers(const char*, std::uint8_t*, std::int32_t);
+std::int32_t dm_cosmogenesis_preview(std::uint64_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t, std::int8_t, std::int8_t, std::int32_t, std::int32_t, std::uint8_t*, std::int32_t);
 }
 
 namespace {
 constexpr std::int32_t kAtlasWidth = 448;
 constexpr std::int32_t kAtlasHeight = 420;
 constexpr std::int32_t kAtlasBytes = 4 * kAtlasWidth * kAtlasHeight;
-constexpr std::int32_t kCivAtlasWidth = 512;
-constexpr std::int32_t kCivAtlasHeight = 512;
-constexpr std::int32_t kCivAtlasBytes = 4 * kCivAtlasWidth * kCivAtlasHeight;
+constexpr std::int32_t kAestheraWidth = 2048;
+constexpr std::int32_t kAestheraHeight = 2048;
+constexpr std::int32_t kAestheraBytes = 4 * kAestheraWidth * kAestheraHeight;
+constexpr std::int32_t kSovereignUiWidth = 1024;
+constexpr std::int32_t kSovereignUiHeight = 1024;
+constexpr std::int32_t kSovereignUiBytes = 4 * kSovereignUiWidth * kSovereignUiHeight;
+constexpr std::int32_t kCelestialWidth = 512;
+constexpr std::int32_t kCelestialHeight = 512;
+constexpr std::int32_t kCelestialBytes = 4 * kCelestialWidth * kCelestialHeight;
 constexpr std::int32_t kHudBudget = 4096;
 // Equal to Rust MAX_WORLD_V4_BYTES and TerrainStore.MAX_PAYLOAD_BYTES.
 constexpr std::int32_t kMaxSnapshot = 558136;
@@ -181,15 +208,28 @@ struct RendererHost {
     bool drawable() const noexcept { return attached && !paused; }
 
     bool initialize() {
-        // Rust's slice contract requires initialized bytes before synthesis.
+        // Upload all 4 EIDOLITH LUMEN II GPU atlases:
+        //   0/1: 448x420 Apotheosis 16-biome terrain atlas
+        //   2:   2048x2048 AESTHERA diorama/flora/species/citadel atlas (preserves legacy 512x512 quadrant)
+        //   3:   1024x1024 SOVEREIGN UI & 48 god-power icon atlas
+        //   4:   512x512 CELESTIAL weather & god-power VFX atlas
         std::unique_ptr<std::uint8_t[]> rgba(new (std::nothrow) std::uint8_t[kAtlasBytes]{});
-        std::unique_ptr<std::uint8_t[]> civ_rgba(new (std::nothrow) std::uint8_t[kCivAtlasBytes]{});
-        // EIDOLITH copies both atlases to its own staging mailboxes on success.
-        return rgba && civ_rgba
-            && dm_make_world_atlas(rgba.get(), kAtlasBytes)
-            && renderer.uploadTerrainAtlas(kAtlasWidth, kAtlasHeight, rgba.get(), kAtlasBytes)
-            && dm_make_civilization_atlas(civ_rgba.get(), kCivAtlasBytes)
-            && renderer.uploadSurveyorAtlas(kCivAtlasWidth, kCivAtlasHeight, civ_rgba.get(), kCivAtlasBytes);
+        std::unique_ptr<std::uint8_t[]> aesthera(new (std::nothrow) std::uint8_t[kAestheraBytes]{});
+        std::unique_ptr<std::uint8_t[]> ui(new (std::nothrow) std::uint8_t[kSovereignUiBytes]{});
+        std::unique_ptr<std::uint8_t[]> scene(new (std::nothrow) std::uint8_t[kCelestialBytes]{});
+        const bool ok_base = rgba && dm_make_apotheosis_terrain_atlas(rgba.get(), kAtlasBytes)
+            && renderer.uploadTerrainAtlas(kAtlasWidth, kAtlasHeight, rgba.get(), kAtlasBytes);
+        if (!ok_base) return false;
+        if (aesthera && dm_make_aesthera_atlas(aesthera.get(), kAestheraBytes)) {
+            renderer.uploadSurveyorAtlas(kAestheraWidth, kAestheraHeight, aesthera.get(), kAestheraBytes);
+        }
+        if (ui && dm_make_sovereign_ui_atlas(ui.get(), kSovereignUiBytes)) {
+            renderer.uploadUiAtlas(kSovereignUiWidth, kSovereignUiHeight, ui.get(), kSovereignUiBytes);
+        }
+        if (scene && dm_make_celestial_scene_atlas(scene.get(), kCelestialBytes)) {
+            renderer.uploadSceneAtlas(scene.get(), kCelestialBytes);
+        }
+        return true;
     }
 
     bool attach(JNIEnv* env, jobject surface, jint new_width, jint new_height) {
@@ -712,3 +752,128 @@ ISOLATED_JNI(jstring, rendererStatus)(JNIEnv* env, jclass, jlong handle) {
 }
 
 #undef ISOLATED_JNI
+
+// ---------------------------------------------------------------------------
+// Operation Apotheosis JNI Bridge (`ApotheosisBridge.java`)
+// ---------------------------------------------------------------------------
+#define APOTHEOSIS_JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_shamelessabyss_demiurge_ApotheosisBridge_##name
+
+APOTHEOSIS_JNI(jlong, createSession)(JNIEnv*, jclass, jlong seed, jint size_preset, jint archetype) {
+    return to_handle(dm_apotheosis_create(static_cast<std::uint64_t>(seed),
+        static_cast<std::uint8_t>(size_preset), static_cast<std::uint8_t>(archetype)));
+}
+
+APOTHEOSIS_JNI(void, destroySession)(JNIEnv*, jclass, jlong handle) {
+    dm_apotheosis_destroy(from_handle<DmApotheosisSession>(handle));
+}
+
+APOTHEOSIS_JNI(jboolean, stepSession)(JNIEnv*, jclass, jlong handle) {
+    return jbool(dm_apotheosis_step(from_handle<DmApotheosisSession>(handle)) != 0);
+}
+
+APOTHEOSIS_JNI(jboolean, selectPower)(JNIEnv*, jclass, jlong handle, jint power_id, jint brush, jint intensity) {
+    return jbool(dm_apotheosis_select_power(from_handle<DmApotheosisSession>(handle),
+        static_cast<std::uint8_t>(power_id), static_cast<std::uint8_t>(brush),
+        static_cast<std::uint8_t>(intensity)) != 0);
+}
+
+APOTHEOSIS_JNI(jboolean, castAt)(JNIEnv*, jclass, jlong handle, jint wx, jint wy) {
+    return jbool(dm_apotheosis_cast_at(from_handle<DmApotheosisSession>(handle),
+        static_cast<std::uint16_t>(wx), static_cast<std::uint16_t>(wy)) != 0);
+}
+
+APOTHEOSIS_JNI(jboolean, setDrawer)(JNIEnv*, jclass, jlong handle, jint drawer) {
+    return jbool(dm_apotheosis_set_drawer(from_handle<DmApotheosisSession>(handle),
+        static_cast<std::uint8_t>(drawer)) != 0);
+}
+
+APOTHEOSIS_JNI(jint, renderAudioPcm)(JNIEnv* env, jclass, jlong handle, jshortArray out_pcm) {
+    auto* sess = from_handle<DmApotheosisSession>(handle);
+    if (!sess || !out_pcm) return 0;
+    const jsize n = env->GetArrayLength(out_pcm);
+    if (n < 2) return 0;
+    std::unique_ptr<std::int16_t[]> buf(new (std::nothrow) std::int16_t[static_cast<std::size_t>(n)]);
+    if (!buf) return 0;
+    const auto frames = dm_apotheosis_audio_pcm(sess, buf.get(), n);
+    if (frames > 0) {
+        env->SetShortArrayRegion(out_pcm, 0, frames * 2, reinterpret_cast<const jshort*>(buf.get()));
+    }
+    return frames;
+}
+
+APOTHEOSIS_JNI(jboolean, setAudioVolumes)(JNIEnv*, jclass, jlong handle, jfloat master, jfloat music, jfloat ambient, jfloat effects, jfloat ui, jboolean muted) {
+    return jbool(dm_apotheosis_audio_volumes(from_handle<DmApotheosisSession>(handle),
+        master, music, ambient, effects, ui, muted ? 1 : 0) != 0);
+}
+
+APOTHEOSIS_JNI(jint, reportAegisTelemetry)(JNIEnv*, jclass, jlong handle, jlong now_us, jint mem_permille, jlong cpu_us, jlong gpu_us, jint thermal_level, jint display_hz) {
+    return dm_apotheosis_aegis_telemetry(from_handle<DmApotheosisSession>(handle),
+        static_cast<std::uint64_t>(now_us), mem_permille, cpu_us, gpu_us, thermal_level, display_hz);
+}
+
+APOTHEOSIS_JNI(jboolean, setGovernorMode)(JNIEnv*, jclass, jlong handle, jint mode) {
+    return jbool(dm_apotheosis_set_governor_mode(from_handle<DmApotheosisSession>(handle),
+        static_cast<std::uint8_t>(mode)) != 0);
+}
+
+APOTHEOSIS_JNI(jbyteArray, cosmogenesisPreview)(JNIEnv* env, jclass, jlong seed, jint size_preset, jint archetype, jint land_ratio, jint mountains, jint temp_off, jint rain_off, jint w, jint h) {
+    if (w <= 0 || h <= 0 || w > 256 || h > 256) return nullptr;
+    const std::int32_t bytes = w * h * 4;
+    std::unique_ptr<std::uint8_t[]> rgba(new (std::nothrow) std::uint8_t[static_cast<std::size_t>(bytes)]);
+    if (!rgba) return nullptr;
+    const auto written = dm_cosmogenesis_preview(static_cast<std::uint64_t>(seed),
+        static_cast<std::uint8_t>(size_preset), static_cast<std::uint8_t>(archetype),
+        static_cast<std::uint8_t>(land_ratio), static_cast<std::uint8_t>(mountains),
+        static_cast<std::int8_t>(temp_off), static_cast<std::int8_t>(rain_off),
+        w, h, rgba.get(), bytes);
+    if (written != bytes) return nullptr;
+    jbyteArray out = env->NewByteArray(bytes);
+    if (out) env->SetByteArrayRegion(out, 0, bytes, reinterpret_cast<const jbyte*>(rgba.get()));
+    return out;
+}
+
+APOTHEOSIS_JNI(jstring, exportOracleJson)(JNIEnv* env, jclass, jlong handle) {
+    auto* sess = from_handle<DmApotheosisSession>(handle);
+    if (!sess) return nullptr;
+    std::unique_ptr<std::uint8_t[]> buf(new (std::nothrow) std::uint8_t[65536]{});
+    if (!buf) return nullptr;
+    const auto n = dm_apotheosis_oracle_json(sess, buf.get(), 65535);
+    return n > 0 ? env->NewStringUTF(reinterpret_cast<const char*>(buf.get())) : nullptr;
+}
+
+APOTHEOSIS_JNI(jbyteArray, searchPowers)(JNIEnv* env, jclass, jstring query) {
+    const char* q = query ? env->GetStringUTFChars(query, nullptr) : "";
+    std::array<std::uint8_t, 64> ids{};
+    const auto n = dm_apotheosis_search_powers(q, ids.data(), static_cast<std::int32_t>(ids.size()));
+    if (query) env->ReleaseStringUTFChars(query, q);
+    if (n <= 0) return env->NewByteArray(0);
+    jbyteArray out = env->NewByteArray(n);
+    if (out) env->SetByteArrayRegion(out, 0, n, reinterpret_cast<const jbyte*>(ids.data()));
+    return out;
+}
+
+APOTHEOSIS_JNI(jbyteArray, saveDme5)(JNIEnv* env, jclass, jlong handle) {
+    auto* sess = from_handle<DmApotheosisSession>(handle);
+    if (!sess) return nullptr;
+    constexpr std::int32_t kCap = 8 * 1024 * 1024;
+    std::unique_ptr<std::uint8_t[]> buf(new (std::nothrow) std::uint8_t[kCap]);
+    if (!buf) return nullptr;
+    const auto n = dm_apotheosis_save_dme5(sess, buf.get(), kCap);
+    if (n <= 0) return nullptr;
+    jbyteArray out = env->NewByteArray(n);
+    if (out) env->SetByteArrayRegion(out, 0, n, reinterpret_cast<const jbyte*>(buf.get()));
+    return out;
+}
+
+APOTHEOSIS_JNI(jboolean, loadDme5)(JNIEnv* env, jclass, jlong handle, jbyteArray data) {
+    auto* sess = from_handle<DmApotheosisSession>(handle);
+    if (!sess || !data) return JNI_FALSE;
+    const auto len = env->GetArrayLength(data);
+    if (len <= 0 || len > 16 * 1024 * 1024) return JNI_FALSE;
+    std::unique_ptr<std::uint8_t[]> buf(new (std::nothrow) std::uint8_t[static_cast<std::size_t>(len)]);
+    if (!buf) return JNI_FALSE;
+    env->GetByteArrayRegion(data, 0, len, reinterpret_cast<jbyte*>(buf.get()));
+    return jbool(dm_apotheosis_load_dme5(sess, buf.get(), len) != 0);
+}
+
+#undef APOTHEOSIS_JNI
