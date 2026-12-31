@@ -76,6 +76,7 @@ std::int32_t dm_apotheosis_atlas_toggle(DmApotheosisSession*);
 std::int32_t dm_apotheosis_atlas_places(const DmApotheosisSession*, char*, std::int32_t);
 std::int32_t dm_apotheosis_atlas_focus(DmApotheosisSession*, std::uint32_t);
 std::int32_t dm_apotheosis_atlas_touch(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
+DmApotheosisSession* dm_apotheosis_create_populated(std::uint64_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t);
 std::int32_t dm_apotheosis_chronicle(const DmApotheosisSession*, char*, std::int32_t);
 std::int32_t dm_apotheosis_focus_chronicle(DmApotheosisSession*, std::uint64_t);
 std::int32_t dm_apotheosis_zoom(DmApotheosisSession*, float, float, float, std::uint32_t, std::uint32_t);
@@ -986,9 +987,9 @@ APOTHEOSIS_JNI(jboolean, uploadRuntimeAtlas)(
 // ---------------------------------------------------------------------------
 #define REALM_JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_shamelessabyss_demiurge_ApotheosisActivity_##name
 
-REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint archetype, jint scenario, jint land, jint wildlife) {
+REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint archetype, jint scenario, jint land, jint wildlife, jint civDensity) {
     if (size < 0 || size > 5 || archetype < 0 || archetype > 7 ||
-        land < 10 || land > 92 || wildlife < 0 || wildlife > 100) return 0;
+        land < 10 || land > 92 || wildlife < 0 || wildlife > 100 || civDensity < 0 || civDensity > 100) return 0;
     std::unique_ptr<ApotheosisHost> host(new (std::nothrow) ApotheosisHost());
     if (!host || !host->graphics.initializeApotheosis()) return 0;
     if (scenario == 1) host->session = dm_apotheosis_create_river_scenario();
@@ -997,7 +998,7 @@ REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint arche
     else if (scenario == 4) host->session = dm_apotheosis_create_accord_scenario();
     else if (scenario == 5) host->session = dm_apotheosis_create_wetland_scenario();
     else if (scenario == 6) host->session = dm_apotheosis_create_expedition_scenario();
-    else if (scenario == 0) host->session = dm_apotheosis_create_configured(static_cast<std::uint64_t>(seed), size, archetype, land, wildlife);
+    else if (scenario == 0) host->session = dm_apotheosis_create_populated(static_cast<std::uint64_t>(seed), size, archetype, land, wildlife, civDensity);
     else return 0;
     return host->session ? to_handle(host.release()) : 0;
 }

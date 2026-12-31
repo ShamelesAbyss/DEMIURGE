@@ -297,3 +297,20 @@ to schedule 30 native draw packets per second; Smooth opts into a target
 of up to 60. If packet preparation stays expensive, the schedule backs off.
 These are planning targets, not measured display FPS. The authoritative
 simulation remains on its original tick; no paid device session was used.
+
+## First Nations (build 66)
+
+Create a new Living Kingdoms realm with **Starting settlements** above zero.
+The generator looks for bounded, separated, habitable sites and founds up
+to six real starter camps. Sparse or hostile seeds may get fewer; an
+uninhabitable map is not “fixed” by painting settler tiles onto it. Set the
+slider to **No camps** for a blank world, independently of wildlife. The
+terrain preview does not display camps. Older saves and test sandboxes do
+not gain new starter camps when loading.
+
+For a repeatable check, choose **Fjordlands**, **Tiny**, seed **4507**, land
+balance **74**, wildlife **0**, and settlement density **100**. After
+creating the world, tap **World → Places**, jump to a camp and inspect its
+real residents. Compare the same settings with density zero. Save and
+reopen the populated world; the existing residents and their founding
+records should remain, without a second seeding pass.

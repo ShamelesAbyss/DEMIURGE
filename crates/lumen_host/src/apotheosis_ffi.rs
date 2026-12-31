@@ -831,6 +831,27 @@ pub extern "C" fn dm_apotheosis_create_configured(
     }
 }
 
+/// Android configured creation opts into real starter settlements. The
+/// historical constructors and save restoration deliberately do not seed.
+#[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_populated(
+    seed: u64, size_preset: u8, archetype: u8, land: u8, wildlife: u8, civ_density: u8,
+) -> *mut ApotheosisSession {
+    let settings = WorldGenSettings {
+        seed,
+        size: WorldSizePreset::from_u8(size_preset).unwrap_or_default(),
+        archetype: WorldArchetype::from_u8(archetype).unwrap_or_default(),
+        land_water_ratio: land,
+        starting_wildlife: wildlife,
+        starting_civ_density: civ_density,
+        ..WorldGenSettings::default()
+    };
+    let Ok(mut session) = ApotheosisSession::new(settings) else { return ptr::null_mut(); };
+    let density = session.world.settings.starting_civ_density;
+    demiurge_core::living_kingdoms::seed_early_kingdoms(&mut session.world, &mut session.kingdoms, density);
+    Box::into_raw(Box::new(session))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_destroy(ptr_s: *mut ApotheosisSession) {
     if !ptr_s.is_null() {
@@ -1291,6 +1312,33 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn android_opt_in_starting_settlements_are_live_deterministic_and_never_reseed_on_restore() {
+        use demiurge_core::civilization::memoria::EventKind;
+        let size = WorldSizePreset::Tiny as u8;
+        let arch = WorldArchetype::Fjordlands as u8;
+        let blank = dm_apotheosis_create_populated(4507,size,arch,74,0,0);
+        let real = dm_apotheosis_create_populated(4507,size,arch,74,0,100);
+        let repeat = dm_apotheosis_create_populated(4507,size,arch,74,0,100);
+        assert!(!blank.is_null() && !real.is_null() && !repeat.is_null());
+        let (blank, mut real, repeat) = unsafe { (Box::from_raw(blank),Box::from_raw(real),Box::from_raw(repeat)) };
+        assert_eq!(blank.kingdoms.civilization().polis.len(),0);
+        let count = real.kingdoms.civilization().polis.len();
+        assert!((1..=6).contains(&count));
+        let owned = real.kingdoms.civilization().inhabitants.len();
+        assert!(owned >= count * 3);
+        assert_eq!(real.kingdoms.civilization().chronicle.epoch_events().iter()
+            .filter(|e| e.kind == EventKind::SettlementFounded).count(),count);
+        assert_eq!(real.world.tick,0);
+        let checkpoint = real.snapshot().unwrap();
+        assert_eq!(checkpoint,repeat.snapshot().unwrap());
+        let mut restored = ApotheosisSession::restore(&checkpoint,false).unwrap();
+        assert_eq!(checkpoint,restored.snapshot().unwrap());
+        real.step_tick(); restored.step_tick();
+        assert_eq!(restored.snapshot(),real.snapshot());
+        assert_eq!(restored.world.settings.starting_civ_density,100);
     }
 
     #[test]

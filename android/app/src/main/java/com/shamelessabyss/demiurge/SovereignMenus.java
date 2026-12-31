@@ -47,10 +47,11 @@ public final class SovereignMenus {
     // Match WorldGenSettings::sanitized and the native defaults.
     private static final int MIN_LAND = 10, MAX_LAND = 92, DEFAULT_LAND = 52;
     private static final int DEFAULT_WILDLIFE = 60;
+    private static final int DEFAULT_SETTLEMENTS = 35;
     private static final int PREVIEW_EDGE = 128;
 
     public interface OnCreateWorld {
-        void create(long seed, int sizePreset, int archetype, int landPercent, int wildlifeDensity);
+        void create(long seed, int sizePreset, int archetype, int landPercent, int wildlifeDensity, int civDensity);
     }
 
     public static void showCosmogenesisDialog(Activity activity, OnCreateWorld callback) {
@@ -71,7 +72,7 @@ public final class SovereignMenus {
         preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
         preview.setContentDescription("Terrain preview of the proposed world");
         root.addView(preview, new LinearLayout.LayoutParams(-1, dp(activity, 140)));
-        TextView previewStatus = worldLabel(activity, "Terrain preview only. Wildlife is not shown.",
+        TextView previewStatus = worldLabel(activity, "Terrain preview only. Wildlife and settlement camps are not shown.",
                 TEXT_LIGHT, 13f);
         previewStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(previewStatus);
@@ -122,6 +123,25 @@ public final class SovereignMenus {
         root.addView(wildlife);
         root.addView(worldLabel(activity, "0 starts with no wild creatures.", TEXT_LIGHT, 13f));
 
+        TextView settlementValue = worldLabel(activity, "Starting settlements: " + DEFAULT_SETTLEMENTS + " / 100",
+                GOLD, 15f);
+        root.addView(settlementValue);
+        SeekBar settlements = new SeekBar(activity);
+        settlements.setMax(100);
+        settlements.setProgress(DEFAULT_SETTLEMENTS);
+        settlements.setContentDescription("Starting settlements. Zero starts with no settlement camps.");
+        root.addView(settlements);
+        root.addView(worldLabel(activity, "Places real camps when the world starts. 0 starts without camps.",
+                TEXT_LIGHT, 13f));
+        settlements.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                settlementValue.setText(value == 0 ? "Starting settlements: 0 (no camps)"
+                        : "Starting settlements: " + value + " / 100");
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+
         final Runnable markStale = new Runnable() {
             @Override public void run() {
                 previewStatus.setText("Terrain settings changed. Refresh the preview.");
@@ -171,7 +191,7 @@ public final class SovereignMenus {
                 if (seed == null) return;
                 dialog.dismiss();
                 callback.create(seed, sizeSpinner.getSelectedItemPosition(), archSpinner.getSelectedItemPosition(),
-                        land.getProgress(), wildlife.getProgress());
+                        land.getProgress(), wildlife.getProgress(), settlements.getProgress());
             }
         });
         AdapterView.OnItemSelectedListener terrainChanged = new AdapterView.OnItemSelectedListener() {
@@ -229,7 +249,7 @@ public final class SovereignMenus {
         Bitmap bitmap = Bitmap.createBitmap(PREVIEW_EDGE, PREVIEW_EDGE, Bitmap.Config.ARGB_8888);
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba));
         preview.setImageBitmap(bitmap);
-        status.setText("Terrain preview only. Wildlife is not shown.");
+        status.setText("Terrain preview only. Wildlife and settlement camps are not shown.");
     }
 
     public static void showPowerLibrary(Activity activity, long sessionHandle) {

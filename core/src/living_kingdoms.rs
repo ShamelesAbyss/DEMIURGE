@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod survey;
 mod expedition;
 mod prowler_den;
+mod starter_kingdoms;
+pub use starter_kingdoms::seed_early_kingdoms;
 pub mod river_scenario;
 pub mod refuge_scenario;
 pub mod watercourse_scenario;

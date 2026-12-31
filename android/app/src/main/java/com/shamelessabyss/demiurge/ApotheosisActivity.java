@@ -74,7 +74,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     static { System.loadLibrary("demiurge"); }
     static final String EXTRA_LIVING_TRIAL = "com.shamelessabyss.demiurge.LIVING_TRIAL";
-    private static native long createRealm(long seed, int size, int archetype, int scenario, int land, int wildlife);
+    private static native long createRealm(long seed, int size, int archetype, int scenario, int land, int wildlife, int civDensity);
     private static native boolean trialPower(long host, boolean flood, int trial);
     private static native void destroyRealm(long host);
     private static native long realmSession(long host);
@@ -263,17 +263,17 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             byte[] payload = readWorld();
             if (payload == null && trial != 0) {
                 scenarioIntroPending = trial == 4 || trial == 5 || trial == 6;
-                openRealm(4507L, 0, 0, 52, 60, null);
+                openRealm(4507L, 0, 0, 52, 60, 0, null);
             } else if (payload == null) {
                 SovereignMenus.showCosmogenesisDialog(this,
                         new SovereignMenus.OnCreateWorld() {
-                            @Override public void create(long seed, int size, int archetype, int land, int wildlife) {
-                                openRealm(seed, size, archetype, land, wildlife, null);
+                            @Override public void create(long seed, int size, int archetype, int land, int wildlife, int civDensity) {
+                                openRealm(seed, size, archetype, land, wildlife, civDensity, null);
                             }
                         });
             } else {
                 // The validated DME5 header replaces the placeholder seed and settings.
-                openRealm(0L, 0, 0, 52, 0, payload);
+                openRealm(0L, 0, 0, 52, 0, 0, payload);
             }
         } catch (IOException e) {
             Log.w(TAG, "Separate realm checkpoint could not be read", e);
@@ -292,9 +292,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         return result;
     }
 
-    private void openRealm(long seed, int size, int archetype, int land, int wildlife, byte[] saved) {
+    private void openRealm(long seed, int size, int archetype, int land, int wildlife, int civDensity, byte[] saved) {
         if (started || isFinishing() || isDestroyed()) return;
-        host = createRealm(seed, size, archetype, saved == null ? trial : 0, land, wildlife);
+        host = createRealm(seed, size, archetype, saved == null ? trial : 0, land, wildlife, civDensity);
         session = host == 0L ? 0L : realmSession(host);
         if (session == 0L || (saved != null && !ApotheosisBridge.loadDme5(session, saved))) {
             failStart("Living Kingdoms world unavailable · Files unchanged");
