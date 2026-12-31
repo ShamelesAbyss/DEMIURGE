@@ -14,6 +14,7 @@ pub mod divinity;
 pub mod engine_bridge;
 pub mod euphonia;
 pub mod lab_snapshot;
+pub mod living_kingdoms;
 pub mod omnisphere;
 pub mod settlement;
 pub mod settlement_snapshot;
@@ -27,7 +28,7 @@ pub use snapshot::SnapshotError;
 
 pub const WADE_MAX: u8 = 4;
 pub const MAX_WATER: u8 = 120;
-pub const ENGINE_REVISION: &str = "6851ad796e3737eb67159230f6e91e65a071a9bf";
+pub const ENGINE_REVISION: &str = "e35589df9d6f43b42ec987c7b088bde65bf0afd4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {

@@ -34,8 +34,17 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final String TAG = "DEMIURGE-REALM";
     private static final int MAX_SAVE_BYTES = 8 * 1024 * 1024;
     private static final long STEP_INTERVAL_MS = 250L;
+    private static final long FRAME_COALESCE_MS = 16L;
+    private static final long PRESENTATION_INTERVAL_MS = 50L;
     private static final long RETRY_INTERVAL_MS = 100L;
     private static final long RENDER_TIMEOUT_MS = 3000L;
+    // Native lifeRealm action numbers; -1 keeps the existing terrain power active.
+    private static final int TAP_POWER = -1;
+    private static final int TAP_INSPECT = 0;
+    private static final String[] LIFE_ACTIONS = {
+            "Inspect a settlement", "Found a human settlement",
+            "Found a dwarf settlement", "Place a monster lair"
+    };
     private static final int[] BRUSHES = {1, 3, 5, 9, 15};
     private static final int[] POWER_IDS = {2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18,
             22, 23, 27, 28, 29, 32, 33, 38, 40, 41, 42, 43, 44, 46, 47};
@@ -57,8 +66,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native boolean drawRealm(long host);
     private static native long[] realmProof(long host);
     private static native boolean panRealm(long host, float dx, float dy);
+    private static native boolean fitWorld(long host);
     private static native boolean zoomRealm(long host, float factor, float x, float y);
     private static native boolean castRealm(long host, float x, float y);
+    private static native String lifeRealm(long host, int action, float x, float y);
     static native boolean uploadRealmAtlas(long host, int slot, int w, int h, byte[] rgba);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -66,16 +77,23 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private SurfaceView surface;
     private SurfaceHolder holder;
     private TextView status;
-    private Button powerButton, runButton, stepButton, saveButton, toolsButton;
+    private Button lifeButton, powerButton, runButton, stepButton, saveButton, toolsButton;
     private long host, session;
     private long initialPresent, proofDeadline;
     private int width, height, brush = 5, powerIndex = 5;
+    private int tapAction = TAP_POWER;
     private boolean resumed, started, attached, proven, dirty, running, multiTouch, castReady;
     private boolean drawPosted;
     private final Runnable drawFrame = new Runnable() {
         @Override public void run() {
             drawPosted = false;
             dispatchFrame();
+        }
+    };
+
+    private final Runnable animatedPresentation = new Runnable() {
+        @Override public void run() {
+            if (ready()) requestDraw();
         }
     };
 
@@ -95,7 +113,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        worldFile = new AtomicFile(new File(getFilesDir(), "apotheosis-active.dme5"));
+        // Existing Apotheosis saves stay untouched; populated Living Kingdoms
+        // checkpoints belong to this separate slot.
+        worldFile = new AtomicFile(new File(getFilesDir(), "living-kingdoms-active.dme5"));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -108,16 +128,33 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         back.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { finish(); }
         });
-        heading.addView(back);
+        heading.addView(back, new LinearLayout.LayoutParams(0, -2, 1f));
         status = new TextView(this);
         status.setTextSize(15f);
         status.setTextColor(0xffeed6a1);
-        status.setText("Apotheosis · Separate realm");
-        heading.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
+        status.setText("Living Kingdoms");
+        status.setMaxLines(2);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Button worldView = new Button(this);
+        worldView.setText("World");
+        worldView.setContentDescription("Fit the entire world");
+        worldView.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (ready() && fitWorld(host)) requestDraw();
+            }
+        });
+        heading.addView(worldView, new LinearLayout.LayoutParams(0, -2, 1f));
+        lifeButton = new Button(this);
+        lifeButton.setText("Life");
+        lifeButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showLife(); }
+        });
+        heading.addView(lifeButton, new LinearLayout.LayoutParams(0, -2, 1f));
         root.addView(heading);
+        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
         surface = new SurfaceView(this);
-        surface.setContentDescription("Apotheosis Vulkan world. Drag to pan, pinch to zoom, tap to cast.");
+        surface.setContentDescription("Living Kingdoms Vulkan world. Drag to pan, pinch to zoom, tap to use the selected tool.");
         if (Build.VERSION.SDK_INT >= 34) {
             surface.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
         }
@@ -145,7 +182,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         });
         saveButton = button(actions, "Save", new Runnable() {
             @Override public void run() {
-                if (saveWorld()) message("Apotheosis realm saved.");
+                if (saveWorld()) message("Living Kingdoms realm saved.");
             }
         });
         root.addView(actions);
@@ -168,7 +205,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             }
         } catch (IOException e) {
             Log.w(TAG, "Separate realm checkpoint could not be read", e);
-            status.setText("Apotheosis save unavailable · Pantheon unchanged");
+            status.setText("Living Kingdoms save unavailable · Pantheon unchanged");
         }
     }
 
@@ -188,7 +225,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         host = createRealm(seed, size, archetype);
         session = host == 0L ? 0L : realmSession(host);
         if (session == 0L || (saved != null && !ApotheosisBridge.loadDme5(session, saved))) {
-            failStart("Apotheosis world unavailable · Files unchanged");
+            failStart("Living Kingdoms world unavailable · Files unchanged");
             return;
         }
         if (AestheraAssetLoader.uploadPackagedForRealm(this, host) != 3) {
@@ -196,7 +233,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             return;
         }
         if (!ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], brush, 1)) {
-            failStart("Apotheosis power catalog unavailable");
+            failStart("Living Kingdoms power catalog unavailable");
             return;
         }
         dirty = saved == null;
@@ -218,7 +255,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private void updateControls() {
         final boolean enabled = ready();
         powerButton.setEnabled(enabled);
-        toolsButton.setEnabled(enabled);
+        lifeButton.setEnabled(enabled);
+        lifeButton.setSelected(tapAction != TAP_POWER);
+        lifeButton.setContentDescription(tapAction == TAP_POWER
+                ? "Life. Found settlements, place a lair or inspect."
+                : "Life. Selected: " + LIFE_ACTIONS[tapAction]);
+        toolsButton.setEnabled(enabled && tapAction == TAP_POWER);
         runButton.setEnabled(enabled);
         runButton.setText(running ? "Pause" : "Play");
         stepButton.setEnabled(enabled && !running);
@@ -241,8 +283,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         ui.post(tick);
     }
 
-    private void selectedPowerStatus() {
-        status.setText(POWER_NAMES[powerIndex] + " · " + brush + "×" + brush);
+    private void selectedToolStatus() {
+        if (tapAction == TAP_POWER) {
+            status.setText(POWER_NAMES[powerIndex] + " / " + brush + "x" + brush);
+        } else {
+            status.setText(LIFE_ACTIONS[tapAction] + ". Tap the world.");
+        }
         updateControls();
     }
 
@@ -252,12 +298,48 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (ApotheosisBridge.selectPower(session, POWER_IDS[which], brush, 1)) {
                             powerIndex = which;
-                            selectedPowerStatus();
+                            tapAction = TAP_POWER;
+                            selectedToolStatus();
                             requestDraw();
                         }
                         dialog.dismiss();
                     }
                 }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void showLife() {
+        if (!ready()) return;
+        new AlertDialog.Builder(this).setTitle("Life")
+                .setSingleChoiceItems(LIFE_ACTIONS, tapAction, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (ready() && which >= 0 && which < LIFE_ACTIONS.length) {
+                            tapAction = which;
+                            castReady = false;
+                            selectedToolStatus();
+                        }
+                        dialog.dismiss();
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void useLifeTool(float x, float y) {
+        final int action = tapAction;
+        final String result = lifeRealm(host, action, x, y);
+        if (result == null || result.trim().isEmpty()) {
+            status.setText("Life unavailable here. Try another tile.");
+            return;
+        }
+        if (action == TAP_INSPECT) {
+            new AlertDialog.Builder(this).setTitle("Settlement")
+                    .setMessage(result)
+                    .setPositiveButton(android.R.string.ok, null).show();
+        } else {
+            // Only the native world knows whether the result was an edit or
+            // an explanation. Conservatively save/redraw; never claim success here.
+            status.setText(result);
+            dirty = true;
+            requestDraw();
+        }
     }
 
     private void showBrushes() {
@@ -266,7 +348,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             @Override public void onClick(DialogInterface dialog, int which) {
                 if (ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], BRUSHES[which], 1)) {
                     brush = BRUSHES[which];
-                    selectedPowerStatus();
+                    selectedToolStatus();
                     requestDraw();
                 }
             }
@@ -292,7 +374,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 return true;
             }
             @Override public boolean onSingleTapUp(MotionEvent e) {
-                if (ready() && castReady && !multiTouch && castRealm(host, e.getX() * sx(), e.getY() * sy())) {
+                if (!ready() || !castReady || multiTouch) return true;
+                final float x = e.getX() * sx(), y = e.getY() * sy();
+                if (tapAction != TAP_POWER) {
+                    useLifeTool(x, y);
+                } else if (castRealm(host, x, y)) {
                     dirty = true;
                     requestDraw();
                 }
@@ -328,6 +414,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private void connectIfReady() {
         if (!resumed || !started || holder == null || width <= 0 || height <= 0
                 || !holder.getSurface().isValid()) return;
+        ui.removeCallbacks(animatedPresentation);
         stopPlaying(); // a new surface needs fresh proof before time can run again
         if (!attachRealm(host, holder.getSurface(), width, height)) {
             attached = false;
@@ -351,16 +438,18 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         if (!resumed || !attached || drawPosted) return;
         drawPosted = true;
         // Do not rebuild the complete Rust packet faster than the display callback during pan.
-        ui.postDelayed(drawFrame, 16L);
+        ui.postDelayed(drawFrame, FRAME_COALESCE_MS);
     }
 
     private void dispatchFrame() {
+        // Input and simulation redraws share this path and reset the idle cadence.
+        ui.removeCallbacks(animatedPresentation);
         if (!resumed || !attached) return;
         final long[] result = realmProof(host);
         if (result != null && result[0] != 0 && result[3] > initialPresent) {
             if (!proven) {
                 proven = true;
-                selectedPowerStatus();
+                selectedToolStatus();
                 Log.i(TAG, "DMR3 Vulkan present accepted from Apotheosis Activity: epoch=" + result[1]
                         + " generation=" + result[2] + " count=" + result[3]);
             }
@@ -374,7 +463,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         if (!drawRealm(host)) {
             proven = false;
             stopPlaying();
-            status.setText("Apotheosis frame rejected · Return to Pantheon");
+            status.setText("Living Kingdoms frame rejected · Return to Pantheon");
             return;
         }
         if (!proven) {
@@ -384,6 +473,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             } else {
                 status.setText("No fresh Vulkan frame · Return to Pantheon");
             }
+        } else {
+            // Water stays animated while the simulation is paused. This neither
+            // advances the world nor marks the authoritative save as dirty.
+            ui.postDelayed(animatedPresentation, PRESENTATION_INTERVAL_MS - FRAME_COALESCE_MS);
         }
     }
 
@@ -397,6 +490,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     @Override public void surfaceDestroyed(SurfaceHolder h) {
         stopPlaying();
         ui.removeCallbacks(drawFrame);
+        ui.removeCallbacks(animatedPresentation);
         drawPosted = false;
         castReady = false;
         attached = proven = false;
@@ -415,6 +509,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         resumed = false;
         stopPlaying();
         ui.removeCallbacks(drawFrame);
+        ui.removeCallbacks(animatedPresentation);
         drawPosted = false;
         castReady = false;
         proven = false;
@@ -455,7 +550,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         byte[] snapshot = ApotheosisBridge.saveDme5(session);
         if (snapshot == null || snapshot.length < 4 || snapshot.length > MAX_SAVE_BYTES
                 || snapshot[0] != 'D' || snapshot[1] != 'M' || snapshot[2] != 'E' || snapshot[3] != '5') {
-            message("Apotheosis save rejected. The previous file was not changed.");
+            message("Living Kingdoms save rejected. The previous file was not changed.");
             return false;
         }
         FileOutputStream output = null;
@@ -472,7 +567,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         } catch (IOException failure) {
             if (output != null) worldFile.failWrite(output);
             Log.w(TAG, "Could not save separate Apotheosis file", failure);
-            message("The Apotheosis realm could not be saved.");
+            message("The Living Kingdoms realm could not be saved.");
             return false;
         }
     }

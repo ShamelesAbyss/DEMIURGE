@@ -24,17 +24,18 @@ def load_spirv(header, variable):
 # An archived package must explicitly select that version and exact pin.
 # Matching shared SPIR-V alone cannot identify a release family.
 KNOWN_RELEASES = {
-    "0.4.0": ("LEVIATHAN", "df648a1e032a4903f7773ceb5f142f5d1baca695"),
-    "0.5.0": ("NOOSPHERE", "8be5e885e94770352b965be508c9e097e6425de0"),
-    "0.7.0": ("PROMETHEUS", "6851ad796e3737eb67159230f6e91e65a071a9bf"),
-    "0.6.0": ("AION", "2fd856309ec4ab59da8cbd4d62896404790d1c62"),
+    ("0.8.0", "e35589df9d6f43b42ec987c7b088bde65bf0afd4"): "ETHELIA",
+    ("0.4.0", "df648a1e032a4903f7773ceb5f142f5d1baca695"): "LEVIATHAN",
+    ("0.5.0", "8be5e885e94770352b965be508c9e097e6425de0"): "NOOSPHERE",
+    ("0.7.0", "6851ad796e3737eb67159230f6e91e65a071a9bf"): "PROMETHEUS",
+    ("0.6.0", "2fd856309ec4ab59da8cbd4d62896404790d1c62"): "AION",
 }
 
 
 def verify(apk, lumen, version, pin):
-    if version not in KNOWN_RELEASES or pin != KNOWN_RELEASES[version][1]:
+    release_name = KNOWN_RELEASES.get((version, pin))
+    if release_name is None:
         raise ValueError("unknown engine release version and pin pair")
-    release_name = KNOWN_RELEASES[version][0]
     notice = (
         f"EIDOLITH {release_name} v{version}\nCommit: {pin}\n"
         "Source: https://github.com/ShamelesAbyss/EIDOLITH\n"

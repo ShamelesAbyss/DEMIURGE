@@ -582,5 +582,621 @@
         "spec_sha256": "242979bb6729cb5b75e5d766d9a75829753c96729329d222e67a87c2528ec98a"
       }
     }
+  },
+  "ethelia_animation_sets": {
+    "aether_wisp": {
+      "generator": "ethelia-0.8.0",
+      "species_code": "ETH-SP-0BD659F1",
+      "bauplan": "Aerostat Medusa",
+      "source_manifest_sha256": "1d7008472c04b0151f5989112af739740581b438d5a82891e7c48c49c690e00a",
+      "source_atlas_sha256": "7f1936f3d267dd8fef1c3506afb4bb3945dcd57a4e95f4139ec73db034a1a0bd",
+      "frames": {
+        "idle": [
+          {
+            "rect": [
+              1282,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1326,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1370,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1414,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1458,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1502,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1546,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1590,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 160
+          }
+        ],
+        "walk": [
+          {
+            "rect": [
+              1282,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.0,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1326,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.79,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1370,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              21.59,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1414,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              22.38,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1458,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              23.17,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1502,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              23.96,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1546,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              24.76,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1590,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              25.55,
+              35.2
+            ],
+            "duration_ms": 100
+          }
+        ]
+      }
+    },
+    "canopy_stag": {
+      "generator": "ethelia-0.8.0",
+      "species_code": "ETH-SP-F0AD3CC2",
+      "bauplan": "Cervid Quadruped",
+      "source_manifest_sha256": "5bac1ee4fbdac243b941015ccc03c4c0d59499c53119849df9b05eee6667e336",
+      "source_atlas_sha256": "8937d46d5db6510115f357b6001077f2a11929f2916a586d719bd164c38903e7",
+      "frames": {
+        "idle": [
+          {
+            "rect": [
+              1642,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.47,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1686,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.44,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1730,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.43,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1774,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.44,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1818,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.47,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1862,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.47,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1906,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.47,
+              35.2
+            ],
+            "duration_ms": 160
+          },
+          {
+            "rect": [
+              1950,
+              1794,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.47,
+              35.2
+            ],
+            "duration_ms": 160
+          }
+        ],
+        "walk": [
+          {
+            "rect": [
+              1642,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.47,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1686,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              20.89,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1730,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              21.32,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1774,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              21.79,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1818,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              22.26,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1862,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              22.71,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1906,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              23.15,
+              35.2
+            ],
+            "duration_ms": 100
+          },
+          {
+            "rect": [
+              1950,
+              1838,
+              40,
+              40
+            ],
+            "pivot_px": [
+              23.6,
+              35.2
+            ],
+            "duration_ms": 100
+          }
+        ]
+      }
+    }
+  },
+  "living_kingdoms_sprite_sets": {
+    "human": {
+      "facing": "east; mirror about pivot for west",
+      "origin": "top_left",
+      "alpha_mode": "straight",
+      "guard_px": 2,
+      "provenance": "Original procedural DEMIURGE artwork; polygonal diorama painting and independently drawn gait",
+      "frames": [
+        {
+          "name": "idle",
+          "rect": [
+            1026,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk0",
+          "rect": [
+            1090,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk1",
+          "rect": [
+            1154,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk2",
+          "rect": [
+            1218,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk3",
+          "rect": [
+            1282,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        }
+      ]
+    },
+    "dwarf": {
+      "facing": "east; mirror about pivot for west",
+      "origin": "top_left",
+      "alpha_mode": "straight",
+      "guard_px": 2,
+      "provenance": "Original procedural DEMIURGE artwork; polygonal diorama painting and independently drawn gait",
+      "frames": [
+        {
+          "name": "idle",
+          "rect": [
+            1346,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk0",
+          "rect": [
+            1410,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk1",
+          "rect": [
+            1474,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk2",
+          "rect": [
+            1538,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk3",
+          "rect": [
+            1602,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        }
+      ]
+    },
+    "monster_lair": {
+      "facing": "static",
+      "origin": "top_left",
+      "alpha_mode": "straight",
+      "guard_px": 2,
+      "provenance": "Original procedural DEMIURGE artwork; polygonal diorama painting and independently drawn gait",
+      "frames": [
+        {
+          "name": "idle",
+          "rect": [
+            1666,
+            1922,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        }
+      ]
+    }
   }
 }

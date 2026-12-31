@@ -8,8 +8,8 @@ NDK_REVISION=27.2.12479018
 MIN_SDK=26
 COMPILE_SDK=35
 BUILD_TOOLS_VERSION=35.0.0
-ENGINE_PIN=6851ad796e3737eb67159230f6e91e65a071a9bf
-ENGINE_VERSION=0.7.0
+ENGINE_PIN=e35589df9d6f43b42ec987c7b088bde65bf0afd4
+ENGINE_VERSION=0.8.0
 EIDOLITH_ROOT="${EIDOLITH_ROOT:-$ROOT/upstream}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:?Set ANDROID_SDK_ROOT to an Android SDK 35 installation}"
 ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_SDK_ROOT/ndk/$NDK_REVISION}"
@@ -108,11 +108,11 @@ esac
 "$BUILD_TOOLS/aapt2" compile --dir "$RES" -o "$STAGE/resources.zip"
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 49 --version-name 0.2.1-prometheus --auto-add-overlay -R "$STAGE/resources.zip" \
+    --version-code 51 --version-name 0.3.0-living-kingdoms --auto-add-overlay -R "$STAGE/resources.zip" \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
-printf 'EIDOLITH PROMETHEUS v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
+printf 'EIDOLITH ETHELIA v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
 if [[ -d "$ROOT/assets/runtime" ]]; then
     mkdir -p "$STAGE/pkg/assets/runtime" "$STAGE/pkg/assets/art"

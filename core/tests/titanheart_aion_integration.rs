@@ -9,7 +9,7 @@ fn nexus_validates_all_aion_capabilities() {
     let rt = TitanheartRuntime::new(4507, 512, 512, GovernorMode::Balanced).expect("init");
     assert!(rt.nexus.has_all_aion());
     assert_eq!(rt.nexus.version_tuple(), (0, 6, 0));
-    assert_eq!(ENGINE_RELEASE_REV, "6851ad796e3737eb67159230f6e91e65a071a9bf");
+    assert_eq!(ENGINE_RELEASE_REV, "e35589df9d6f43b42ec987c7b088bde65bf0afd4");
 }
 
 #[test]

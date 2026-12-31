@@ -11,15 +11,15 @@ downloads credentials, or invokes a device.
   27.2.12479018 (r27c). Use packages from the Android SDK Manager.
 - Rust 1.100.1 and its `aarch64-linux-android` target. The Rust build is
   locked and offline once these programs and targets are installed.
-- A clean EIDOLITH v0.7.0 PROMETHEUS checkout at
-  `6851ad796e3737eb67159230f6e91e65a071a9bf`, sourced from
+- A clean EIDOLITH v0.8.0 ETHELIA checkout at
+  `e35589df9d6f43b42ec987c7b088bde65bf0afd4`, sourced from
   [ShamelesAbyss/EIDOLITH](https://github.com/ShamelesAbyss/EIDOLITH).
 
 From the DEMIURGE checkout:
 
 ```sh
 git clone https://github.com/ShamelesAbyss/EIDOLITH.git upstream
-git -C upstream checkout --detach 6851ad796e3737eb67159230f6e91e65a071a9bf
+git -C upstream checkout --detach e35589df9d6f43b42ec987c7b088bde65bf0afd4
 rustup toolchain install 1.100.1 --profile minimal
 rustup target add --toolchain 1.100.1 aarch64-linux-android
 export RUSTUP_TOOLCHAIN=1.100.1
@@ -44,7 +44,7 @@ them directly at the pinned revision and does not compile shaders on the
 phone. The build checks that both exact upstream shader modules are
 embedded in the linked Android library before publishing its local output.
 The APK ships curated Apotheosis terrain and sprite atlases plus the custom
-adaptive launcher emblem. PROMETHEUS sprites are baked offline. EIDOLITH's Apache 2.0 license and source
+adaptive launcher emblem. PROMETHEUS and ETHELIA sprites are baked offline. EIDOLITH's Apache 2.0 license and source
 revision are recorded as APK `META-INF` entries.
 
 Native code is built as one ARM64 library with 16 KiB ELF segment

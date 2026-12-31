@@ -486,8 +486,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
             @Override public void onClick(View ignored) { openWorldCatalog(); }
         });
         Button realm = new Button(this);
-        realm.setText("Apotheosis");
-        realm.setContentDescription("Open a separate painterly Apotheosis world");
+        realm.setText("Living Kingdoms");
+        realm.setContentDescription("Open a new painterly Living Kingdoms realm");
         realm.setOnClickListener(new android.view.View.OnClickListener() {
             @Override public void onClick(android.view.View ignored) {
                 startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class));
@@ -1014,7 +1014,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             default: break;
                         }
                     }
-                }).setNeutralButton("Apotheosis", new android.content.DialogInterface.OnClickListener() {
+                }).setNeutralButton("Living Kingdoms", new android.content.DialogInterface.OnClickListener() {
                     @Override public void onClick(android.content.DialogInterface dialog, int which) {
                         startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class));
                     }

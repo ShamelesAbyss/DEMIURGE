@@ -54,7 +54,7 @@ jobs:
           work="$(mktemp -d "${RUNNER_TEMP:?}/demiurge-android-verify.XXXXXXXX")"
           trap 'rm -rf -- "$work"' EXIT
           export EIDOLITH_ROOT="$work/engine" DEMIURGE_ANDROID_OUT="$work/out"
-          pin=6851ad796e3737eb67159230f6e91e65a071a9bf
+          pin=e35589df9d6f43b42ec987c7b088bde65bf0afd4
           git init -q "$EIDOLITH_ROOT"
           git -C "$EIDOLITH_ROOT" fetch --depth=1 --no-tags https://github.com/ShamelesAbyss/EIDOLITH.git "$pin"
           git -C "$EIDOLITH_ROOT" checkout -q --detach FETCH_HEAD

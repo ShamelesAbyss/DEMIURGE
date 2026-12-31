@@ -4,8 +4,8 @@
   "version": "0.2.0-apotheosis",
   "engine_baseline": {
     "name": "EIDOLITH",
-    "release": "v0.7.0 PROMETHEUS",
-    "commit": "6851ad796e3737eb67159230f6e91e65a071a9bf"
+    "release": "v0.8.0 ETHELIA",
+    "commit": "e35589df9d6f43b42ec987c7b088bde65bf0afd4"
   },
   "studio_evaluation": {
     "source": "https://github.com/ShamelesAbyss/Chimera-Foundry",
@@ -435,8 +435,8 @@
       "path": "assets/runtime/aesthera_painterly_2048.png",
       "width": 2048,
       "height": 2048,
-      "bytes": 4106297,
-      "sha256": "636de467e8fd26ae166fd83aafd5c475eb11b0ef9a8a0cda8d0198ba1c892a3f",
+      "bytes": 4148898,
+      "sha256": "04f46de9ab469be101b64952649d220ac811f9439970ab814b712bdf525951de",
       "vulkan_slot": "u_surveyor_atlas (slot 1; legacy 512x512 preserved)"
     },
     {
@@ -451,8 +451,8 @@
     {
       "id": "aesthera_painterly_manifest",
       "path": "assets/runtime/aesthera_painterly_manifest.json",
-      "bytes": 10220,
-      "sha256": "edb17a2567edb5107628fa2fb338cd199761fc5ac6f159afd9bd9107a1fe6628"
+      "bytes": 22326,
+      "sha256": "7cc0f9b70f79df9118fef6c04772f81ef75d63c6cb052c3a66cee79d721ce97f"
     }
   ]
 }
