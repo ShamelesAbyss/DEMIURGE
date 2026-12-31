@@ -22,18 +22,28 @@ name = "demiurge-prometheus-forge"
 version = "0.1.0"
 dependencies = [
  "eidolith",
+ "eidolith-ethelia",
  "eidolith-prometheus",
 ]
 
 [[package]]
 name = "eidolith"
-version = "0.7.0"
-source = "git+https://github.com/ShamelesAbyss/EIDOLITH?rev=6851ad796e3737eb67159230f6e91e65a071a9bf#6851ad796e3737eb67159230f6e91e65a071a9bf"
+version = "0.8.0"
+source = "git+https://github.com/ShamelesAbyss/EIDOLITH?rev=e35589df9d6f43b42ec987c7b088bde65bf0afd4#e35589df9d6f43b42ec987c7b088bde65bf0afd4"
+
+[[package]]
+name = "eidolith-ethelia"
+version = "0.8.0"
+source = "git+https://github.com/ShamelesAbyss/EIDOLITH?rev=e35589df9d6f43b42ec987c7b088bde65bf0afd4#e35589df9d6f43b42ec987c7b088bde65bf0afd4"
+dependencies = [
+ "eidolith",
+ "eidolith-prometheus",
+]
 
 [[package]]
 name = "eidolith-prometheus"
-version = "0.7.0"
-source = "git+https://github.com/ShamelesAbyss/EIDOLITH?rev=6851ad796e3737eb67159230f6e91e65a071a9bf#6851ad796e3737eb67159230f6e91e65a071a9bf"
+version = "0.8.0"
+source = "git+https://github.com/ShamelesAbyss/EIDOLITH?rev=e35589df9d6f43b42ec987c7b088bde65bf0afd4#e35589df9d6f43b42ec987c7b088bde65bf0afd4"
 dependencies = [
  "eidolith",
 ]

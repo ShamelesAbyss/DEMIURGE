@@ -61,7 +61,8 @@ void dm_apotheosis_destroy(DmApotheosisSession*);
 std::int32_t dm_apotheosis_step(DmApotheosisSession*);
 std::int32_t dm_apotheosis_select_power(DmApotheosisSession*, std::uint8_t, std::uint8_t, std::uint8_t);
 std::int32_t dm_apotheosis_cast_at(DmApotheosisSession*, std::uint16_t, std::uint16_t);
-std::int32_t dm_apotheosis_pan(DmApotheosisSession*, float, float);
+std::int32_t dm_apotheosis_pan(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
+std::int32_t dm_apotheosis_fit_world(DmApotheosisSession*);
 std::int32_t dm_apotheosis_zoom(DmApotheosisSession*, float, float, float, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_cast_screen(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_set_painterly(DmApotheosisSession*, std::int32_t);
@@ -1020,7 +1021,12 @@ REALM_JNI(jlongArray, realmProof)(JNIEnv* env, jclass, jlong handle) {
 
 REALM_JNI(jboolean, panRealm)(JNIEnv*, jclass, jlong handle, jfloat dx, jfloat dy) {
     auto* host = from_handle<ApotheosisHost>(handle);
-    return jbool(host && host->graphics.drawable() && dm_apotheosis_pan(host->session, dx, dy) != 0);
+    return jbool(host && host->graphics.drawable() && dm_apotheosis_pan(host->session, dx, dy, host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, fitWorld)(JNIEnv*, jclass, jlong handle) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() && dm_apotheosis_fit_world(host->session) != 0);
 }
 
 REALM_JNI(jboolean, zoomRealm)(JNIEnv*, jclass, jlong handle, jfloat f, jfloat x, jfloat y) {

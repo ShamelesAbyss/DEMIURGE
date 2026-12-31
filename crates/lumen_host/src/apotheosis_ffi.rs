@@ -42,6 +42,9 @@ mod checkpoint;
 
 pub const DMR3_MAGIC: &[u8; 4] = b"DMR3";
 pub const DMR3_HEADER_BYTES: usize = 64;
+const MIN_REALM_PITCH: f32 = 0.125;
+const MAX_REALM_PITCH: f32 = 320.0;
+
 pub const DMR3_MAX_BG_QUADS: usize = 2048;
 pub const DMR3_MAX_FG_QUADS: usize = 4096;
 
@@ -139,7 +142,7 @@ impl ApotheosisSession {
         let max = f32::from(self.world.side()) - 0.5;
         self.camera_x = x.clamp(0.5, max);
         self.camera_y = y.clamp(0.5, max);
-        self.tile_pitch = pitch.clamp(24.0, 120.0);
+        self.tile_pitch = pitch.clamp(MIN_REALM_PITCH, MAX_REALM_PITCH);
         let (tx, ty) = (self.camera_x as u16, self.camera_y as u16);
         if old != (tx / 32, ty / 32) {
             self.world.stream_around_camera(tx, ty, 2);
@@ -147,14 +150,28 @@ impl ApotheosisSession {
         true
     }
 
-    fn view_pitch(&self, view_w: u32, view_h: u32) -> f32 {
-        self.tile_pitch.max(view_w.max(view_h) as f32 / 120.0)
+    fn fit_pitch(&self, w: u32, h: u32) -> f32 {
+        w.min(h) as f32 * 0.94 / f32::from(self.world.side())
+    }
+
+    fn view_pitch(&self, w: u32, h: u32) -> f32 {
+        if self.tile_pitch == MIN_REALM_PITCH { self.fit_pitch(w, h) } else { self.tile_pitch.max(self.fit_pitch(w, h)) }
+    }
+
+    fn view_center(&self, w: u32, h: u32) -> (f32, f32) {
+        if self.tile_pitch <= self.fit_pitch(w, h) || self.tile_pitch == MIN_REALM_PITCH {
+            let center = f32::from(self.world.side()) * 0.5;
+            (center, center)
+        } else {
+            (self.camera_x, self.camera_y)
+        }
     }
 
     fn screen_to_world(&self, x: f32, y: f32, w: u32, h: u32) -> (f32, f32) {
         let pitch = self.view_pitch(w, h);
-        (self.camera_x + (x - w as f32 * 0.5) / pitch,
-         self.camera_y + (y - h as f32 * 0.5) / pitch)
+        let (cx, cy) = self.view_center(w, h);
+        (cx + (x - w as f32 * 0.5) / pitch,
+         cy + (y - h as f32 * 0.5) / pitch)
     }
 
     pub fn cast_selected_at(&mut self, wx: u16, wy: u16) -> bool {
@@ -201,15 +218,20 @@ impl ApotheosisSession {
             return 0;
         }
         let pitch = self.view_pitch(view_w, view_h);
-        let cols = ((view_w as f32 / pitch).ceil() as usize + 2).clamp(1, 128);
-        let rows = ((view_h as f32 / pitch).ceil() as usize + 2).clamp(1, 128);
         let side = usize::from(self.world.side());
-        let start_x = ((self.camera_x - (cols as f32 * 0.5)).floor().max(0.0) as usize)
-            .min(side.saturating_sub(cols));
-        let start_y = ((self.camera_y - (rows as f32 * 0.5)).floor().max(0.0) as usize)
-            .min(side.saturating_sub(rows));
-        let origin_x = (view_w as f32 * 0.5) - (self.camera_x - start_x as f32) * pitch;
-        let origin_y = (view_h as f32 * 0.5) - (self.camera_y - start_y as f32) * pitch;
+        let stride = (((view_w.max(view_h) as f32 / pitch / 120.0).ceil() as usize)
+            .clamp(1, side)).next_power_of_two();
+        let slots = side / stride;
+        let overview_pitch = pitch * stride as f32;
+        let cols = ((view_w as f32 / overview_pitch).ceil() as usize + 2).clamp(1, 128).min(slots);
+        let rows = ((view_h as f32 / overview_pitch).ceil() as usize + 2).clamp(1, 128).min(slots);
+        let (cx, cy) = self.view_center(view_w, view_h);
+        let start_x = ((cx / stride as f32 - cols as f32 * 0.5).floor().max(0.0) as usize)
+            .min(slots.saturating_sub(cols)) * stride;
+        let start_y = ((cy / stride as f32 - rows as f32 * 0.5).floor().max(0.0) as usize)
+            .min(slots.saturating_sub(rows)) * stride;
+        let origin_x = (view_w as f32 * 0.5) - (cx - start_x as f32) * pitch;
+        let origin_y = (view_h as f32 * 0.5) - (cy - start_y as f32) * pitch;
 
         let atmo = atmosphere_for_state(
             self.world.tick,
@@ -226,14 +248,16 @@ impl ApotheosisSession {
         let light_rgb = (atmo.daylight * 0.55 + 0.45).clamp(0.45, 1.0);
         for r in 0..rows {
             for c in 0..cols {
-                if let Some(cell) = self.world.sample_or_cached((start_x + c) as u16, (start_y + r) as u16) {
+                // Sample the cell at the center of each aligned overview block.
+                // At native detail the same sampler reads every visible tile.
+                let (wx, wy) = (start_x + c * stride + stride / 2, start_y + r * stride + stride / 2);
+                if let Some(cell) = self.world.sample_or_cached(wx as u16, wy as u16) {
                     let i = r * cols + c;
                     let visual_biome = if cell.water > 75 && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake) {
                         BiomeKind::Shallows
                     } else {
                         cell.biome
                     };
-                    let (wx, wy) = (start_x + c, start_y + r);
                     terrain[i] = if self.painterly {
                         let seed = self.world.settings.seed ^ ((wx as u64) << 32) ^ wy as u64;
                         let variation = demiurge_core::engine_bridge::DeterministicRng::new(seed)
@@ -258,7 +282,7 @@ impl ApotheosisSession {
                     } else {
                         visual_biome.base_atlas_id() as u8
                     };
-                    if self.painterly && cell.fire == 0 && cell.lava == 0 && cell.ash < 45 {
+                    if stride == 1 && self.painterly && cell.fire == 0 && cell.lava == 0 && cell.ash < 45 {
                         let mut rng = demiurge_core::engine_bridge::DeterministicRng::new(
                             self.world.settings.seed ^ ((wx as u64) << 32) ^ wy as u64);
                         let n = rng.next_bounded(100);
@@ -302,7 +326,7 @@ impl ApotheosisSession {
         let mut fg_flags: Vec<i32> = Vec::new();
 
         // Populate visible creatures with MORPHOS interpolation
-        for cr in &self.ecosystem.creatures {
+        for cr in self.ecosystem.creatures.iter().filter(|_| pitch >= 4.0) {
             let pose = self.morphos.sample(cr.id, 1.0, pitch);
             let (wx, wy, flip, frame) = match pose {
                 Some(p) => (p.x, p.y, p.facing_x < 0, p.frame),
@@ -311,6 +335,29 @@ impl ApotheosisSession {
             let sx = origin_x + (wx - start_x as f32) * pitch;
             let sy = origin_y + (wy - start_y as f32) * pitch;
             if sx < -pitch || sy < -pitch || sx > view_w as f32 + pitch || sy > view_h as f32 + pitch {
+                continue;
+            }
+            if self.painterly && let Some((frame, size_tiles)) = crate::ethelia_atlas::sprite(cr, pitch) {
+                // World motion belongs to Biosphere. Use the authored pivot
+                // (mirrored with the UVs); never add a second root displacement.
+                let mut uv = frame.uv;
+                let [mut px, py] = frame.pivot;
+                let flip = cr.facing_x < 0;
+                if flip {
+                    uv.swap(0, 2);
+                    px = 1.0 - px;
+                }
+                let size = size_tiles * pitch;
+                let x = sx - px * size;
+                let y = sy - py * size;
+                let light = if cr.species == SpeciesId::AetherWisp {
+                    light_rgb.max(0.76)
+                } else {
+                    light_rgb
+                };
+                sprites.push((sy, [x, y, x + size, y + size,
+                    uv[0], uv[1], uv[2], uv[3], light, light, light, 1.0,
+                    light, light, light, 1.0], PAINTERLY_ATLAS_SELECTOR));
                 continue;
             }
             let authored = if self.painterly {
@@ -384,7 +431,7 @@ impl ApotheosisSession {
         out[28..32].copy_from_slice(&(fg_q as u32).to_le_bytes());
         out[32..36].copy_from_slice(&origin_x.to_le_bytes());
         out[36..40].copy_from_slice(&origin_y.to_le_bytes());
-        out[40..44].copy_from_slice(&pitch.to_le_bytes());
+        out[40..44].copy_from_slice(&overview_pitch.to_le_bytes());
         out[44..48].copy_from_slice(&atmo.sky_top_argb.to_le_bytes());
         out[48..52].copy_from_slice(&atmo.sky_horizon_argb.to_le_bytes());
         out[52..56].copy_from_slice(&atmo.daylight.to_le_bytes());
@@ -561,11 +608,13 @@ pub unsafe extern "C" fn dm_apotheosis_set_camera(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_pan(
-    ptr_s: *mut ApotheosisSession, dx_px: f32, dy_px: f32,
+    ptr_s: *mut ApotheosisSession, dx_px: f32, dy_px: f32, w: u32, h: u32,
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
-    let p = s.tile_pitch;
-    i32::from(s.set_camera(s.camera_x - dx_px / p, s.camera_y - dy_px / p, p))
+    if w == 0 || h == 0 || !dx_px.is_finite() || !dy_px.is_finite() { return 0; }
+    let p = s.view_pitch(w, h);
+    if s.tile_pitch <= s.fit_pitch(w, h) || s.tile_pitch == MIN_REALM_PITCH { return 0; }
+    i32::from(s.set_camera(s.camera_x - dx_px / p, s.camera_y - dy_px / p, s.tile_pitch))
 }
 
 #[unsafe(no_mangle)]
@@ -575,10 +624,20 @@ pub unsafe extern "C" fn dm_apotheosis_zoom(
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
     if !factor.is_finite() || factor <= 0.0 || w == 0 || h == 0 { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
-    let p = (s.tile_pitch * factor).clamp(24.0, 120.0);
-    let effective_pitch = p.max(w.max(h) as f32 / 120.0);
-    i32::from(s.set_camera(wx - (x - w as f32 * 0.5) / effective_pitch,
-                           wy - (y - h as f32 * 0.5) / effective_pitch, p))
+    if !(0.0..=w as f32).contains(&x) || !(0.0..=h as f32).contains(&y) { return 0; }
+    let p = (s.view_pitch(w, h) * factor).min(MAX_REALM_PITCH);
+    if p <= s.fit_pitch(w, h).max(MIN_REALM_PITCH) {
+        return unsafe { dm_apotheosis_fit_world(ptr_s) };
+    }
+    i32::from(s.set_camera(wx - (x - w as f32 * 0.5) / p,
+                           wy - (y - h as f32 * 0.5) / p, p))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_fit_world(ptr_s: *mut ApotheosisSession) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
+    let center = f32::from(s.world.side()) * 0.5;
+    i32::from(s.set_camera(center, center, MIN_REALM_PITCH))
 }
 
 #[unsafe(no_mangle)]
@@ -810,10 +869,42 @@ mod tests {
         let before = s.screen_to_world(120.0, 160.0, w, h);
         assert_eq!(unsafe { dm_apotheosis_zoom(&mut s, 2.0, 120.0, 160.0, w, h) }, 1);
         assert_eq!(before, s.screen_to_world(120.0, 160.0, w, h));
-        assert_eq!(unsafe { dm_apotheosis_pan(&mut s, 64.0, -41.0) }, 1);
+        assert_eq!(unsafe { dm_apotheosis_pan(&mut s, 64.0, -41.0, w, h) }, 1);
         let c_len = s.build_dmr3_packet(w, h, &mut a);
         assert_ne!(&a[..c_len], &b[..b_len]);
         assert_eq!(unsafe { dm_apotheosis_cast_screen(&mut s, -1.0, 0.0, w, h) }, 0);
+    }
+
+    #[test]
+    fn titanic_overview_fits_every_edge_and_pinches_back_to_exact_tiles() {
+        let mut s = ApotheosisSession::new(WorldGenSettings {
+            size: WorldSizePreset::Titanic,
+            ..WorldGenSettings::default()
+        }).unwrap();
+        assert_eq!(unsafe { dm_apotheosis_fit_world(&mut s) }, 1);
+        let mut packet = vec![0u8; 512 * 1024];
+        for (w, h) in [(1080, 2200), (2076, 2152), (2152, 1076)] {
+            let len = s.build_dmr3_packet(w, h, &mut packet);
+            assert!(len > DMR3_HEADER_BYTES);
+            let u32at = |off| u32::from_le_bytes(packet[off..off + 4].try_into().unwrap());
+            let f32at = |off| f32::from_bits(u32at(off));
+            let (cols, rows) = (u32at(16), u32at(20));
+            assert!((1..=128).contains(&cols) && (1..=128).contains(&rows));
+            assert!(f32at(32) > 0.0 && f32at(36) > 0.0);
+            assert!(f32at(32) + f32at(40) * (cols as f32) < w as f32);
+            assert!(f32at(36) + f32at(40) * (rows as f32) < h as f32);
+        }
+        let (w, h) = (2076, 2152);
+        let anchor = (1200.0, 900.0);
+        let before = s.screen_to_world(anchor.0, anchor.1, w, h);
+        assert_eq!(unsafe { dm_apotheosis_zoom(&mut s, 2000.0, anchor.0, anchor.1, w, h) }, 1);
+        let after = s.screen_to_world(anchor.0, anchor.1, w, h);
+        assert!((before.0 - after.0).abs() < 0.001 && (before.1 - after.1).abs() < 0.001);
+        assert_eq!(s.view_pitch(w, h), MAX_REALM_PITCH);
+        assert!(s.build_dmr3_packet(w, h, &mut packet) > DMR3_HEADER_BYTES);
+        assert_eq!(f32::from_le_bytes(packet[40..44].try_into().unwrap()), MAX_REALM_PITCH);
+        let saved = s.snapshot().unwrap();
+        assert!(ApotheosisSession::restore(&saved, false).is_some());
     }
 
     #[test]

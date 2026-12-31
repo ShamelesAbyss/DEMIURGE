@@ -1,8 +1,8 @@
-//! TITANHEART — Production EIDOLITH v0.7.0 PROMETHEUS Engine Bridge.
+//! TITANHEART — Production EIDOLITH v0.8.0 ETHELIA Engine Bridge.
 //!
 //! Unifies DEMIURGE's simulation, scheduling, residency, hydrology/physics,
 //! adaptive performance governor, observability, and acoustic primitives
-//! directly on top of the pinned `eidolith` v0.7.0 PROMETHEUS crate (`6851ad796e`).
+//! directly on top of the pinned `eidolith` v0.8.0 ETHELIA release (`e35589df9d`).
 //!
 //! Hard guarantees:
 //! - Deterministic single-owner execution; zero unsafe code.
@@ -49,7 +49,7 @@ pub use eidolith::velocity::ThermalState;
 
 /// Runtime release identity; NEXUS continues reporting its compatible 0.6 protocol.
 pub const ENGINE_RELEASE_REV: &str = crate::ENGINE_REVISION;
-pub const ENGINE_RELEASE_LABEL: &str = "EIDOLITH v0.7.0 PROMETHEUS";
+pub const ENGINE_RELEASE_LABEL: &str = "EIDOLITH v0.8.0 ETHELIA";
 
 /// Select optimal deterministic worker count given active region/agent load.
 /// Per AION known limitation, tiny grids perform faster on 1 worker due to barrier cost.

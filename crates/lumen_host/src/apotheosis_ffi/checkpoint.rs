@@ -30,7 +30,7 @@ impl ApotheosisSession {
         // civilization payload reserved for actual Pantheon saves.
         let mut runtime = Vec::with_capacity(256 + brain.len() + ecosystem.len());
         runtime.extend_from_slice(MAGIC);
-        for f in [self.camera_x, self.camera_y, self.tile_pitch, self.storm_intensity] {
+        for f in [self.camera_x, self.camera_y, self.tile_pitch.clamp(24.0, 120.0), self.storm_intensity] {
             runtime.extend_from_slice(&f.to_le_bytes());
         }
         runtime.extend_from_slice(&self.world.seam_transfers.to_le_bytes());

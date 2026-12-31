@@ -57,6 +57,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native boolean drawRealm(long host);
     private static native long[] realmProof(long host);
     private static native boolean panRealm(long host, float dx, float dy);
+    private static native boolean fitWorld(long host);
     private static native boolean zoomRealm(long host, float factor, float x, float y);
     private static native boolean castRealm(long host, float x, float y);
     static native boolean uploadRealmAtlas(long host, int slot, int w, int h, byte[] rgba);
@@ -114,6 +115,15 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         status.setTextColor(0xffeed6a1);
         status.setText("Apotheosis · Separate realm");
         heading.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button worldView = new Button(this);
+        worldView.setText("World");
+        worldView.setContentDescription("Fit the entire world");
+        worldView.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (ready() && fitWorld(host)) requestDraw();
+            }
+        });
+        heading.addView(worldView);
         root.addView(heading);
 
         surface = new SurfaceView(this);
