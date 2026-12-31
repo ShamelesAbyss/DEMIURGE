@@ -8,8 +8,8 @@ NDK_REVISION=27.2.12479018
 MIN_SDK=26
 COMPILE_SDK=35
 BUILD_TOOLS_VERSION=35.0.0
-ENGINE_PIN=2fd856309ec4ab59da8cbd4d62896404790d1c62
-ENGINE_VERSION=0.6.0
+ENGINE_PIN=6851ad796e3737eb67159230f6e91e65a071a9bf
+ENGINE_VERSION=0.7.0
 EIDOLITH_ROOT="${EIDOLITH_ROOT:-$ROOT/upstream}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:?Set ANDROID_SDK_ROOT to an Android SDK 35 installation}"
 ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_SDK_ROOT/ndk/$NDK_REVISION}"
@@ -20,6 +20,7 @@ OUT="${DEMIURGE_ANDROID_OUT:-$ROOT/local-build/android-arm64}"
 NDK_BIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
 CXX="$NDK_BIN/aarch64-linux-android${MIN_SDK}-clang++"
 MANIFEST="$ROOT/android/app/src/main/AndroidManifest.xml"
+RES="$ROOT/android/app/src/main/res"
 BRIDGE="$ROOT/android/native/bridge.cpp"
 LUMEN="$EIDOLITH_ROOT/native/lumen"
 LUMEN_PATCH="$ROOT/android/native/patches/eidolith-foreground-particle.patch"
@@ -104,13 +105,14 @@ case "${DEMIURGE_TEST_DEBUGGABLE:-0}" in
 esac
 [[ "${DEMIURGE_TEST_ISOLATED_LAUNCHER:-0}" == 0 ]] ||
     fail 'this retired switch is only supported at the isolated-trial source revision'
+"$BUILD_TOOLS/aapt2" compile --dir "$RES" -o "$STAGE/resources.zip"
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 48 --version-name 0.2.0-apotheosis \
+    --version-code 49 --version-name 0.2.1-prometheus --auto-add-overlay -R "$STAGE/resources.zip" \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
-printf 'EIDOLITH AION v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
+printf 'EIDOLITH PROMETHEUS v%s\nCommit: %s\nSource: https://github.com/ShamelesAbyss/EIDOLITH\n' \
     "$ENGINE_VERSION" "$ENGINE_PIN" > "$STAGE/pkg/META-INF/NOTICE-EIDOLITH.txt"
 if [[ -d "$ROOT/assets/runtime" ]]; then
     mkdir -p "$STAGE/pkg/assets/runtime" "$STAGE/pkg/assets/art"

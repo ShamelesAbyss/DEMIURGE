@@ -11,15 +11,15 @@ downloads credentials, or invokes a device.
   27.2.12479018 (r27c). Use packages from the Android SDK Manager.
 - Rust 1.100.1 and its `aarch64-linux-android` target. The Rust build is
   locked and offline once these programs and targets are installed.
-- A clean EIDOLITH v0.6.0 AION checkout at
-  `2fd856309ec4ab59da8cbd4d62896404790d1c62`, sourced from
+- A clean EIDOLITH v0.7.0 PROMETHEUS checkout at
+  `6851ad796e3737eb67159230f6e91e65a071a9bf`, sourced from
   [ShamelesAbyss/EIDOLITH](https://github.com/ShamelesAbyss/EIDOLITH).
 
 From the DEMIURGE checkout:
 
 ```sh
 git clone https://github.com/ShamelesAbyss/EIDOLITH.git upstream
-git -C upstream checkout --detach 2fd856309ec4ab59da8cbd4d62896404790d1c62
+git -C upstream checkout --detach 6851ad796e3737eb67159230f6e91e65a071a9bf
 rustup toolchain install 1.100.1 --profile minimal
 rustup target add --toolchain 1.100.1 aarch64-linux-android
 export RUSTUP_TOOLCHAIN=1.100.1

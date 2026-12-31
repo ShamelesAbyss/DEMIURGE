@@ -1,5 +1,5 @@
 use demiurge_core::engine_bridge::{
-    AegisGovernorBridge, AegisProfile, AION_ENGINE_REV, ChronosEntity, ChunkCoord, EntityId,
+    AegisGovernorBridge, AegisProfile, ENGINE_RELEASE_REV, ChronosEntity, ChunkCoord, EntityId,
     GovernorMode, OracleTelemetryBridge, recommended_worker_count, SubsystemTimingsUs,
     ThermalState, TitanheartRuntime,
 };
@@ -9,7 +9,7 @@ fn nexus_validates_all_aion_capabilities() {
     let rt = TitanheartRuntime::new(4507, 512, 512, GovernorMode::Balanced).expect("init");
     assert!(rt.nexus.has_all_aion());
     assert_eq!(rt.nexus.version_tuple(), (0, 6, 0));
-    assert_eq!(AION_ENGINE_REV, "2fd856309ec4ab59da8cbd4d62896404790d1c62");
+    assert_eq!(ENGINE_RELEASE_REV, "6851ad796e3737eb67159230f6e91e65a071a9bf");
 }
 
 #[test]

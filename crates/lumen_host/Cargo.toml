@@ -10,5 +10,5 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 demiurge-core = { path = "../../core" }
-eidolith = { git = "https://github.com/ShamelesAbyss/EIDOLITH", rev = "2fd856309ec4ab59da8cbd4d62896404790d1c62", features = ["full-simulation"] }
+eidolith = { git = "https://github.com/ShamelesAbyss/EIDOLITH", rev = "6851ad796e3737eb67159230f6e91e65a071a9bf", features = ["full-simulation"] }
 

@@ -54,7 +54,7 @@ jobs:
           work="$(mktemp -d "${RUNNER_TEMP:?}/demiurge-android-verify.XXXXXXXX")"
           trap 'rm -rf -- "$work"' EXIT
           export EIDOLITH_ROOT="$work/engine" DEMIURGE_ANDROID_OUT="$work/out"
-          pin=2fd856309ec4ab59da8cbd4d62896404790d1c62
+          pin=6851ad796e3737eb67159230f6e91e65a071a9bf
           git init -q "$EIDOLITH_ROOT"
           git -C "$EIDOLITH_ROOT" fetch --depth=1 --no-tags https://github.com/ShamelesAbyss/EIDOLITH.git "$pin"
           git -C "$EIDOLITH_ROOT" checkout -q --detach FETCH_HEAD
@@ -67,6 +67,7 @@ jobs:
           "$bt/aapt2" dump badging "$apk" > "$work/badging"
           grep -q "^package: name='com.shamelessabyss.demiurge' versionCode='[1-9][0-9]*'" "$work/badging"
           grep -Fxq "native-code: 'arm64-v8a'" "$work/badging"
+          grep -Eq "^application-icon-[0-9]+:'res/[^']*demiurge_launcher[^']*'" "$work/badging"
           if grep -q '^application-debuggable' "$work/badging"; then
             echo 'Unexpected debuggable APK.' >&2
             exit 1
