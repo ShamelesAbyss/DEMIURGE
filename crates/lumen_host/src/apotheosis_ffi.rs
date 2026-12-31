@@ -268,6 +268,7 @@ impl ApotheosisSession {
         let mut terrain = vec![35u8; cell_count];
         let mut lights = vec![base_light; cell_count];
         let mut water = vec![0u8; cell_count];
+        let mut heads = vec![0i32; cell_count];
         let mut sprites = Vec::new();
         let light_rgb = (atmo.daylight * 0.55 + 0.45).clamp(0.45, 1.0);
         for r in 0..rows {
@@ -282,6 +283,8 @@ impl ApotheosisSession {
                     } else {
                         cell.biome
                     };
+                    // Same head units used by Omnisphere's cross-region fluid solver.
+                    heads[i] = i32::from(cell.elevation) + i32::from(cell.water / 4);
                     water[i] = if cell.lava != 0 { 0 } else { match visual_biome {
                         BiomeKind::DeepOcean => 2,
                         BiomeKind::Shallows if cell.biome == BiomeKind::Shallows => 1,
@@ -356,7 +359,7 @@ impl ApotheosisSession {
         let mut fg_flags: Vec<i32> = Vec::new();
 
         crate::realm_water::emit_realm_water(
-            &water, cols, rows, [origin_x, origin_y], overview_pitch, [start_x / stride, start_y / stride],
+            &water, &heads, cols, rows, [origin_x, origin_y], overview_pitch, [start_x / stride, start_y / stride],
             phase, atmo.daylight, &mut fg_floats, &mut fg_flags,
         );
 
@@ -696,7 +699,7 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
     out: *mut c_char, cap: i32,
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
-    if out.is_null() || cap < 768 || !(0..=3).contains(&action) ||
+    if out.is_null() || cap < 768 || !(0..=5).contains(&action) ||
         !(1..=8192).contains(&w) || !(1..=8192).contains(&h) ||
         !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
@@ -942,7 +945,11 @@ mod tests {
         assert!(tap(&mut s,1,600.0 - 9.0*24.0,450.0).contains("Human founded"));
         assert!(tap(&mut s,2,600.0 + 9.0*24.0,450.0).contains("Dwarf founded"));
         assert!(tap(&mut s,3,600.0,450.0 + 6.0*24.0).starts_with("Wisp Lair"));
+        assert!(tap(&mut s,4,600.0 - 8.0*24.0,450.0 - 7.0*24.0).contains("Elf founded"));
+        assert!(tap(&mut s,5,600.0 + 8.0*24.0,450.0 - 7.0*24.0).contains("Orc founded"));
         let before = s.snapshot().unwrap();
+        let reopened = ApotheosisSession::restore(&before, true).unwrap();
+        assert_eq!(reopened.kingdoms.encode_checkpoint(), s.kingdoms.encode_checkpoint());
         let status = tap(&mut s,0,600.0 - 9.0*24.0,450.0);
         assert!(status.contains("Population 3/") && status.contains("Food"));
         assert_eq!(before,s.snapshot().unwrap(), "inspect must not mutate authoritative state");
@@ -950,11 +957,11 @@ mod tests {
         let len=s.build_dmr3_packet(w,h,&mut packet);
         let u32_at=|off|u32::from_le_bytes(packet[off..off+4].try_into().unwrap()) as usize;
         let start=DMR3_HEADER_BYTES+u32_at(16)*u32_at(20)*3+u32_at(24)*68;
-        for lesser in [1026.0,1346.0,1666.0] {
+        for (lesser, row) in [(1026.0,1922.0),(1346.0,1922.0),(1666.0,1922.0),(1026.0,1986.0),(1346.0,1986.0)] {
             assert!(packet[start..len].chunks_exact(68).any(|raw| {
                 let f=|n| f32::from_le_bytes(raw[n..n+4].try_into().unwrap());
                 let u=2048.0*f(16);
-                (u == lesser || u == lesser+60.0) && 2048.0*f(20) == 1922.0
+                (u == lesser || u == lesser+60.0) && 2048.0*f(20) == row
             }), "missing placed actor atlas UV {lesser}");
         }
     }

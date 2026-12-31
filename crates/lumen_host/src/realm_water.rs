@@ -22,13 +22,43 @@ fn append(rect: [f32; 4], rgb: [f32; 3], alpha: f32, floats: &mut Vec<f32>, flag
     flags.push(0);
 }
 
+fn wet(c: u8) -> bool { matches!(c, 1..=3) }
+
+fn current(
+    mask: &[u8], heads: &[i32], cols: usize, rows: usize, x: usize, y: usize,
+) -> ([f32; 2], f32) {
+    let mut outgoing = [0.0_f32; 2];
+    let mut incoming = [0.0_f32; 2];
+    for (dx, dy) in DIRS {
+        let (Some(nx), Some(ny)) = (x.checked_add_signed(dx), y.checked_add_signed(dy))
+        else { continue; };
+        if nx >= cols || ny >= rows || !wet(mask[ny * cols + nx]) { continue; }
+        let delta = heads[y * cols + x].saturating_sub(heads[ny * cols + nx]).clamp(-48, 48) as f32;
+        let v = if delta > 0.0 { &mut outgoing } else { &mut incoming };
+        v[0] += dx as f32 * delta;
+        v[1] += dy as f32 * delta;
+    }
+    let v = if outgoing[0].hypot(outgoing[1]) > 0.0 { outgoing } else { incoming };
+    let slope = v[0].hypot(v[1]);
+    if slope > 0.0 { ([v[0] / slope, v[1] / slope], slope) } else { ([0.96, 0.28], 0.0) }
+}
+
+fn coast(mask: &[u8], cols: usize, rows: usize, x: usize, y: usize, edge: usize) -> bool {
+    let (dx, dy) = DIRS[edge];
+    let (Some(nx), Some(ny)) = (x.checked_add_signed(dx), y.checked_add_signed(dy))
+    else { return false; };
+    nx < cols && ny < rows && mask[ny * cols + nx] == 0
+}
+
 /// Appends viewport-bounded, water-only current streaks and shore wash.
 /// Mask: 0 = dry, 1 = shallows, 2 = open water, 3 = stream/river.
+/// Heads are row-major hydraulic surface heights, read only for visual flow direction.
 /// Missing neighbors are unknown, not dry (pass a halo for full edge coverage).
 /// `phase` is presentation time in seconds, and `world_cell` is the tile at `origin`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_realm_water(
     mask: &[u8],
+    heads: &[i32],
     cols: usize,
     rows: usize,
     origin: [f32; 2],
@@ -40,6 +70,7 @@ pub(crate) fn emit_realm_water(
     flags: &mut Vec<i32>,
 ) -> bool {
     if !matches!(cols.checked_mul(rows), Some(n) if n == mask.len() && (1..=MAX_CELLS).contains(&n))
+        || heads.len() != mask.len()
         || !cell_px.is_finite()
         || !(4.0..=2048.0).contains(&cell_px)
         || !origin.iter().all(|v| v.is_finite() && v.abs() < 1.0e7)
@@ -56,91 +87,80 @@ pub(crate) fn emit_realm_water(
     let first = flags.len();
     // A view-wide sample, then a hard bound as a backstop. Keep densities static
     // over time so advancing phase cannot turn an entire ocean strip on or off.
-    let coast_divisor = mask.len().div_ceil(280) as u32;
-    let flow_divisor = mask
-        .len()
-        .div_ceil(105)
-        .max(if cell_px < 12.0 { 4 } else { 2 }) as u32;
-    for (i, &class) in mask.iter().enumerate() {
-        if !(1..=3).contains(&class) {
-            continue;
+    let flow_divisor = mask.len().div_ceil(85).max(if cell_px < 12.0 { 4 } else { 2 }) as u32;
+    let rect = |x: usize, y: usize, u0: f32, v0: f32, u1: f32, v1: f32| {
+        let (px, py) = (origin[0] + x as f32 * cell_px, origin[1] + y as f32 * cell_px);
+        [px + u0 * cell_px, py + v0 * cell_px, px + u1 * cell_px, py + v1 * cell_px]
+    };
+    'shore: for (i, &class) in mask.iter().enumerate() {
+        if !wet(class) { continue; }
+        let (x, y) = (i % cols, i / cols);
+        for edge in 0..4 {
+            if flags.len() - first == 200 { break 'shore; }
+            if !coast(mask, cols, rows, x, y, edge) { continue; }
+            let horizontal = edge % 2 == 0;
+            let coordinate = if horizontal { x } else { y };
+            let tangent = coordinate + world_cell[usize::from(!horizontal)];
+            let (tx, ty) = if horizontal { (1, 0) } else { (0, 1) };
+            if tangent % 4 != 0 && coordinate != 0 {
+                let (px, py) = (x - tx, y - ty);
+                if wet(mask[py * cols + px]) && coast(mask, cols, rows, px, py, edge) { continue; }
+            }
+            let mut span = 1;
+            while span < 4 - tangent % 4 {
+                let (nx, ny) = (x + tx * span, y + ty * span);
+                if nx >= cols || ny >= rows || !wet(mask[ny * cols + nx])
+                    || !coast(mask, cols, rows, nx, ny, edge) { break; }
+                span += 1;
+            }
+            let wave = ((tangent / 4) as f32 * 0.84 - phase * (TAU / 120.0 * 30.0)).sin();
+            let reach = 0.07 + 0.06 * (0.5 + 0.5 * wave);
+            let n = span as f32;
+            let p = match edge {
+                0 => rect(x, y, 0.0, 0.02, n, reach),
+                1 => rect(x, y, 1.0 - reach, 0.0, 0.98, n),
+                2 => rect(x, y, 0.0, 1.0 - reach, n, 0.98),
+                _ => rect(x, y, 0.02, 0.0, reach, n),
+            };
+            append(p, [0.66 * ambient, 0.91 * ambient, ambient], (0.22 + 0.11 * wave) * ambient, floats, flags);
         }
+    }
+    for (i, &class) in mask.iter().enumerate() {
+        if !wet(class) { continue; }
         let (x, y) = (i % cols, i / cols);
         let (wx, wy) = (world_cell[0] + x, world_cell[1] + y);
         let h = hash(wx, wy);
-        let (px, py) = (
-            origin[0] + x as f32 * cell_px,
-            origin[1] + y as f32 * cell_px,
-        );
-        let rect = |u0: f32, v0: f32, u1: f32, v1: f32| {
-            [
-                px + u0 * cell_px,
-                py + v0 * cell_px,
-                px + u1 * cell_px,
-                py + v1 * cell_px,
-            ]
-        };
-
-        if h % coast_divisor == 0 {
-            for (edge, (dx, dy)) in DIRS.into_iter().enumerate() {
-                let (Some(nx), Some(ny)) = (x.checked_add_signed(dx), y.checked_add_signed(dy))
-                else {
-                    continue;
-                };
-                if nx >= cols || ny >= rows || mask[ny * cols + nx] != 0 {
-                    continue;
-                }
-                if flags.len() - first == MAX_WATER_QUADS {
-                    return true;
-                }
-                let tangent = if edge % 2 == 0 { wx } else { wy };
-                let wave = (tangent as f32 * 0.57 - phase * (TAU / 120.0 * 33.0)).sin();
-                let reach = 0.07 + 0.05 * (0.5 + 0.5 * wave);
-                let inset = 0.02;
-                let extents = match edge {
-                    0 => rect(inset, inset, 1.0 - inset, reach),
-                    1 => rect(1.0 - reach, inset, 1.0 - inset, 1.0 - inset),
-                    2 => rect(inset, 1.0 - reach, 1.0 - inset, 1.0 - inset),
-                    _ => rect(inset, inset, reach, 1.0 - inset),
-                };
-                append(
-                    extents,
-                    [0.66 * ambient, 0.91 * ambient, ambient],
-                    (0.24 + 0.12 * wave) * ambient,
-                    floats,
-                    flags,
-                );
-            }
-        }
-
-        if h.rotate_left(13) % flow_divisor != 0 {
-            continue;
-        }
-        if flags.len() - first == MAX_WATER_QUADS {
-            return true;
-        }
-        let wave = (wx as f32 * 0.52 + wy as f32 * 0.23 - phase * (TAU / 120.0 * 23.0)).sin();
+        if h.rotate_left(13) % flow_divisor != 0 { continue; }
+        let (dir, slope) = if class == 3 { current(mask, heads, cols, rows, x, y) } else { ([0.96, 0.28], 0.0) };
+        let wave = (wx as f32 * 0.25 + wy as f32 * 0.12 - phase * (TAU / 120.0 * 23.0)).sin();
         let jitter = ((h >> 21) & 255) as f32 / 255.0;
-        let t = (jitter - phase * if class == 3 { 0.20 } else { 0.10 }).rem_euclid(1.0);
+        let cycles = if class == 3 && slope > 0.0 { 17.0 + (slope / 3.0).round().min(18.0) }
+            else if class == 3 { 6.0 } else { 11.0 };
+        let t = (jitter + phase * (cycles / 120.0)).rem_euclid(1.0);
         let fade = (4.0 * t * (1.0 - t)).powi(2);
-        let u = 0.04 + (1.0 - t) * 0.49;
-        let v = 0.13 + jitter * 0.55 + wave * 0.07;
-        let length = 0.24 + 0.08 * (0.5 + 0.5 * wave);
-        let width = if class == 2 { 0.037 } else { 0.06 };
-        let alpha = fade * (0.16 + 0.09 * (0.5 + 0.5 * wave)) * ambient;
-        if alpha >= 0.018 {
-            let color = match class {
-                1 => [0.48, 0.89, 0.83],
-                3 => [0.65, 0.89, 1.0],
-                _ => [0.44, 0.71, 0.97],
-            };
-            append(
-                rect(u, v, u + length, v + width),
-                color.map(|c| c * ambient),
-                alpha,
-                floats,
-                flags,
-            );
+        let along = (t - 0.5) * 0.49;
+        let lateral = (jitter - 0.5) * 0.28 + wave * 0.07;
+        let u = 0.5 + dir[0] * along - dir[1] * lateral;
+        let v = 0.5 + dir[1] * along + dir[0] * lateral;
+        let length = 0.23 + 0.11 * (0.5 + 0.5 * wave);
+        let width = if class == 2 { 0.044 } else { 0.07 };
+        let alpha = fade * (0.18 + 0.10 * (0.5 + 0.5 * wave)) * ambient;
+        if alpha < 0.018 { continue; }
+        let rgb: [f32; 3] = match class {
+            1 => [0.48, 0.89, 0.83],
+            3 => [0.65, 0.89, 1.0],
+            _ => [0.44, 0.71, 0.97],
+        };
+        let segments = if dir[0].abs().min(dir[1].abs()) >= 0.18 { 3 } else { 1 };
+        if flags.len() - first + segments > MAX_WATER_QUADS { break; }
+        for n in 0..segments {
+            let offset = (n as f32 - (segments - 1) as f32 * 0.5) * length / segments as f32;
+            let (u, v) = (u + offset * dir[0], v + offset * dir[1]);
+            let half_len = length / segments as f32 * 0.5;
+            let du = half_len * dir[0].abs() + width * dir[1].abs() * 0.5;
+            let dv = half_len * dir[1].abs() + width * dir[0].abs() * 0.5;
+            append(rect(x, y, (u - du).max(0.01), (v - dv).max(0.01),
+                (u + du).min(0.99), (v + dv).min(0.99)), rgb.map(|c| c * ambient), alpha, floats, flags);
         }
     }
     flags.len() != first
@@ -161,6 +181,7 @@ mod tests {
         let mut flags = Vec::new();
         emit_realm_water(
             mask,
+            &vec![0; mask.len()],
             cols,
             rows,
             [0.0; 2],
@@ -203,6 +224,7 @@ mod tests {
         let mut flags = Vec::new();
         assert!(emit_realm_water(
             &mask,
+            &[0; 64],
             8,
             8,
             [24.0, 48.0],
@@ -220,6 +242,35 @@ mod tests {
             }
             assert_eq!(&original[4..], &moved[4..]);
         }
+    }
+
+    #[test]
+    fn slope_reversal_reverses_streak_motion_and_dry_heads_do_not_influence_it() {
+        let mark = |heads: [i32; 3], phase| {
+            let mut verts = Vec::new();
+            let mut flags = Vec::new();
+            assert!(emit_realm_water(&[3, 3, 0], &heads, 3, 1, [0.0; 2],
+                24.0, [0; 2], phase, 1.0, &mut verts, &mut flags));
+            assert!(verts.iter().all(|v| v.is_finite()));
+            let stroke = verts.chunks_exact(16).find(|r| r[0] < 24.0 && r[8] == 0.65).unwrap();
+            assert!(stroke[2] < 24.0);
+            (stroke[0] + stroke[2]) * 0.5
+        };
+        let east = [24, 0, i32::MAX];
+        let west = [0, 24, i32::MIN];
+        assert!(mark(east, 2.2) > mark(east, 2.0));
+        assert!(mark(west, 2.2) < mark(west, 2.0));
+        assert_eq!(mark(east, 2.0), mark([24, 0, i32::MIN], 2.0));
+    }
+
+    #[test]
+    fn foam_is_continuous_between_four_tile_banks() {
+        let mask = [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        let (floats, _) = render(&mask, 8, 2, [0; 2], 2.0);
+        let foam: Vec<_> = floats.chunks_exact(16).filter(|p| p[8] == 0.66).collect();
+        assert_eq!(foam.len(), 2);
+        assert_eq!((foam[0][0], foam[0][2], foam[1][0], foam[1][2]), (0.0, 96.0, 96.0, 192.0));
+        assert!(foam.iter().all(|r| r[3] < 24.0));
     }
 
     #[test]

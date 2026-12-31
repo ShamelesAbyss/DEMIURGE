@@ -18,6 +18,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod survey;
+
 const MAX_SETTLEMENTS: usize = 4;
 const MAX_LAIRS: usize = 8;
 const RADIUS: u16 = 12;
@@ -30,18 +32,24 @@ const MAX_CHECKPOINT: usize = 2 * 1024 * 1024;
 pub enum Culture {
     Human = 0,
     Dwarf = 1,
+    Elf = 2,
+    Orc = 3,
 }
 impl Culture {
     pub fn label(self) -> &'static str {
         match self {
             Self::Human => "Human",
             Self::Dwarf => "Dwarf",
+            Self::Elf => "Elf",
+            Self::Orc => "Orc",
         }
     }
     fn from_byte(b: u8) -> Option<Self> {
         match b {
             0 => Some(Self::Human),
             1 => Some(Self::Dwarf),
+            2 => Some(Self::Elf),
+            3 => Some(Self::Orc),
             _ => None,
         }
     }
@@ -92,7 +100,8 @@ impl LivingKingdoms {
         let bridges = self.civilization.buildings.iter()
             .filter(|b| b.kind == BuildingKind::Bridge && b.stage.is_operational())
             .map(|b| (b.x,b.y)).collect();
-        oikonomia::trade_route_status(&surface, &bridges, from, to, 128)
+        let budget = if self.civilization.inhabitants.len() > 250 { 32 } else { 128 };
+        oikonomia::trade_route_status(&surface, &bridges, from, to, budget)
     }
 
     fn sites(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
@@ -150,18 +159,40 @@ impl LivingKingdoms {
         let founders = match culture {
             Culture::Human => 3,
             Culture::Dwarf => 5,
+            Culture::Elf => 4,
+            Culture::Orc => 5,
         };
         let id = self
             .civilization
             .found_settlement(&surface, x, y, founders)?;
-        if culture == Culture::Dwarf {
-            let site = self
-                .civilization
-                .polis
-                .get_mut(id)
-                .expect("founder registered");
-            site.priorities.stone_weight = 55;
-            site.priorities.build_weight = 55;
+        use crate::civilization::hominis::Occupation;
+        let priorities = &mut self.civilization.polis.get_mut(id)
+            .expect("founder registered").priorities;
+        let first_roles = match culture {
+            Culture::Human => None,
+            Culture::Dwarf => {
+                priorities.stone_weight = 55;
+                priorities.build_weight = 55;
+                None
+            }
+            Culture::Elf => {
+                priorities.food_weight = 70;
+                priorities.wood_weight = 17;
+                priorities.trade_weight = 45;
+                Some((Occupation::Builder, Occupation::Hunter))
+            }
+            Culture::Orc => {
+                priorities.defense_weight = 60;
+                priorities.wood_weight = 40;
+                Some((Occupation::Miner, Occupation::Guard))
+            }
+        };
+        if let Some((from, to)) = first_roles {
+            if let Some(worker) = self.civilization.inhabitants.iter_mut()
+                .find(|c| c.settlement_id == id && c.occupation == from)
+            {
+                worker.occupation = to;
+            }
         }
         self.cultures.insert(id, culture);
         Ok(id)
@@ -175,7 +206,11 @@ impl LivingKingdoms {
         x: u16,
         y: u16,
     ) -> String {
-        if let Some(culture) = Culture::from_byte(action) {
+        let founders = match action {
+            0 => Some(Culture::Human), 1 => Some(Culture::Dwarf),
+            3 => Some(Culture::Elf), 4 => Some(Culture::Orc), _ => None,
+        };
+        if let Some(culture) = founders {
             return match self.found(world, culture, x, y) {
                 Ok(id) => {
                     let site = self
@@ -473,34 +508,7 @@ impl RealmSurface {
                 for x in wx.saturating_sub(RADIUS)..=wx.saturating_add(RADIUS).min(world.side() - 1)
                 {
                     if let Some(cell) = world.sample_or_cached(x, y) {
-                        let biome = match cell.biome {
-                            BiomeKind::DeepOcean => Biome::DeepOcean,
-                            BiomeKind::Shallows | BiomeKind::FrozenLake => Biome::Shallows,
-                            BiomeKind::Beach | BiomeKind::Desert => Biome::Sand,
-                            BiomeKind::TemperateForest | BiomeKind::DenseJungle => Biome::Forest,
-                            BiomeKind::RockyFoothills | BiomeKind::CrystalSteppe => Biome::Hills,
-                            BiomeKind::Mountain => Biome::Mountain,
-                            BiomeKind::SnowPeak => Biome::Snow,
-                            BiomeKind::VolcanicWasteland => Biome::Lava,
-                            _ => Biome::Grass,
-                        };
-                        let tile = SurfaceTile {
-                            elevation: i16::from(cell.elevation),
-                            water: if cell.biome.is_water() {
-                                cell.water.max(u16::from(WADE_MAX) + 1)
-                            } else {
-                                cell.water
-                            },
-                            lava: u16::from(cell.lava),
-                            burning: cell.fire > 0,
-                            fuel: if biome == Biome::Forest {
-                                (u16::from(cell.timber) * 3).min(u16::from(cell.forage) * 8)
-                            } else {
-                                u16::from(cell.forage) * 3
-                            },
-                            stone: u16::from(cell.elevation.saturating_sub(120)) / 3,
-                        };
-                        tiles.entry((x, y)).or_insert((tile, biome));
+                        tiles.entry((x, y)).or_insert_with(|| survey::project_cell(cell));
                     }
                 }
             }

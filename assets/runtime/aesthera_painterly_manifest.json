@@ -1197,6 +1197,154 @@
           ]
         }
       ]
+    },
+    "elf": {
+      "facing": "east; mirror about pivot for west",
+      "origin": "top_left",
+      "alpha_mode": "straight",
+      "guard_px": 2,
+      "provenance": "Original procedural DEMIURGE artwork; polygonal diorama painting and independently drawn gait",
+      "frames": [
+        {
+          "name": "idle",
+          "rect": [
+            1026,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk0",
+          "rect": [
+            1090,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk1",
+          "rect": [
+            1154,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk2",
+          "rect": [
+            1218,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk3",
+          "rect": [
+            1282,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        }
+      ]
+    },
+    "orc": {
+      "facing": "east; mirror about pivot for west",
+      "origin": "top_left",
+      "alpha_mode": "straight",
+      "guard_px": 2,
+      "provenance": "Original procedural DEMIURGE artwork; polygonal diorama painting and independently drawn gait",
+      "frames": [
+        {
+          "name": "idle",
+          "rect": [
+            1346,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk0",
+          "rect": [
+            1410,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk1",
+          "rect": [
+            1474,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk2",
+          "rect": [
+            1538,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        },
+        {
+          "name": "walk3",
+          "rect": [
+            1602,
+            1986,
+            60,
+            60
+          ],
+          "pivot_px": [
+            30,
+            52
+          ]
+        }
+      ]
     }
   }
 }

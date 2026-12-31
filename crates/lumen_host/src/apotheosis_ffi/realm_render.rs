@@ -9,7 +9,7 @@ type Sprite = (f32, [f32; 16], i32);
 const QUOTA: usize = 512;
 
 fn label(c: Option<Culture>) -> &'static str {
-    match c { Some(Culture::Human) => "Human", Some(Culture::Dwarf) => "Dwarf", _ => "Settlement" }
+    c.map(Culture::label).unwrap_or("Settlement")
 }
 
 pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
@@ -65,18 +65,27 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
             town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line);
     }
     if let Some(c) = s.world.sample_or_cached(x, y) {
-        format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}", x, y, c.biome, c.water, c.forage, c.magic)
+        format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}\n\n{}", x, y, c.biome, c.water, c.forage, c.magic, s.kingdoms.survey_site(&s.world,x,y))
     } else { "No tile at this point.".to_owned() }
 }
 
-fn atlas_actor(sprites: &mut Vec<Sprite>, x: f32, y: f32, size: f32, slot_x: u16, flip: bool, light: f32) {
+fn atlas_actor(sprites: &mut Vec<Sprite>, x: f32, y: f32, size: f32, slot_x: u16, slot_y: u16, flip: bool, light: f32) {
     let left = f32::from(slot_x + 2) / 2048.0;
     let right = f32::from(slot_x + 62) / 2048.0;
     let (u0,u1) = if flip { (right,left) } else { (left,right) };
     let top = y - size * (52.0 / 60.0);
     sprites.push((y, [x - size * 0.5, top, x + size * 0.5, top + size,
-        u0, 1922.0 / 2048.0, u1, 1982.0 / 2048.0,
+        u0, f32::from(slot_y + 2) / 2048.0, u1, f32::from(slot_y + 62) / 2048.0,
         light, light, light, 1.0, light, light, light, 1.0], PAINTERLY_ATLAS_SELECTOR));
+}
+
+fn culture_house(culture: Option<Culture>) -> PainterlySprite {
+    match culture {
+        Some(Culture::Dwarf) => PainterlySprite::CobaltCottage,
+        Some(Culture::Elf) => PainterlySprite::Farmstead,
+        Some(Culture::Orc) => PainterlySprite::Gatehouse,
+        _ => PainterlySprite::TerracottaCottage,
+    }
 }
 
 pub(super) fn queue_kingdoms(
@@ -95,7 +104,7 @@ pub(super) fn queue_kingdoms(
     for lair in s.kingdoms.lairs() {
         if sprites.len() - base >= QUOTA { return; }
         if let Some((x,y)) = point(lair.x,lair.y) {
-            atlas_actor(sprites,x,y,(pitch*2.1).clamp(13.0,320.0),1664,false,
+            atlas_actor(sprites,x,y,(pitch*2.1).clamp(13.0,320.0),1664,1920,false,
                 if lair.active {light.max(0.72)} else {light*0.6});
         }
     }
@@ -103,8 +112,7 @@ pub(super) fn queue_kingdoms(
         for t in civ.polis.iter() {
             if sprites.len() - base >= QUOTA { return; }
             if let Some((x,y)) = point(t.site.0,t.site.1) {
-                let dwarf = s.kingdoms.culture(t.id) == Some(Culture::Dwarf);
-                let icon = if dwarf { PainterlySprite::CobaltCottage } else { PainterlySprite::TerracottaCottage };
+                let icon = culture_house(s.kingdoms.culture(t.id));
                 queue_painterly(sprites,icon,x,y,11.0 + f32::from(t.population_count.min(20))*0.36,false,light.max(0.82));
             }
         }
@@ -115,7 +123,7 @@ pub(super) fn queue_kingdoms(
     for c in civ.inhabitants.iter().filter(|c| c.health != 0).take(256) {
         if sprites.len() - base >= QUOTA { return; }
         if let Some((x,y)) = point(c.x,c.y) {
-            let dwarf = s.kingdoms.culture(c.settlement_id) == Some(Culture::Dwarf);
+            let culture = s.kingdoms.culture(c.settlement_id);
             let track = c.id.0 | CITIZEN_TRACK;
             let pose = s.morphos.sample(track, alpha, pitch);
             let changed = s.morphos.sample(track, 0.0, pitch)
@@ -124,8 +132,13 @@ pub(super) fn queue_kingdoms(
                 (x + (p.x - f32::from(c.x)) * pitch, y + (p.y - f32::from(c.y)) * pitch + p.bob_px,
                  if changed { 1 + u16::from(p.frame & 3) } else { 0 })
             } else { (x,y,0) };
-            let slot = if dwarf {1344} else {1024};
-            atlas_actor(sprites,x,y,(pitch*1.18).clamp(10.0,208.0),slot+64*frame,c.facing_west,light);
+            let (slot_x, slot_y) = match culture {
+                Some(Culture::Dwarf) => (1344,1920),
+                Some(Culture::Elf) => (1024,1984),
+                Some(Culture::Orc) => (1344,1984),
+                _ => (1024,1920),
+            };
+            atlas_actor(sprites,x,y,(pitch*1.18).clamp(10.0,208.0),slot_x+64*frame,slot_y,c.facing_west,light);
             // The traveling parcel appears only when the real carrier has
             // cargo, and follows the same interpolated position.
             if pitch >= 11.0 && !c.carry.is_empty()
@@ -151,8 +164,7 @@ pub(super) fn queue_kingdoms(
     for b in civ.buildings.iter() {
         if sprites.len() - base >= QUOTA { return; }
         if let Some((x,y)) = point(b.x,b.y) {
-            let dwarf = s.kingdoms.culture(b.settlement_id) == Some(Culture::Dwarf);
-            let house = if dwarf {PainterlySprite::CobaltCottage} else {PainterlySprite::TerracottaCottage};
+            let house = culture_house(s.kingdoms.culture(b.settlement_id));
             let sprite = if b.stage == S::Abandoned { PainterlySprite::MarbleRuins } else { match b.kind {
                 B::Campfire => PainterlySprite::MarbleObelisk,
                 B::Farm => PainterlySprite::Farmstead,
@@ -189,6 +201,8 @@ pub(super) fn emit_borders(
         if x + pitch < 0.0 || y + pitch < 0.0 || x > view[0] || y > view[1] { continue; }
         let color = match s.kingdoms.culture(claim.owner) {
             Some(Culture::Dwarf) => [0.40,0.70,0.97,0.59],
+            Some(Culture::Elf) => [0.43,0.90,0.52,0.59],
+            Some(Culture::Orc) => [0.91,0.39,0.33,0.59],
             _ => [0.98,0.73,0.36,0.59],
         };
         for (dx,dy,rect) in [

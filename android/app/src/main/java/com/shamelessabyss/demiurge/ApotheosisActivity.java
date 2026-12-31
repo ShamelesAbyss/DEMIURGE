@@ -43,15 +43,16 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final int TAP_INSPECT = 0;
     private static final String[] LIFE_ACTIONS = {
             "Inspect a settlement", "Found a human settlement",
-            "Found a dwarf settlement", "Place a monster lair"
+            "Found a dwarf settlement", "Place a Wisp Lair",
+            "Found an elf settlement", "Found an orc settlement"
     };
     private static final int[] BRUSHES = {1, 3, 5, 9, 15};
     private static final int[] POWER_IDS = {2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18,
-            22, 23, 27, 28, 29, 32, 33, 38, 40, 41, 42, 43, 44, 46, 47};
+            22, 23, 24, 26, 27, 28, 29, 32, 33, 38, 40, 41, 42, 43, 44, 46, 47};
     private static final String[] POWER_NAMES = {"Create island", "Form mountain", "Sculpt river",
             "Generate lake", "Paint grassland", "Paint forest", "Paint desert", "Paint snow",
             "Spawn herbivores", "Spawn predators", "Spawn aquatic life", "Spawn birds",
-            "Spawn pollinators", "Heal inhabitants", "Rain", "Snowfall", "Freeze", "Wildfire",
+            "Spawn pollinators", "Heal inhabitants", "Rain", "Snowfall", "Freeze", "Drought", "Flood", "Wildfire",
             "Quench", "Meteor shower", "Volcanic eruption", "Arcane blast", "Celestial anomaly",
             "Aegis blessing", "Blight curse", "Summon colossus", "Transmute aether", "Astral eclipse",
             "Herald of dawn"};
