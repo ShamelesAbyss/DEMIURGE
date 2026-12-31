@@ -63,6 +63,25 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
                 .next().map_or_else(String::new, |dst| format!(" Next refuge: {}.", dst.name.as_str()));
             format!("\nRelocation plans: {} leaving, {} expected here.{}", retiring, receiving, destination)
         } else { String::new() };
+        let mut relations = String::new();
+        let mut neighbors: Vec<_> = civ.diplomacy.iter().filter_map(|pair| {
+            pair.other(town.id).and_then(|id| civ.polis.get(id)).map(|other| (other, pair))
+        }).collect();
+        neighbors.sort_by_key(|(other, _)| (distance(other.site), other.id));
+        for (other, pair) in neighbors.into_iter().take(3) {
+            use demiurge_core::civilization::oikonomia::TradeRouteStatus;
+            use std::fmt::Write as _;
+            let state = std::str::from_utf8(pair.treaty.label()).unwrap_or("Unknown relation");
+            let route = match s.kingdoms.trade_route_status(&s.world, town.site, other.site) {
+                TradeRouteStatus::Reachable => "foot route open",
+                TradeRouteStatus::NoLoadedRoute => "no route through active terrain",
+                TradeRouteStatus::SearchLimit => "route unconfirmed",
+            };
+            let expiry = pair.treaty.until_tick();
+            let _ = write!(&mut relations, "\n{}: {} · trust {:+} · border pressure {} · {}",
+                other.name.as_str(), state, pair.trust, pair.border_pressure, route);
+            if expiry > s.world.tick { let _ = write!(&mut relations, " · until tick {}", expiry); }
+        }
         let mut latest = String::new();
         for event in civ.chronicle.recent_events().iter().rev()
             .filter(|e| e.primary_settlement == Some(town.id) || e.secondary_settlement == Some(town.id))
@@ -74,6 +93,8 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
                 E::Migration if event.secondary_settlement == Some(town.id) => "Resident arrived seeking refuge",
                 E::Migration => "Resident left for refuge",
                 E::TradeCompleted => "Shipment delivered",
+                E::PeaceTreatySigned if demiurge_core::civilization::concordia::is_negotiated_accord(event) => "Border accord negotiated",
+                E::PeaceTreatySigned => "Truce entered",
                 E::SupplyShortage => "Supplies ran low",
                 E::EconomicRecovery => "Supplies recovered",
                 E::BuildingStarted => "Construction began",
@@ -89,11 +110,11 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
         let hazard = if town.risk.site_flooded { "\nFlooded site: work and growth are at risk." }
             else if town.risk.site_burning || town.risk.site_lava || town.risk.adjacent_heat { "\nHeat hazard near the settlement." }
             else if town.risk.flood_cut_routes { "\nFloodwater is cutting local routes." } else { "" };
-        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}{}",
+        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}{}{}",
             town.name.as_str(), label(s.kingdoms.culture(town.id)), town.tier,
             town.population_count, town.housing_capacity, town.status,
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
-            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration);
+            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration, relations);
     }
     if let Some(detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {
         return detail;

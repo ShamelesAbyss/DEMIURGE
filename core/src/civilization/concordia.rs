@@ -3,7 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use super::ids::SettlementId;
+use super::{ids::SettlementId, memoria::{EventKind, HistoricalEvent}};
+
+/// HistoricalEvent::value stores physical border pressure in the low 16
+/// bits; this flag distinguishes a negotiated accord from an exhausted war.
+pub const NEGOTIATED_ACCORD_FLAG: u32 = 1 << 31;
+
+pub fn is_negotiated_accord(event: &HistoricalEvent) -> bool {
+    event.kind == EventKind::PeaceTreatySigned && event.value & NEGOTIATED_ACCORD_FLAG != 0
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TreatyKind {

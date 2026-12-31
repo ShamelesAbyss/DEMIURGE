@@ -673,14 +673,25 @@ pub extern "C" fn dm_apotheosis_create_watercourse_scenario() -> *mut Apotheosis
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_accord_scenario() -> *mut ApotheosisSession {
+    use demiurge_core::living_kingdoms::accord_scenario as scenario;
+    let Ok((world, kingdoms)) = scenario::build() else { return ptr::null_mut(); };
+    let Ok(mut session) = ApotheosisSession::new(world.settings.clone()) else { return ptr::null_mut(); };
+    session.world = world;
+    session.kingdoms = kingdoms;
+    session.set_camera(f32::from(scenario::FORD.0), f32::from(scenario::FORD.1), 36.0);
+    Box::into_raw(Box::new(session))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession, flood: i32, refuge: i32) -> i32 {
     unsafe { dm_apotheosis_trial_power_v2(ptr_s, flood, if refuge != 0 { 2 } else { 1 }) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power_v2(ptr_s: *mut ApotheosisSession, flood: i32, trial: i32) -> i32 {
-    use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE, watercourse_scenario::SOURCE};
-    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, _ => return 0 };
+    use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE, watercourse_scenario::SOURCE, accord_scenario::FORD};
+    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, 4 => FORD, _ => return 0 };
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
     let old = (s.hud.selected_power, s.hud.brush, s.hud.intensity);
     s.hud.selected_power = if flood != 0 { PowerId::Flood } else { PowerId::Drought };
@@ -1109,6 +1120,37 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn border_accord_depends_on_the_live_ford_and_replays_from_save() {
+        use demiurge_core::civilization::concordia::{TreatyKind, is_negotiated_accord};
+        use demiurge_core::living_kingdoms::accord_scenario::{WEST, EAST, FORD};
+        let raw = dm_apotheosis_create_accord_scenario();
+        assert!(!raw.is_null());
+        let mut wet = unsafe { Box::from_raw(raw) };
+        let save = wet.snapshot().unwrap();
+        let mut dry = ApotheosisSession::restore(&save, false).unwrap();
+        let mut cold = ApotheosisSession::restore(&save, false).unwrap();
+        let ids: Vec<_> = dry.kingdoms.civilization().polis.iter().map(|t| t.id).collect();
+        assert_eq!(ids.len(), 2);
+        let treaty = |s: &ApotheosisSession| s.kingdoms.civilization().diplomacy.get(ids[0], ids[1]).unwrap().treaty;
+        let accords = |s: &ApotheosisSession| s.kingdoms.civilization().chronicle.epoch_events().iter()
+            .filter(|e| is_negotiated_accord(e)).count();
+        assert_eq!(treaty(&dry), TreatyKind::Conflict);
+        assert_eq!(wet.world.sample_or_cached(FORD.0, FORD.1).unwrap().water, 48);
+        assert_ne!(wet.kingdoms.trade_route_status(&wet.world, WEST, EAST),
+            demiurge_core::civilization::oikonomia::TradeRouteStatus::Reachable);
+        for s in [&mut dry, &mut cold] {
+            assert_eq!(unsafe { dm_apotheosis_trial_power_v2(s, 0, 4) }, 1);
+            assert_eq!(s.world.sample_or_cached(FORD.0, FORD.1).unwrap().water, 0);
+        }
+        for _ in 0..8 { wet.step_tick(); dry.step_tick(); cold.step_tick(); }
+        assert_eq!(treaty(&wet), TreatyKind::Conflict);
+        assert_eq!(treaty(&dry), TreatyKind::PeaceTreaty { until_tick: 48 });
+        assert_eq!((accords(&wet), accords(&dry)), (0, 1));
+        assert!(realm_render::inspect(&dry, WEST.0, WEST.1).contains("Border accord negotiated"));
+        assert_eq!(dry.snapshot(), cold.snapshot());
     }
 
     #[test]

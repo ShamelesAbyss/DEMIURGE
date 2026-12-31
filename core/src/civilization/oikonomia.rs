@@ -579,7 +579,7 @@ fn step_civilization_inner(
 
     // 7. Evaluate diplomacy, trade agreements, polities, and causal conflicts.
     if tick.is_multiple_of(8) {
-        step_diplomacy_and_polities(civ, surface, tick, &mut report);
+        step_diplomacy_and_polities(civ, surface, tick, enable_refuge, &bridges);
     }
 
     // 8. Re-sync population counters & tiers.
@@ -1391,9 +1391,10 @@ pub fn choose_needed_occupation(civ: &CivilizationState, sid: SettlementId, trai
 
 fn step_diplomacy_and_polities(
     civ: &mut CivilizationState,
-    _surface: &dyn WorldSurfaceAccess,
+    surface: &dyn WorldSurfaceAccess,
     tick: u64,
-    _report: &mut CivilizationTickReport,
+    living_kingdoms: bool,
+    bridges: &BTreeSet<(u16, u16)>,
 ) {
     let sids = civ.polis.ids();
     let borders = civ.territory.contested_borders();
@@ -1414,10 +1415,38 @@ fn step_diplomacy_and_polities(
                 || (sb.inventory.food > 16 && sa.inventory.food < 12);
             let both_scarce = sa.risk.scarcity_score >= 45 && sb.risk.scarcity_score >= 45;
 
+            let shared_shortage = both_scarce
+                && [&sa, &sb].iter().all(|s| s.inventory.food < u32::from(s.population_count) * 2);
+            let has_meals = |s: &SettlementState| {
+                s.population_count > 1
+                    && s.inventory.food >= u32::from(s.population_count) * 2
+                    && !s.risk.site_flooded && !s.risk.site_burning && !s.risk.site_lava
+                    && surface.is_terrain_walkable(s.site.0, s.site.1)
+            };
+            let can_negotiate = living_kingdoms
+                && civ.diplomacy.get(a, b).is_some_and(|pair|
+                    pair.treaty == TreatyKind::Conflict && pair.conflict_ticks >= 1)
+                && has_meals(&sa) && has_meals(&sb)
+                && trade_route_status(surface, bridges, sa.site, sb.site, 128)
+                    == TradeRouteStatus::Reachable;
             let mut events: Vec<EventKind> = Vec::new();
+            let mut negotiated = false;
             {
                 let pair = civ.diplomacy.ensure(a, b);
+                let contested_last_poll = pair.border_pressure >= 3;
                 pair.border_pressure = pressure;
+
+                if living_kingdoms && matches!(pair.treaty, TreatyKind::Neutral |
+                    TreatyKind::TradeAgreement | TreatyKind::Rivalry | TreatyKind::TerritorialDispute)
+                {
+                    // A score of 45 already reflects sustained shortages.
+                    // Require actual continued contention across two polls too.
+                    if pressure >= 3 && contested_last_poll && shared_shortage {
+                        pair.adjust_trust(-8);
+                    } else if !shared_shortage && pair.trust < 0 {
+                        pair.adjust_trust(4i16.min(-pair.trust));
+                    }
+                }
 
                 match pair.treaty {
                     TreatyKind::Neutral => {
@@ -1455,7 +1484,7 @@ fn step_diplomacy_and_polities(
                         }
                     }
                     TreatyKind::TerritorialDispute => {
-                        if pair.trust <= -20 && pressure >= 2 {
+                        if pair.trust <= -20 && pressure >= 2 && (!living_kingdoms || shared_shortage) {
                             pair.treaty = TreatyKind::Conflict;
                             pair.conflict_ticks = 0;
                             events.push(EventKind::ConflictStarted);
@@ -1465,8 +1494,11 @@ fn step_diplomacy_and_polities(
                     }
                     TreatyKind::Conflict => {
                         pair.conflict_ticks = pair.conflict_ticks.saturating_add(1);
-                        if pair.conflict_ticks >= 12 || sa.population_count <= 1 || sb.population_count <= 1 {
-                            pair.treaty = TreatyKind::PeaceTreaty { until_tick: tick + 40 };
+                        if can_negotiate || pair.conflict_ticks >= 12
+                            || sa.population_count <= 1 || sb.population_count <= 1
+                        {
+                            negotiated = can_negotiate;
+                            pair.treaty = TreatyKind::PeaceTreaty { until_tick: tick.saturating_add(40) };
                             pair.conflict_ticks = 0;
                             pair.adjust_trust(10);
                             events.push(EventKind::PeaceTreatySigned);
@@ -1485,7 +1517,10 @@ fn step_diplomacy_and_polities(
                 }
             }
             for ev in events {
-                civ.chronicle.record(tick, ev, Some(a), Some(b), None, u32::from(pressure));
+                let value = u32::from(pressure) | if negotiated && ev == EventKind::PeaceTreatySigned {
+                    super::concordia::NEGOTIATED_ACCORD_FLAG
+                } else { 0 };
+                civ.chronicle.record(tick, ev, Some(a), Some(b), None, value);
             }
         }
     }

@@ -100,6 +100,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private boolean resumed, started, attached, proven, dirty, running, multiTouch, castReady;
     private boolean drawPosted;
     private int trial;
+    private boolean borderIntroPending;
     private Button floodCrossing, drainCrossing;
     private final Runnable drawFrame = new Runnable() {
         @Override public void run() {
@@ -132,8 +133,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         super.onCreate(state);
         // Existing Apotheosis saves stay untouched; populated Living Kingdoms
         // checkpoints belong to this separate slot.
-        trial = Math.max(0, Math.min(3, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
-        String slot = trial == 3 ? "living-kingdoms-watercourse.dme5"
+        trial = Math.max(0, Math.min(4, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
+        String slot = trial == 4 ? "living-kingdoms-border-accord.dme5"
+                : trial == 3 ? "living-kingdoms-watercourse.dme5"
                 : trial == 2 ? "living-kingdoms-flood-refuge.dme5"
                 : trial == 1 ? "living-kingdoms-river-crossing.dme5" : "living-kingdoms-active.dme5";
         worldFile = new AtomicFile(new File(getFilesDir(), slot));
@@ -153,7 +155,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         status = new TextView(this);
         status.setTextSize(15f);
         status.setTextColor(0xffeed6a1);
-        status.setText(trial == 3 ? "Watercourse · Test sandbox" : trial == 2
+        status.setText(trial == 4 ? "Border Accord · Test sandbox"
+                : trial == 3 ? "Watercourse · Test sandbox" : trial == 2
                 ? "Flood Refuge · Test sandbox" : trial == 1 ? "River Crossing · Test sandbox" : "Living Kingdoms");
         status.setMaxLines(2);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -210,10 +213,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         root.addView(actions);
         if (trial != 0) {
             LinearLayout river = new LinearLayout(this);
-            floodCrossing = button(river, trial == 3 ? "Release spring" : trial == 2 ? "Flood homes" : "Flood crossing", new Runnable() {
+            floodCrossing = button(river, trial == 4 ? "Flood ford"
+                    : trial == 3 ? "Release spring" : trial == 2 ? "Flood homes" : "Flood crossing", new Runnable() {
                 @Override public void run() { changeCrossing(true); }
             });
-            drainCrossing = button(river, trial == 3 ? "Drain source" : trial == 2 ? "Dry homes" : "Dry crossing", new Runnable() {
+            drainCrossing = button(river, trial == 4 ? "Drain ford"
+                    : trial == 3 ? "Drain source" : trial == 2 ? "Dry homes" : "Dry crossing", new Runnable() {
                 @Override public void run() { changeCrossing(false); }
             });
             root.addView(river);
@@ -225,6 +230,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         try {
             byte[] payload = readWorld();
             if (payload == null && trial != 0) {
+                borderIntroPending = trial == 4;
                 openRealm(4507L, 0, 0, 52, 60, null);
             } else if (payload == null) {
                 SovereignMenus.showCosmogenesisDialog(this,
@@ -312,7 +318,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             return;
         }
         dirty = true;
-        if (trial == 3) {
+        if (trial == 4) {
+            status.setText(flood
+                    ? "Flood added. A dry ford is needed for talks."
+                    : "Ford drained. Dry the route, step, then inspect towns.");
+        } else if (trial == 3) {
             status.setText(flood
                     ? (running ? "Water added at source. Watch it flow downhill."
                             : "Water added at source. Step to watch it flow downhill.")
@@ -595,6 +605,16 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 selectedToolStatus();
                 if (trial == 3) {
                     status.setText("Watercourse: add water once at the source, then Step to watch it flow downhill.");
+                } else if (trial == 4) {
+                    status.setText("Border Accord: keep the ford dry. Step, then inspect towns.");
+                    if (borderIntroPending) {
+                        borderIntroPending = false;
+                        new AlertDialog.Builder(this).setTitle("Border Accord")
+                                .setMessage("This test starts with a border conflict and provisions supplied "
+                                        + "to both towns. Keep the ford dry, step several times, then use "
+                                        + "Life > Inspect a settlement to check trust and treaty status.")
+                                .setPositiveButton(android.R.string.ok, null).show();
+                    }
                 }
                 Log.i(TAG, "DMR3 Vulkan present accepted from Apotheosis Activity: epoch=" + result[1]
                         + " generation=" + result[2] + " count=" + result[3]);

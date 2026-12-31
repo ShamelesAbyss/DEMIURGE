@@ -138,3 +138,22 @@ Marine reservoirs and unloaded chunks are closed boundaries in this first
 inland pass. Background ocean graphics are presentation-only. River Crossing
 and Flood Refuge retain their earlier fixture rules. On a physical Fold,
 record device visuals separately; package checks are not GPU/FPS validation.
+
+## Border Accord (build 58)
+
+Open **Living Kingdoms → Border Accord · Test sandbox**. The scenario starts
+with an openly preset dispute already at war, two provisioned towns and a
+flooded ford. Its save slot is independent of all other realms.
+
+1. Leave the ford flooded and step eight times. Using **Life → Inspect** on
+   either town, check that the relation still reads WAR and there is no
+   confirmed foot route.
+2. In a fresh copy of the trial, press **Drain ford** once, then step eight
+   times. Inspect both sides for PEACE and the **Border accord negotiated**
+   chronicle entry. Opening the ford is necessary but not sufficient:
+   each town also needs two meals per resident, safe ground and a real
+   walking route. The previous end-of-war timeout remains a distinct fallback.
+3. Save before draining and cold-reopen. Repeat the same input sequence and
+   compare the treaty tick and expiry. The host test compares complete DME5
+   save bytes. Ordinary-world tests cover sustained shortages escalating
+   contested borders; existing traders keep their cargo rules.

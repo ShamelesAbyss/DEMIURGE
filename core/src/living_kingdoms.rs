@@ -22,6 +22,7 @@ mod survey;
 pub mod river_scenario;
 pub mod refuge_scenario;
 pub mod watercourse_scenario;
+pub mod accord_scenario;
 
 const MAX_SETTLEMENTS: usize = 6;
 const MAX_PINNED_REGIONS: usize = 48;
