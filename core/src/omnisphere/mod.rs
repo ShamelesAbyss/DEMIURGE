@@ -8,6 +8,10 @@
 //! - Multi-resolution `CHRONOS` regional tick frequencies.
 //! - Chunked `DME5` persistence with CRC-32 validation & lossless `DME1..DME4` migration.
 
+mod inland_flow;
+mod inland_fire;
+mod overview;
+pub use overview::OverviewSampler;
 pub mod persistence;
 pub mod region_cache;
 pub mod seam_physics;
@@ -24,6 +28,22 @@ pub struct OmnisphereWorld {
     pub tick: u64,
     pub cache: RegionCache,
     pub seam_transfers: u64,
+    last_inland_cascades: Vec<InlandCascade>,
+    overview_baseline: std::sync::Mutex<overview::BaselineGrid>,
+}
+
+/// An accepted local downhill water transfer in the most recent inland tick.
+/// Bounded presentation evidence, not a second simulation or save field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InlandCascade {
+    pub from: (u16, u16),
+    pub to: (u16, u16),
+    pub amount: u16,
+}
+
+enum StoredCell {
+    Authoritative(Option<RegionCell>),
+    Pristine,
 }
 
 impl OmnisphereWorld {
@@ -33,6 +53,8 @@ impl OmnisphereWorld {
             tick: 0,
             cache: RegionCache::new(max_resident_regions),
             seam_transfers: 0,
+            last_inland_cascades: Vec::new(),
+            overview_baseline: std::sync::Mutex::default(),
         }
     }
 
@@ -74,33 +96,45 @@ impl OmnisphereWorld {
         if !self.in_bounds(tx, ty) {
             return None;
         }
+        match self.stored_cell(tx, ty) {
+            StoredCell::Authoritative(cell) => cell,
+            StoredCell::Pristine => Some(self.baseline_cell(tx, ty)),
+        }
+    }
+
+    fn stored_cell(&self, tx: u16, ty: u16) -> StoredCell {
         let coord = RegionCoord::from_tile(tx, ty);
+        let index = RegionCoord::local_index(tx, ty);
         if let Some(region) = self.cache.get(coord) {
-            Some(region.cells[RegionCoord::local_index(tx, ty)])
+            StoredCell::Authoritative(Some(region.cells[index]))
         } else if let Some(raw) = self.cache.archived_dirty.get(&coord) {
-            persistence::archived_cell(raw, RegionCoord::local_index(tx, ty))
+            StoredCell::Authoritative(persistence::archived_cell(raw, index))
         } else {
-            let s = crate::cosmogenesis::sample_tile(&self.settings, tx, ty);
-            Some(RegionCell {
-                biome: s.biome,
-                elevation: s.elevation,
-                moisture: s.moisture,
-                temperature: s.temperature,
-                water: match s.biome {
-                    BiomeKind::DeepOcean => 600,
-                    BiomeKind::Shallows => 200,
-                    _ if s.river_flow >= 120 => 100,
-                    _ => 0,
-                },
-                forage: 8,
-                timber: if matches!(s.biome, BiomeKind::TemperateForest | BiomeKind::DenseJungle) {
-                    14
-                } else {
-                    0
-                },
-                fertility: 128,
-                ..RegionCell::default()
-            })
+            StoredCell::Pristine
+        }
+    }
+
+    fn baseline_cell(&self, tx: u16, ty: u16) -> RegionCell {
+        let s = crate::cosmogenesis::sample_tile(&self.settings, tx, ty);
+        RegionCell {
+            biome: s.biome,
+            elevation: s.elevation,
+            moisture: s.moisture,
+            temperature: s.temperature,
+            water: match s.biome {
+                BiomeKind::DeepOcean => 600,
+                BiomeKind::Shallows => 200,
+                _ if s.river_flow >= 120 => 100,
+                _ => 0,
+            },
+            forage: 8,
+            timber: if matches!(s.biome, BiomeKind::TemperateForest | BiomeKind::DenseJungle) {
+                14
+            } else {
+                0
+            },
+            fertility: 128,
+            ..RegionCell::default()
         }
     }
 
@@ -123,11 +157,28 @@ impl OmnisphereWorld {
     /// Advance local environmental physics inside hot regions plus cross-region seams.
     /// Distant non-resident regions advance cheaply via their macro summary.
     pub fn step_tick(&mut self, engine: Option<&mut TitanheartRuntime>) -> u64 {
+        self.step_tick_mode(engine, false)
+    }
+
+    /// Advance Living Kingdoms with conservative interior and seam water flow.
+    /// Historical callers retain their prior present and save semantics.
+    pub fn step_tick_with_inland_flow(&mut self, engine: Option<&mut TitanheartRuntime>) -> u64 {
+        self.step_tick_mode(engine, true)
+    }
+
+    /// Recent accepted steep transfers; empty before any inland tick, after a
+    /// legacy tick, and after reopening a save.
+    pub fn last_inland_cascades(&self) -> &[InlandCascade] {
+        &self.last_inland_cascades
+    }
+
+    fn step_tick_mode(&mut self, engine: Option<&mut TitanheartRuntime>, inland: bool) -> u64 {
+        self.last_inland_cascades.clear();
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let max_r = self.regions_per_side();
 
-        // Update resident regions (intra-region water, fire, ash, vegetation regen)
+        // Update fire, ash, and vegetation on resident terrain.
         let coords: Vec<RegionCoord> = self.cache.resident_coords().copied().collect();
         let mut active_updates: u64 = 0;
         for coord in &coords {
@@ -158,14 +209,29 @@ impl OmnisphereWorld {
                         active_updates += 1;
                     }
                 }
-                reg.refresh_summary(tick);
-                let summary = reg.summary;
-                self.cache.summaries.insert(*coord, summary);
+                if !inland {
+                    reg.refresh_summary(tick);
+                    let summary = reg.summary;
+                    self.cache.summaries.insert(*coord, summary);
+                }
             }
         }
 
-        // Cross-region seam transfers (water & fire)
-        let seams = step_cross_region_seams(&mut self.cache, max_r);
+        let seams = if inland {
+            let flux = inland_flow::step(&mut self.cache, &self.settings, tick, &mut self.last_inland_cascades);
+            let fire = inland_fire::step(&mut self.cache, tick);
+            active_updates += flux.transfers - flux.seam_transfers + fire.interior;
+            for coord in &coords {
+                if let Some(region) = self.cache.get_mut_if_resident(*coord) {
+                    region.refresh_summary(tick);
+                    let summary = region.summary;
+                    self.cache.summaries.insert(*coord, summary);
+                }
+            }
+            flux.seam_transfers + fire.seams
+        } else {
+            step_cross_region_seams(&mut self.cache, max_r)
+        };
         self.seam_transfers = self.seam_transfers.saturating_add(seams);
 
         // Optional CHRONOS multi-resolution tick sync

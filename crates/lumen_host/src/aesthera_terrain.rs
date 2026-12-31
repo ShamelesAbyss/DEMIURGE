@@ -11,6 +11,19 @@ const STRIDE: usize = 28;
 const TILE: usize = 24;
 const PAD: usize = 2;
 
+const SWATCH_SIDE: usize = TILE * 4;
+const SWATCH_BYTES: usize = SWATCH_SIDE * SWATCH_SIDE * 4;
+const WORLD_ALIGNED_TERRAIN: &[u8; 2 * SWATCH_BYTES] =
+    include_bytes!("../assets/world-aligned-terrain-96.rgba");
+const MEADOW_START: u8 = 208;
+const WOODLAND_START: u8 = 224;
+
+/// A world-aligned pigment sheet stays anchored during pan and camera zoom.
+/// The caller only uses these detail IDs if sampling one actual tile per cell.
+pub(crate) fn world_ground_id(woodland: bool, x: usize, y: usize) -> u8 {
+    (if woodland { WOODLAND_START } else { MEADOW_START }) + ((x & 3) + 4 * (y & 3)) as u8
+}
+
 pub const SLOT_FLOWER_MEADOW: i16 = 128;
 pub const SLOT_DENSE_JUNGLE: i16 = 129;
 pub const SLOT_MARSHLAND: i16 = 130;
@@ -178,5 +191,45 @@ pub fn compose_apotheosis_terrain_atlas(out: &mut [u8]) -> bool {
         }
     });
 
+    for family in 0..2 {
+        for y in 0..4 {
+            for x in 0..4 {
+                paint_slot(out, i16::from(world_ground_id(family == 1, x, y)), |u, v| {
+                    let i = family * SWATCH_BYTES + ((y * TILE + v) * SWATCH_SIDE + x * TILE + u) * 4;
+                    WORLD_ALIGNED_TERRAIN[i..i + 3].try_into().unwrap()
+                });
+            }
+        }
+    }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn world_ground_wrap_and_fallback_gutters_match_original_pigment() {
+        let mut atlas = vec![0; ATLAS_W * ATLAS_H * 4];
+        assert!(compose_apotheosis_terrain_atlas(&mut atlas));
+        for family in 0..2 {
+            for y in 0..4 {
+                for x in 0..4 {
+                    let id = world_ground_id(family == 1, x, y) as usize;
+                    assert_eq!(id, usize::from(MEADOW_START) + family * 16 + y * 4 + x);
+                    assert_eq!(id, world_ground_id(family == 1, x + 8, y + 12) as usize);
+                    let ox = id % ATLAS_COLS * STRIDE;
+                    let oy = id / ATLAS_COLS * STRIDE;
+                    for py in 0..STRIDE {
+                        for px in 0..STRIDE {
+                            let sx = x * TILE + px.saturating_sub(PAD).min(TILE - 1);
+                            let sy = y * TILE + py.saturating_sub(PAD).min(TILE - 1);
+                            let dst = ((oy + py) * ATLAS_W + ox + px) * 4;
+                            let src = family * SWATCH_BYTES + (sy * SWATCH_SIDE + sx) * 4;
+                            assert_eq!(atlas[dst..dst+4], WORLD_ALIGNED_TERRAIN[src..src+4]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

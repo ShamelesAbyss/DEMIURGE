@@ -15,6 +15,7 @@ pub mod logos;
 pub mod memoria;
 pub mod oikonomia;
 pub mod polis;
+pub mod refuge;
 pub mod surface_access;
 
 use crate::biome_field::Biome;

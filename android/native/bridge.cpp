@@ -57,13 +57,41 @@ std::int32_t dm_make_sovereign_ui_atlas(std::uint8_t*, std::int32_t);
 std::int32_t dm_make_celestial_scene_atlas(std::uint8_t*, std::int32_t);
 struct DmApotheosisSession;
 DmApotheosisSession* dm_apotheosis_create(std::uint64_t, std::uint8_t, std::uint8_t);
+DmApotheosisSession* dm_apotheosis_create_configured(std::uint64_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t);
+DmApotheosisSession* dm_apotheosis_create_river_scenario();
+DmApotheosisSession* dm_apotheosis_create_refuge_scenario();
+DmApotheosisSession* dm_apotheosis_create_watercourse_scenario();
+DmApotheosisSession* dm_apotheosis_create_accord_scenario();
+DmApotheosisSession* dm_apotheosis_create_wetland_scenario();
+DmApotheosisSession* dm_apotheosis_create_expedition_scenario();
+DmApotheosisSession* dm_apotheosis_create_firebreak_scenario();
+DmApotheosisSession* dm_apotheosis_create_season_scenario();
+std::int32_t dm_apotheosis_season_label(const DmApotheosisSession*, char*, std::int32_t);
+std::int32_t dm_apotheosis_trial_power_v2(DmApotheosisSession*, std::int32_t, std::int32_t);
 void dm_apotheosis_destroy(DmApotheosisSession*);
 std::int32_t dm_apotheosis_step(DmApotheosisSession*);
 std::int32_t dm_apotheosis_select_power(DmApotheosisSession*, std::uint8_t, std::uint8_t, std::uint8_t);
 std::int32_t dm_apotheosis_cast_at(DmApotheosisSession*, std::uint16_t, std::uint16_t);
-std::int32_t dm_apotheosis_pan(DmApotheosisSession*, float, float);
+std::int32_t dm_apotheosis_pan(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
+std::int32_t dm_apotheosis_fit_world(DmApotheosisSession*);
+std::int32_t dm_apotheosis_atlas_claims(const DmApotheosisSession*);
+std::int32_t dm_apotheosis_set_atlas_claims(DmApotheosisSession*,std::int32_t);
+std::int32_t dm_apotheosis_atlas_claim_summary(const DmApotheosisSession*,std::uint32_t,std::uint32_t,char*,std::int32_t);
+std::int32_t dm_apotheosis_atlas_open(const DmApotheosisSession*);
+std::int32_t dm_apotheosis_atlas_toggle(DmApotheosisSession*);
+std::int32_t dm_apotheosis_atlas_places(const DmApotheosisSession*, char*, std::int32_t);
+std::int32_t dm_apotheosis_atlas_focus(DmApotheosisSession*, std::uint32_t);
+std::int32_t dm_apotheosis_atlas_touch(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
+DmApotheosisSession* dm_apotheosis_create_populated(std::uint64_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t);
+std::int32_t dm_apotheosis_autonomous_outposts(const DmApotheosisSession*);
+std::int32_t dm_apotheosis_set_autonomous_outposts(DmApotheosisSession*, std::int32_t);
+std::int32_t dm_apotheosis_river_rush_pcm(std::int16_t*, std::int32_t);
+std::uint64_t dm_apotheosis_audible_cascade_tick(const DmApotheosisSession*, std::uint32_t, std::uint32_t);
+std::int32_t dm_apotheosis_chronicle(const DmApotheosisSession*, char*, std::int32_t);
+std::int32_t dm_apotheosis_focus_chronicle(DmApotheosisSession*, std::uint64_t);
 std::int32_t dm_apotheosis_zoom(DmApotheosisSession*, float, float, float, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_cast_screen(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
+std::int32_t dm_apotheosis_life_screen(DmApotheosisSession*, std::int32_t, float, float, std::uint32_t, std::uint32_t, char*, std::int32_t);
 std::int32_t dm_apotheosis_set_painterly(DmApotheosisSession*, std::int32_t);
 std::int32_t dm_apotheosis_set_drawer(DmApotheosisSession*, std::uint8_t);
 std::int32_t dm_apotheosis_scene_v3(const DmApotheosisSession*, std::uint32_t, std::uint32_t, std::uint8_t*, std::int32_t);
@@ -969,12 +997,28 @@ APOTHEOSIS_JNI(jboolean, uploadRuntimeAtlas)(
 // ---------------------------------------------------------------------------
 #define REALM_JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_shamelessabyss_demiurge_ApotheosisActivity_##name
 
-REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint archetype) {
-    if (size < 0 || size > 5 || archetype < 0 || archetype > 7) return 0;
+REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint archetype, jint scenario, jint land, jint wildlife, jint civDensity) {
+    if (size < 0 || size > 5 || archetype < 0 || archetype > 7 ||
+        land < 10 || land > 92 || wildlife < 0 || wildlife > 100 || civDensity < 0 || civDensity > 100) return 0;
     std::unique_ptr<ApotheosisHost> host(new (std::nothrow) ApotheosisHost());
     if (!host || !host->graphics.initializeApotheosis()) return 0;
-    host->session = dm_apotheosis_create(static_cast<std::uint64_t>(seed), size, archetype);
+    if (scenario == 1) host->session = dm_apotheosis_create_river_scenario();
+    else if (scenario == 2) host->session = dm_apotheosis_create_refuge_scenario();
+    else if (scenario == 3) host->session = dm_apotheosis_create_watercourse_scenario();
+    else if (scenario == 4) host->session = dm_apotheosis_create_accord_scenario();
+    else if (scenario == 5) host->session = dm_apotheosis_create_wetland_scenario();
+    else if (scenario == 6) host->session = dm_apotheosis_create_expedition_scenario();
+    else if (scenario == 7) host->session = dm_apotheosis_create_firebreak_scenario();
+    else if (scenario == 8) host->session = dm_apotheosis_create_season_scenario();
+    else if (scenario == 0) host->session = dm_apotheosis_create_populated(static_cast<std::uint64_t>(seed), size, archetype, land, wildlife, civDensity);
+    else return 0;
     return host->session ? to_handle(host.release()) : 0;
+}
+
+REALM_JNI(jboolean, trialPower)(JNIEnv*, jclass, jlong handle, jboolean flood, jint trial) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() &&
+        dm_apotheosis_trial_power_v2(host->session, flood == JNI_TRUE, trial) != 0);
 }
 
 REALM_JNI(void, destroyRealm)(JNIEnv*, jclass, jlong handle) {
@@ -1020,13 +1064,132 @@ REALM_JNI(jlongArray, realmProof)(JNIEnv* env, jclass, jlong handle) {
 
 REALM_JNI(jboolean, panRealm)(JNIEnv*, jclass, jlong handle, jfloat dx, jfloat dy) {
     auto* host = from_handle<ApotheosisHost>(handle);
-    return jbool(host && host->graphics.drawable() && dm_apotheosis_pan(host->session, dx, dy) != 0);
+    return jbool(host && host->graphics.drawable() && dm_apotheosis_pan(host->session, dx, dy, host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, fitWorld)(JNIEnv*, jclass, jlong handle) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() && dm_apotheosis_fit_world(host->session) != 0);
 }
 
 REALM_JNI(jboolean, zoomRealm)(JNIEnv*, jclass, jlong handle, jfloat f, jfloat x, jfloat y) {
     auto* host = from_handle<ApotheosisHost>(handle);
     return jbool(host && host->graphics.drawable()
         && dm_apotheosis_zoom(host->session, f, x, y, host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, atlasClaims)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && dm_apotheosis_atlas_claims(host->session) != 0);
+}
+
+REALM_JNI(jboolean, setAtlasClaims)(JNIEnv*, jclass, jlong handle, jboolean enabled) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable()
+        && dm_apotheosis_set_atlas_claims(host->session, enabled == JNI_TRUE ? 1 : 0) != 0);
+}
+
+REALM_JNI(jstring, atlasClaimSummary)(JNIEnv* env, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host || !host->graphics.drawable()) return nullptr;
+    std::array<char, 512> result{};
+    const auto n = dm_apotheosis_atlas_claim_summary(host->session,host->graphics.width,host->graphics.height,
+        result.data(),static_cast<std::int32_t>(result.size()));
+    return n > 0 && static_cast<std::size_t>(n) < result.size() ? env->NewStringUTF(result.data()) : nullptr;
+}
+
+REALM_JNI(jboolean, worldAtlasOpen)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && dm_apotheosis_atlas_open(host->session) != 0);
+}
+
+REALM_JNI(jboolean, toggleWorldAtlas)(JNIEnv*, jclass, jlong handle) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() && dm_apotheosis_atlas_toggle(host->session) != 0);
+}
+
+REALM_JNI(jstring, worldAtlasPlaces)(JNIEnv* env, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host) return nullptr;
+    std::array<char, 6145> rows{};
+    const auto n = dm_apotheosis_atlas_places(host->session, rows.data(), static_cast<std::int32_t>(rows.size()));
+    return n >= 0 && static_cast<std::size_t>(n) < rows.size() ? env->NewStringUTF(rows.data()) : nullptr;
+}
+
+REALM_JNI(jboolean, focusWorldAtlas)(JNIEnv*, jclass, jlong handle, jlong id) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() && id > 0 && id <= UINT32_MAX
+        && dm_apotheosis_atlas_focus(host->session, static_cast<std::uint32_t>(id)) != 0);
+}
+
+REALM_JNI(jboolean, touchWorldAtlas)(JNIEnv*, jclass, jlong handle, jfloat x, jfloat y) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() && dm_apotheosis_atlas_touch(host->session, x, y,
+        host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, autonomousOutposts)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && dm_apotheosis_autonomous_outposts(host->session) != 0);
+}
+
+REALM_JNI(jboolean, setAutonomousOutposts)(JNIEnv*, jclass, jlong handle, jboolean enabled) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() &&
+        dm_apotheosis_set_autonomous_outposts(host->session, enabled == JNI_TRUE ? 1 : 0) != 0);
+}
+
+REALM_JNI(jstring, realmSeasonLabel)(JNIEnv* env, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host) return nullptr;
+    std::array<char, 96> label{};
+    const auto n = dm_apotheosis_season_label(host->session,label.data(),static_cast<std::int32_t>(label.size()));
+    return n > 0 && static_cast<std::size_t>(n) < label.size() ? env->NewStringUTF(label.data()) : nullptr;
+}
+
+REALM_JNI(jshortArray, riverRushPcm)(JNIEnv* env, jclass) {
+    constexpr jsize kSamples = 16128;
+    static_assert(sizeof(jshort) == sizeof(std::int16_t));
+    std::array<jshort, kSamples> data{};
+    if (dm_apotheosis_river_rush_pcm(data.data(), kSamples) != kSamples) return nullptr;
+    jshortArray out = env->NewShortArray(kSamples);
+    if (!out) return nullptr;
+    env->SetShortArrayRegion(out, 0, kSamples, data.data());
+    return env->ExceptionCheck() ? nullptr : out;
+}
+
+REALM_JNI(jlong, audibleCascadeTick)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host || !host->graphics.drawable()) return 0;
+    const auto tick = dm_apotheosis_audible_cascade_tick(host->session, host->graphics.width, host->graphics.height);
+    return tick <= INT64_MAX ? static_cast<jlong>(tick) : 0;
+}
+
+REALM_JNI(jstring, realmChronicle)(JNIEnv* env, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host) return nullptr;
+    std::array<char, 6145> rows{};
+    const auto n = dm_apotheosis_chronicle(host->session, rows.data(),
+        static_cast<std::int32_t>(rows.size()));
+    if (n < 0 || static_cast<std::size_t>(n) >= rows.size()) return nullptr;
+    return env->NewStringUTF(rows.data());
+}
+
+REALM_JNI(jboolean, focusChronicle)(JNIEnv*, jclass, jlong handle, jlong eventId) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && eventId != 0 && host->graphics.drawable()
+        && dm_apotheosis_focus_chronicle(host->session, static_cast<std::uint64_t>(eventId)) != 0);
+}
+
+REALM_JNI(jstring, lifeRealm)(JNIEnv* env, jclass, jlong handle, jint action, jfloat x, jfloat y) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host || !host->graphics.drawable()) return nullptr;
+    std::array<char, 2048> status{};
+    const auto n = dm_apotheosis_life_screen(host->session, action, x, y,
+        host->graphics.width, host->graphics.height, status.data(),
+        static_cast<std::int32_t>(status.size()));
+    if (n <= 0 || static_cast<std::size_t>(n) >= status.size()) return nullptr;
+    return env->NewStringUTF(status.data());
 }
 
 REALM_JNI(jboolean, castRealm)(JNIEnv*, jclass, jlong handle, jfloat x, jfloat y) {

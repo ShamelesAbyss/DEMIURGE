@@ -84,6 +84,15 @@ class ShaderGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unknown engine release version and pin pair"):
                     checker.verify(self.apk, self.root, version, pin)
 
+    def test_ethelia_release_accepts_exact_pin_and_rejects_old_family_label(self):
+        pin = "e35589df9d6f43b42ec987c7b088bde65bf0afd4"
+        notice = BASE_NOTICE.replace(PIN.encode(), pin.encode()).replace(b"v0.7.0", b"v0.8.0")
+        self.package(notice=notice)
+        with self.assertRaisesRegex(ValueError, "notice do not match"):
+            checker.verify(self.apk, self.root, "0.8.0", pin)
+        self.package(notice=notice.replace(b"PROMETHEUS", b"ETHELIA"))
+        checker.verify(self.apk, self.root, "0.8.0", pin)
+
     def test_wrong_native_architecture_fails(self):
         self.package(machine=b"\x3e\x00")
         with self.assertRaisesRegex(ValueError, "ARM64 ELF"):

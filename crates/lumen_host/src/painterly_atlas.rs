@@ -45,10 +45,11 @@ pub enum PainterlySprite {
     Villagers = 31,
     AetherLanternYoung = 32,
     AetherLanternMature = 33,
+    DuskProwlerDen = 34,
 }
 
 impl PainterlySprite {
-    pub const COUNT: usize = 34;
+    pub const COUNT: usize = 35;
     pub const ALL: [Self; Self::COUNT] = [
         Self::WalledCitadel,
         Self::CliffCastle,
@@ -84,6 +85,7 @@ impl PainterlySprite {
         Self::Villagers,
         Self::AetherLanternYoung,
         Self::AetherLanternMature,
+        Self::DuskProwlerDen,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -122,6 +124,7 @@ impl PainterlySprite {
             Self::Villagers => "villagers",
             Self::AetherLanternYoung => "aether_lantern_young",
             Self::AetherLanternMature => "aether_lantern_mature",
+            Self::DuskProwlerDen => "dusk_prowler_den",
         }
     }
 
@@ -162,6 +165,7 @@ impl PainterlySprite {
             Self::Villagers => [0.377930, 0.892578, 0.497070, 0.981934],
             Self::AetherLanternYoung => lantern_uv(1024.0),
             Self::AetherLanternMature => lantern_uv(1152.0),
+            Self::DuskProwlerDen => [1534.0/2048.0,478.0/2048.0,1618.0/2048.0,546.0/2048.0],
         }
     }
 
@@ -200,6 +204,7 @@ impl PainterlySprite {
             Self::DuskProwler => 1.5346,
             Self::Villagers => 1.3333,
             Self::AetherLanternYoung | Self::AetherLanternMature => 1.0,
+            Self::DuskProwlerDen => 84.0 / 68.0,
         }
     }
 }

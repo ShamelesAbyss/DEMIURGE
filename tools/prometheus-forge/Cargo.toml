@@ -5,5 +5,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-eidolith = { git = "https://github.com/ShamelesAbyss/EIDOLITH", rev = "6851ad796e3737eb67159230f6e91e65a071a9bf" }
-eidolith-prometheus = { git = "https://github.com/ShamelesAbyss/EIDOLITH", rev = "6851ad796e3737eb67159230f6e91e65a071a9bf" }
+eidolith = { git = "https://github.com/ShamelesAbyss/EIDOLITH", rev = "e35589df9d6f43b42ec987c7b088bde65bf0afd4" }
+eidolith-prometheus = { git = "https://github.com/ShamelesAbyss/EIDOLITH", rev = "e35589df9d6f43b42ec987c7b088bde65bf0afd4" }
+eidolith-ethelia = { git = "https://github.com/ShamelesAbyss/EIDOLITH", rev = "e35589df9d6f43b42ec987c7b088bde65bf0afd4" }

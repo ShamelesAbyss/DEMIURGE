@@ -4,8 +4,8 @@
   "version": "0.2.0-apotheosis",
   "engine_baseline": {
     "name": "EIDOLITH",
-    "release": "v0.7.0 PROMETHEUS",
-    "commit": "6851ad796e3737eb67159230f6e91e65a071a9bf"
+    "release": "v0.8.0 ETHELIA",
+    "commit": "e35589df9d6f43b42ec987c7b088bde65bf0afd4"
   },
   "studio_evaluation": {
     "source": "https://github.com/ShamelesAbyss/Chimera-Foundry",
@@ -68,7 +68,7 @@
     "notes": "100% original real-time procedural synthesis: D Lydian adaptive music, biome ambience, spatial panning, 5-category god-power SFX, UI tones. Zero copyrighted melodies."
   },
   "total_gpu_atlas_bytes": 22772736,
-  "packaged_external_media_bytes": 5498543,
+  "packaged_external_media_bytes": 5653188,
   "generated_source_art": [
     {
       "path": "assets/art/demiurge_citadel_architecture_sheet.jpg",
@@ -435,8 +435,8 @@
       "path": "assets/runtime/aesthera_painterly_2048.png",
       "width": 2048,
       "height": 2048,
-      "bytes": 4106297,
-      "sha256": "636de467e8fd26ae166fd83aafd5c475eb11b0ef9a8a0cda8d0198ba1c892a3f",
+      "bytes": 4222590,
+      "sha256": "71d4fe1709b29704c00bf581edd950a5f614765ca4eb9ded6406c8c31c8063e3",
       "vulkan_slot": "u_surveyor_atlas (slot 1; legacy 512x512 preserved)"
     },
     {
@@ -444,15 +444,49 @@
       "path": "assets/runtime/terrain_painterly_448.png",
       "width": 448,
       "height": 420,
-      "bytes": 320303,
-      "sha256": "a108b6f76271c4e3f3f51c24157e0bd497bd1593de34b84f9bac9ed937618246",
-      "vulkan_slot": "u_terrain_atlas (slot 0; 16x15 24x24 tiles + 2px gutters)"
+      "bytes": 324777,
+      "sha256": "eb97ed88cb5eb2f5fc750f41068a653a642c9f0dd66b79c06f50c53e7b61ae5d",
+      "vulkan_slot": "u_terrain_atlas (slot 0; 16x15 24x24 tiles + 2px gutters)",
+      "world_aligned_materials": {
+        "version": 1,
+        "source": "assets/art/demiurge_painterly_ground_sheet.jpg",
+        "source_sha256": "1ebf6b9c8cf08cdb9823e896a6e31de29b5f382b8afbcaac1d7f0d80cce5bac2",
+        "forge": "tools/bake-world-aligned-materials.py",
+        "prior_rgba_sha256": "d2d173575fe8c26df17abec4f53655012b6780d4c3dcb0905d00c3b200df214a",
+        "addressing": "stride-one world tile: family base + (x & 3) + 4*(y & 3)",
+        "tile_px": 24,
+        "gutter_px": 2,
+        "raw_layout": "two 96x96 packed row-major RGBA8 sheets (meadow then woodland)",
+        "raw_path": "crates/lumen_host/assets/world-aligned-terrain-96.rgba",
+        "raw_bytes": 73728,
+        "raw_sha256": "6ba28a16ab7c8e1604e9f14d55fbc9c2021737c427c1008c9e3f124339260708",
+        "materials": [
+          {
+            "id": "meadow",
+            "base_slot": 208,
+            "tile_count": 16,
+            "source_sheet_col_row": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "woodland",
+            "base_slot": 224,
+            "tile_count": 16,
+            "source_sheet_col_row": [
+              1,
+              1
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "aesthera_painterly_manifest",
       "path": "assets/runtime/aesthera_painterly_manifest.json",
-      "bytes": 10220,
-      "sha256": "edb17a2567edb5107628fa2fb338cd199761fc5ac6f159afd9bd9107a1fe6628"
+      "bytes": 33522,
+      "sha256": "61da69c367a6398b0fddf732761cf656f8c56b93d219bf0ff1c634dfaf06372d"
     }
   ]
 }
