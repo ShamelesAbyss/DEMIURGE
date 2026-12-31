@@ -68,7 +68,7 @@
     "notes": "100% original real-time procedural synthesis: D Lydian adaptive music, biome ambience, spatial panning, 5-category god-power SFX, UI tones. Zero copyrighted melodies."
   },
   "total_gpu_atlas_bytes": 22772736,
-  "packaged_external_media_bytes": 5498543,
+  "packaged_external_media_bytes": 5636007,
   "generated_source_art": [
     {
       "path": "assets/art/demiurge_citadel_architecture_sheet.jpg",
@@ -444,9 +444,43 @@
       "path": "assets/runtime/terrain_painterly_448.png",
       "width": 448,
       "height": 420,
-      "bytes": 320303,
-      "sha256": "a108b6f76271c4e3f3f51c24157e0bd497bd1593de34b84f9bac9ed937618246",
-      "vulkan_slot": "u_terrain_atlas (slot 0; 16x15 24x24 tiles + 2px gutters)"
+      "bytes": 324777,
+      "sha256": "eb97ed88cb5eb2f5fc750f41068a653a642c9f0dd66b79c06f50c53e7b61ae5d",
+      "vulkan_slot": "u_terrain_atlas (slot 0; 16x15 24x24 tiles + 2px gutters)",
+      "world_aligned_materials": {
+        "version": 1,
+        "source": "assets/art/demiurge_painterly_ground_sheet.jpg",
+        "source_sha256": "1ebf6b9c8cf08cdb9823e896a6e31de29b5f382b8afbcaac1d7f0d80cce5bac2",
+        "forge": "tools/bake-world-aligned-materials.py",
+        "prior_rgba_sha256": "d2d173575fe8c26df17abec4f53655012b6780d4c3dcb0905d00c3b200df214a",
+        "addressing": "stride-one world tile: family base + (x & 3) + 4*(y & 3)",
+        "tile_px": 24,
+        "gutter_px": 2,
+        "raw_layout": "two 96x96 packed row-major RGBA8 sheets (meadow then woodland)",
+        "raw_path": "crates/lumen_host/assets/world-aligned-terrain-96.rgba",
+        "raw_bytes": 73728,
+        "raw_sha256": "6ba28a16ab7c8e1604e9f14d55fbc9c2021737c427c1008c9e3f124339260708",
+        "materials": [
+          {
+            "id": "meadow",
+            "base_slot": 208,
+            "tile_count": 16,
+            "source_sheet_col_row": [
+              0,
+              0
+            ]
+          },
+          {
+            "id": "woodland",
+            "base_slot": 224,
+            "tile_count": 16,
+            "source_sheet_col_row": [
+              1,
+              1
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "aesthera_painterly_manifest",

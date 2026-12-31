@@ -157,3 +157,18 @@ flooded ford. Its save slot is independent of all other realms.
    compare the treaty tick and expiry. The host test compares complete DME5
    save bytes. Ordinary-world tests cover sustained shortages escalating
    contested borders; existing traders keep their cargo rules.
+
+## Painted Ground (build 59)
+
+Zoom into a broad meadow or temperate woodland and pan across it. The ground
+pigment now spans four cells in both directions instead of choosing an
+independent repeated swatch for each tile. Each detail texture is anchored
+to world coordinates, including across region edges. The World view keeps
+its cheaper overview sampling; this pass does not reshape coastlines,
+change terrain simulation or touch save schemas.
+
+The packaged Vulkan atlas and native fallback use the same swatches.
+`python3 tools/bake-world-aligned-materials.py` rebuilds them from existing
+in-house art (Pillow, offline). The packer preserves every terrain slot
+outside 208–239. Tests check exact pixels and guard texels, plus the detail
+IDs emitted by the live host when panning and switching to World view.

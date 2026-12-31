@@ -350,6 +350,10 @@ impl ApotheosisSession {
                         } else {
                             match visual_biome {
                                 BiomeKind::Beach => 62 + variation % 8,
+                                BiomeKind::Grassland if stride == 1 =>
+                                    crate::aesthera_terrain::world_ground_id(false, wx, wy),
+                                BiomeKind::TemperateForest if stride == 1 =>
+                                    crate::aesthera_terrain::world_ground_id(true, wx, wy),
                                 BiomeKind::Grassland => [35, 104, 105, 106][usize::from(variation % 4)],
                                 BiomeKind::TemperateForest => [36, 44, 45, 46][usize::from(variation % 4)],
                                 BiomeKind::RockyFoothills => [37, 76, 77, 78][usize::from(variation % 4)],
@@ -1120,6 +1124,49 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn painterly_packet_keeps_ground_anchored_through_pan_and_overview() {
+        let mut s = ApotheosisSession::new(WorldGenSettings {
+            size: WorldSizePreset::Tiny, starting_wildlife: 0, ..WorldGenSettings::default()
+        }).unwrap();
+        s.painterly = true;
+        let (wx, wy) = (128,128);
+        for y in 125..133 {
+            for x in 125..133 {
+                let cell = s.world.cell_mut(x, y).unwrap();
+                cell.biome = if x <= wx { BiomeKind::Grassland } else { BiomeKind::TemperateForest };
+                cell.water = 0;
+                cell.ash = 0;
+                cell.fire = 0;
+                cell.lava = 0;
+            }
+        }
+        let before = s.snapshot().unwrap();
+        let mut pkt = vec![0; 512 * 1024];
+        for (cx, cy) in [(128.5, 128.5), (129.5, 127.5)] {
+            assert!(s.set_camera(cx, cy, 34.0));
+            assert!(s.build_dmr3_packet(500, 620, &mut pkt) > DMR3_HEADER_BYTES);
+            let read = |off| u32::from_le_bytes(pkt[off..off+4].try_into().unwrap());
+            let (origin_x, origin_y) = (f32::from_bits(read(32)), f32::from_bits(read(36)));
+            for x in [wx, wx+1] {
+                let sx = 250.0 + (f32::from(x) + 0.5 - cx) * 34.0;
+                let sy = 310.0 + (f32::from(wy) + 0.5 - cy) * 34.0;
+                let index = ((sy - origin_y) / 34.0) as usize * read(16) as usize
+                    + ((sx - origin_x) / 34.0) as usize;
+                assert_eq!(pkt[DMR3_HEADER_BYTES + index * 3],
+                    crate::aesthera_terrain::world_ground_id(x != wx, x as usize, wy as usize));
+            }
+        }
+        assert!(s.set_camera(128.0, 128.0, MIN_REALM_PITCH));
+        assert!(s.build_dmr3_packet(500, 620, &mut pkt) > DMR3_HEADER_BYTES);
+        let read = |off| u32::from_le_bytes(pkt[off..off+4].try_into().unwrap()) as usize;
+        assert!(pkt[DMR3_HEADER_BYTES..DMR3_HEADER_BYTES+read(16)*read(20)*3]
+            .chunks_exact(3).all(|c| !(208..=239).contains(&c[0])));
+        let restored = ApotheosisSession::restore(&before, false).unwrap();
+        assert_eq!(s.world.tick, restored.world.tick);
+        assert_eq!(s.world.sample_or_cached(wx, wy), restored.world.sample_or_cached(wx, wy));
     }
 
     #[test]
