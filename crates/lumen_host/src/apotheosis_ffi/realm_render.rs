@@ -78,9 +78,9 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
                 TradeRouteStatus::SearchLimit => "route unconfirmed",
             };
             let expiry = pair.treaty.until_tick();
-            let _ = write!(&mut relations, "\n{}: {} · trust {:+} · border pressure {} · {}",
+            let _ = write!(&mut relations, "\n{}: {} | trust {:+} | border pressure {} | {}",
                 other.name.as_str(), state, pair.trust, pair.border_pressure, route);
-            if expiry > s.world.tick { let _ = write!(&mut relations, " · until tick {}", expiry); }
+            if expiry > s.world.tick { let _ = write!(&mut relations, " | until tick {}", expiry); }
         }
         let mut latest = String::new();
         for event in civ.chronicle.recent_events().iter().rev()

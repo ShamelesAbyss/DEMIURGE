@@ -189,3 +189,17 @@ loses its habitat. Two **Rain on basin** presses can restore a drained
 basin to 44 depth. Rain does not resurrect a fish: place a new one through
 **Life → Species → Water** if needed. The full host path verifies the
 wet and drained controls plus exact DME5 replay in the same working set.
+
+## World Chronicle (build 61)
+
+Tap **Chronicle** near **World** in any Living Kingdoms realm. The latest
+24 recorded settlement receipts are shown newest-first, including births,
+building completions, deliveries, shortages, refuge arrivals and negotiated
+accords. It is a window into the real world history, not a new simulation.
+
+Try **Border Accord**, negotiate the treaty, pause, then tap its chronicle
+receipt. The map moves to an involved town without playing time, casting
+your selected power or changing region residency. Old entries whose
+settlements no longer exist show **No map location**. Save and reopen:
+recorded events remain visible. Host checks cover exact DME5 listing parity,
+deduplication, rejected/stale jumps, and camera-only mutation.

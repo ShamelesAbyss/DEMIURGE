@@ -70,6 +70,8 @@ std::int32_t dm_apotheosis_select_power(DmApotheosisSession*, std::uint8_t, std:
 std::int32_t dm_apotheosis_cast_at(DmApotheosisSession*, std::uint16_t, std::uint16_t);
 std::int32_t dm_apotheosis_pan(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_fit_world(DmApotheosisSession*);
+std::int32_t dm_apotheosis_chronicle(const DmApotheosisSession*, char*, std::int32_t);
+std::int32_t dm_apotheosis_focus_chronicle(DmApotheosisSession*, std::uint64_t);
 std::int32_t dm_apotheosis_zoom(DmApotheosisSession*, float, float, float, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_cast_screen(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_life_screen(DmApotheosisSession*, std::int32_t, float, float, std::uint32_t, std::uint32_t, char*, std::int32_t);
@@ -1056,10 +1058,26 @@ REALM_JNI(jboolean, zoomRealm)(JNIEnv*, jclass, jlong handle, jfloat f, jfloat x
         && dm_apotheosis_zoom(host->session, f, x, y, host->graphics.width, host->graphics.height) != 0);
 }
 
+REALM_JNI(jstring, realmChronicle)(JNIEnv* env, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host) return nullptr;
+    std::array<char, 6145> rows{};
+    const auto n = dm_apotheosis_chronicle(host->session, rows.data(),
+        static_cast<std::int32_t>(rows.size()));
+    if (n < 0 || static_cast<std::size_t>(n) >= rows.size()) return nullptr;
+    return env->NewStringUTF(rows.data());
+}
+
+REALM_JNI(jboolean, focusChronicle)(JNIEnv*, jclass, jlong handle, jlong eventId) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && eventId != 0 && host->graphics.drawable()
+        && dm_apotheosis_focus_chronicle(host->session, static_cast<std::uint64_t>(eventId)) != 0);
+}
+
 REALM_JNI(jstring, lifeRealm)(JNIEnv* env, jclass, jlong handle, jint action, jfloat x, jfloat y) {
     auto* host = from_handle<ApotheosisHost>(handle);
     if (!host || !host->graphics.drawable()) return nullptr;
-    std::array<char, 768> status{};
+    std::array<char, 2048> status{};
     const auto n = dm_apotheosis_life_screen(host->session, action, x, y,
         host->graphics.width, host->graphics.height, status.data(),
         static_cast<std::int32_t>(status.size()));

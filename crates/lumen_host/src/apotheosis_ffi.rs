@@ -42,6 +42,7 @@ use crate::sovereign_ui::{SovereignDrawer, SovereignHudState, emit_sovereign_hud
 use crate::sovereign_ui_atlas::{SOVEREIGN_UI_BYTES, build_sovereign_ui_atlas};
 
 mod checkpoint;
+mod chronicle;
 mod realm_render;
 
 pub const DMR3_MAGIC: &[u8; 4] = b"DMR3";
@@ -835,6 +836,32 @@ pub unsafe extern "C" fn dm_apotheosis_fit_world(ptr_s: *mut ApotheosisSession) 
     i32::from(s.set_camera(center, center, MIN_REALM_PITCH))
 }
 
+/// Read-only chronicle. A zero-length snapshot is valid, -1 rejects an
+/// invalid pointer/capacity. No partial records are written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_chronicle(
+    ptr_s: *const ApotheosisSession, out: *mut c_char, cap: i32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_ref() }) else { return -1; };
+    if out.is_null() || cap <= 0 { return -1; }
+    let snapshot = chronicle::snapshot(s);
+    if snapshot.len() >= cap as usize || snapshot.len() > 6144 { return -1; }
+    let len = snapshot.len();
+    unsafe {
+        ptr::copy_nonoverlapping(snapshot.as_ptr(), out.cast::<u8>(), len);
+        *out.add(len) = 0;
+    }
+    len as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_focus_chronicle(
+    ptr_s: *mut ApotheosisSession, event_id: u64,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
+    i32::from(chronicle::focus(s, event_id))
+}
+
 /// Read or act on the exact world tile under a physical Android surface pixel.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_life_screen(
@@ -870,7 +897,7 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
         s.kingdoms.action(&mut s.world, &mut s.ecosystem, action as u8 - 1, wx as u16, wy as u16)
     };
     // Fixed ASCII for JNI's NewStringUTF status lane, never a partial code point.
-    let len = message.len().min(767);
+    let len = message.len().min((cap as usize - 1).min(2047));
     for (i, b) in message.bytes().take(len).enumerate() {
         unsafe { *out.add(i) = if b.is_ascii() && b != 0 { b } else { b'?' } as c_char };
     }
@@ -1140,6 +1167,28 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn chronicle_ffi_does_not_emit_a_short_buffer_record_or_advance_the_world() {
+        let raw = dm_apotheosis_create_accord_scenario();
+        assert!(!raw.is_null());
+        let mut s = unsafe { Box::from_raw(raw) };
+        let before = s.snapshot().unwrap();
+        let mut tiny = [77 as c_char; 4];
+        assert_eq!(unsafe { dm_apotheosis_chronicle(&*s, tiny.as_mut_ptr(), 4) }, -1);
+        assert_eq!(tiny, [77 as c_char; 4]);
+        let mut bounded = [0 as c_char; 6145];
+        let n = unsafe { dm_apotheosis_chronicle(&*s, bounded.as_mut_ptr(), bounded.len() as i32) };
+        assert!(n > 0);
+        let rows = unsafe { std::ffi::CStr::from_ptr(bounded.as_ptr()) }.to_str().unwrap();
+        assert_eq!(rows.len(), n as usize);
+        let id = rows.split('\t').next().unwrap().parse::<u64>().unwrap();
+        assert_eq!(s.snapshot().unwrap(), before);
+        assert_eq!(unsafe { dm_apotheosis_focus_chronicle(&mut *s, u64::MAX) }, 0);
+        assert_eq!(s.snapshot().unwrap(), before);
+        assert_eq!(unsafe { dm_apotheosis_focus_chronicle(&mut *s, id) }, 1);
+        assert_eq!(s.world.tick, 0);
     }
 
     #[test]

@@ -38,6 +38,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final long PRESENTATION_INTERVAL_MS = 50L;
     private static final long RETRY_INTERVAL_MS = 100L;
     private static final long RENDER_TIMEOUT_MS = 3000L;
+    private static final int CHRONICLE_MAX_CHARS = 8 * 1024;
+    private static final int CHRONICLE_MAX_ROWS = 24;
     // Native lifeRealm action numbers; -1 keeps the existing terrain power active.
     private static final int TAP_POWER = -1;
     private static final int TAP_INSPECT = 0;
@@ -85,6 +87,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native boolean zoomRealm(long host, float factor, float x, float y);
     private static native boolean castRealm(long host, float x, float y);
     private static native String lifeRealm(long host, int action, float x, float y);
+    private static native String realmChronicle(long host);
+    private static native boolean focusChronicle(long host, long id);
     static native boolean uploadRealmAtlas(long host, int slot, int w, int h, byte[] rgba);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -92,7 +96,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private SurfaceView surface;
     private SurfaceHolder holder;
     private TextView status;
-    private Button lifeButton, powerButton, runButton, stepButton, saveButton, toolsButton;
+    private Button chronicleButton, lifeButton, powerButton, runButton, stepButton, saveButton, toolsButton;
     private long host, session;
     private long initialPresent, proofDeadline;
     private int width, height, brush = 5, powerIndex = 5, powerIntensity = 1;
@@ -171,6 +175,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             }
         });
         heading.addView(worldView, new LinearLayout.LayoutParams(0, -2, 1f));
+        chronicleButton = button(heading, "Chronicle", new Runnable() {
+            @Override public void run() { showChronicle(); }
+        });
+        chronicleButton.setContentDescription("World Chronicle. Read events and visit their locations.");
         lifeButton = new Button(this);
         lifeButton.setText("Life");
         lifeButton.setOnClickListener(new View.OnClickListener() {
@@ -298,6 +306,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         final boolean enabled = ready();
         powerButton.setEnabled(enabled);
         lifeButton.setEnabled(enabled);
+        chronicleButton.setEnabled(enabled);
         lifeButton.setSelected(tapAction != TAP_POWER);
         lifeButton.setContentDescription(tapAction == TAP_POWER
                 ? "Life. Found settlements, place a lair or inspect."
@@ -404,6 +413,94 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         int index = tapAction - TAP_SPAWN_BASE;
         if (index >= 0 && index < SPECIES_NAMES.length) return "Place " + SPECIES_NAMES[index];
         return tapAction >= 0 && tapAction < LIFE_ACTIONS.length ? LIFE_ACTIONS[tapAction] : "Life";
+    }
+
+    private void showChronicle() {
+        if (!ready() || host == 0L) return;
+        castReady = false;
+        final long chronicleHost = host;
+        String raw = realmChronicle(chronicleHost);
+        final ChronicleRow[] rows = parseChronicle(raw);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("World Chronicle");
+        if (rows == null) {
+            dialog.setMessage("The chronicle is unavailable right now.")
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        if (rows.length == 0) {
+            dialog.setMessage("No events have been recorded in this world yet.")
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        String[] labels = new String[rows.length];
+        for (int i = 0; i < rows.length; i++) {
+            labels[i] = rows[i].label + (rows[i].jumpable ? "\nTap to visit" : "\nNo map location");
+        }
+        dialog.setItems(labels, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface ignored, int which) {
+                if (!ready() || host != chronicleHost || which < 0 || which >= rows.length) return;
+                castReady = false;
+                ChronicleRow row = rows[which];
+                if (!row.jumpable) {
+                    new AlertDialog.Builder(ApotheosisActivity.this).setTitle("Chronicle entry")
+                            .setMessage(row.label + "\n\nThis event has no map location.")
+                            .setPositiveButton(android.R.string.ok, null).show();
+                } else if (focusChronicle(chronicleHost, row.id)) {
+                    requestDraw();
+                } else {
+                    message("That event location is no longer available.");
+                }
+            }
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private static ChronicleRow[] parseChronicle(String raw) {
+        // JNI promises bounded ASCII with one ID, flag and label per line.
+        if (raw == null || raw.length() > CHRONICLE_MAX_CHARS) return null;
+        if (raw.isEmpty()) return new ChronicleRow[0];
+        String[] lines = raw.split("\n", -1);
+        int count = lines.length;
+        if (lines[count - 1].isEmpty()) count--;
+        if (count > CHRONICLE_MAX_ROWS) return null;
+        ChronicleRow[] rows = new ChronicleRow[count];
+        for (int i = 0; i < count; i++) {
+            String line = lines[i];
+            int tab = line.indexOf('\t');
+            if (tab < 1 || tab > 20 || tab + 3 >= line.length() || line.charAt(tab + 2) != '\t') return null;
+            char flag = line.charAt(tab + 1);
+            if (flag != '0' && flag != '1') return null;
+            for (int j = 0; j < tab; j++) {
+                char c = line.charAt(j);
+                if (c < '0' || c > '9') return null;
+            }
+            String label = line.substring(tab + 3);
+            for (int j = 0; j < label.length(); j++) {
+                char c = label.charAt(j);
+                if (c < ' ' || c > '~') return null;
+            }
+            if (label.trim().isEmpty()) return null;
+            long id;
+            try { id = Long.parseUnsignedLong(line.substring(0, tab)); }
+            catch (NumberFormatException e) { return null; }
+            if (id == 0L) return null;
+            for (int j = 0; j < i; j++) {
+                if (rows[j].id == id) return null;
+            }
+            rows[i] = new ChronicleRow(id, flag == '1', label);
+        }
+        return rows;
+    }
+
+    private static final class ChronicleRow {
+        final long id;
+        final boolean jumpable;
+        final String label;
+
+        ChronicleRow(long id, boolean jumpable, String label) {
+            this.id = id;
+            this.jumpable = jumpable;
+            this.label = label;
+        }
     }
 
     private void showLife() {
