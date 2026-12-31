@@ -6,7 +6,7 @@ use crate::{
     WADE_MAX,
     biosphere::{SpeciesId, TrophicClass},
     cosmogenesis::BiomeKind,
-    omnisphere::{OmnisphereWorld, region_cache::{RegionCell, RegionCoord}},
+    omnisphere::{OmnisphereWorld, region_cache::{REGION_SIDE, RegionCell, RegionCoord}},
 };
 
 type Point = (f32, f32);
@@ -141,6 +141,41 @@ impl<'a> RealmHabitat<'a> {
         }
     }
 
+    /// Renew inland forage only where the live water forms a small
+    /// wetland. The existing marine/coastal rule remains separate.
+    pub fn grow_wetland_forage(&mut self) {
+        let tick = self.world.tick;
+        if tick % 8 != 0 { return; }
+        let Some(regions) = &self.regions else { return; };
+        let mut growth = Vec::new();
+        for &coord in regions {
+            let Some(region) = self.world.cache.get(coord) else { continue };
+            let (ox, oy) = coord.origin_tile();
+            for (i, cell) in region.cells.iter().enumerate() {
+                if cell.forage >= WETLAND_FORAGE_CAP || !wetland_water(*cell)
+                    || cell.fertility < 65 || cell.moisture < 80
+                    || (i as u64 + tick / 8) % 3 != 0
+                {
+                    continue;
+                }
+                let x = ox + (i % REGION_SIDE) as u16;
+                let y = oy + (i / REGION_SIDE) as u16;
+                let available = |tx, ty| {
+                    regions.contains(&RegionCoord::from_tile(tx, ty))
+                        .then(|| resident_cell(self.world, tx, ty)).flatten()
+                };
+                if has_wet_neighbors(x, y, available) { growth.push((coord, i)); }
+            }
+        }
+        for (coord, idx) in growth {
+            let Some(region) = self.world.cache.get_mut_if_resident(coord) else { continue };
+            let cell = &mut region.cells[idx];
+            cell.forage += 1;
+            cell.modified = true;
+            region.dirty = true;
+        }
+    }
+
     pub fn into_forage_debits(self) -> BTreeMap<(u16,u16),u16> {
         self.forage_debits
     }
@@ -171,6 +206,58 @@ impl<'a> RealmHabitat<'a> {
             self.cell((from.0+a*d.0,from.1+a*d.1)).is_some_and(|c| terrain_allows(predator,c))
         })
     }
+}
+
+pub const WETLAND_FORAGE_CAP: u8 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WetlandReport {
+    Unavailable,
+    UnsafeOrFrozen,
+    NotInlandWater,
+    TooShallowOrDeep,
+    PoorSubstrate,
+    Isolated,
+    Forage { stock: u8 },
+}
+
+/// A read-only terrain report for visible/resident cells. No procedural
+/// initialization or archived rehydration. Active simulation still requires
+/// the selected region and its wet neighboring regions to be scheduled.
+pub fn inspect_wetland(world: &OmnisphereWorld, x: u16, y: u16) -> WetlandReport {
+    use WetlandReport::*;
+    let Some(cell) = resident_cell(world, x, y) else { return Unavailable };
+    if cell.fire > 0 || cell.lava > 0 || cell.biome == BiomeKind::FrozenLake {
+        return UnsafeOrFrozen;
+    }
+    if cell.biome.is_water() { return NotInlandWater; }
+    if !wetland_water(cell) { return TooShallowOrDeep; }
+    if cell.fertility < 65 || cell.moisture < 80 { return PoorSubstrate; }
+    if !has_wet_neighbors(x, y, |tx, ty| resident_cell(world, tx, ty)) {
+        return Isolated;
+    }
+    Forage { stock: cell.forage }
+}
+
+fn resident_cell(world: &OmnisphereWorld, x: u16, y: u16) -> Option<RegionCell> {
+    if !world.in_bounds(x, y) { return None; }
+    let coord = RegionCoord::from_tile(x, y);
+    world.cache.get(coord).map(|region| region.cells[RegionCoord::local_index(x,y)])
+}
+
+fn wetland_water(cell: RegionCell) -> bool {
+    !cell.biome.is_water() && cell.biome != BiomeKind::FrozenLake
+        && cell.lava == 0 && cell.fire == 0 && (25..=180).contains(&cell.water)
+}
+
+fn has_wet_neighbors(
+    x: u16, y: u16, resident: impl Fn(u16, u16) -> Option<RegionCell>,
+) -> bool {
+    [x.checked_sub(1).map(|cx| (cx,y)), x.checked_add(1).map(|cx| (cx,y)),
+     y.checked_sub(1).map(|cy| (x,cy)), y.checked_add(1).map(|cy| (x,cy))]
+        .into_iter().flatten()
+        .filter(|&(tx,ty)| resident(tx,ty).is_some_and(wetland_water))
+        .take(2).count() == 2
 }
 
 fn tile(position: Point, side: u16) -> Option<(u16, u16)> {
@@ -289,5 +376,94 @@ mod tests {
         assert_eq!(restored.feed(SpeciesId::CanopyStag,(192.0,192.0),0),0);
         assert!(!restored.locally_simulated((192.0,192.0)));
         assert_eq!(restored.feed(SpeciesId::CanopyStag,(f32::NAN,192.0),0),0);
+    }
+
+    fn inland_pool(depth: u16) -> OmnisphereWorld {
+        let mut world = fresh();
+        for y in 124..=132 {
+            for x in 124..=132 {
+                *world.cell_mut(x,y).unwrap() = RegionCell {
+                    water: depth, forage: 0, ..field()
+                };
+            }
+        }
+        world
+    }
+
+    fn wetland_regions(world: &mut OmnisphereWorld) -> BTreeSet<RegionCoord> {
+        let regions: BTreeSet<_> = [(124,124),(128,124),(124,128),(128,128)]
+            .into_iter().map(|(x,y)| RegionCoord::from_tile(x,y)).collect();
+        for &coord in &regions { world.cache.ensure_resident(&world.settings, coord); }
+        regions
+    }
+
+    fn wetland_ticks(
+        world: &mut OmnisphereWorld, fauna: &mut crate::biosphere::BiosphereEcosystem, n: usize,
+    ) -> u16 {
+        let regions = wetland_regions(world);
+        let mut eaten = 0;
+        for _ in 0..n {
+            world.tick += 1;
+            let mut habitat = RealmHabitat::restricted(world, regions.clone());
+            habitat.grow_wetland_forage();
+            fauna.step_tick_with_habitat(0, &mut habitat);
+            eaten += habitat.into_forage_debits().values().sum::<u16>();
+        }
+        eaten
+    }
+
+    #[test]
+    fn wetland_real_forage_feeds_shoal_and_round_trips_without_new_schema() {
+        use crate::biosphere::BiosphereEcosystem;
+        let mut wet = inland_pool(90);
+        let mut runoff = inland_pool(12);
+        let mut shoal = BiosphereEcosystem::new(4507, wet.side(), 32);
+        let mut control = BiosphereEcosystem::new(4507, wet.side(), 32);
+        for fauna in [&mut shoal, &mut control] {
+            fauna.spawn(SpeciesId::ShoalGlimmer,128.5,128.5,None).unwrap();
+        }
+        assert!(wetland_ticks(&mut wet, &mut shoal, 80) > 0);
+        assert_eq!(wetland_ticks(&mut runoff, &mut control, 80),0);
+        assert!(shoal.creatures.iter().any(|c| c.id == 1 && c.health > 0));
+        assert!(!control.creatures.iter().any(|c| c.id == 1 && c.health > 0));
+
+        let save = wet.export_dme5(vec![], vec![]).unwrap();
+        let wildlife = shoal.encode_checkpoint();
+        let mut cold = OmnisphereWorld::import_dme5(&save,48).unwrap().0;
+        let mut cold_shoal = BiosphereEcosystem::decode_checkpoint(&wildlife,4507,wet.side()).unwrap();
+        assert_eq!(wetland_ticks(&mut wet, &mut shoal, 48),
+            wetland_ticks(&mut cold, &mut cold_shoal, 48));
+        assert_eq!(wet.export_dme5(vec![], vec![]).unwrap(), cold.export_dme5(vec![], vec![]).unwrap());
+        assert_eq!(shoal.encode_checkpoint(), cold_shoal.encode_checkpoint());
+    }
+
+    #[test]
+    fn inland_eligibility_respects_scope_safety_drain_and_cap() {
+        let mut world = inland_pool(90);
+        let regions = wetland_regions(&mut world);
+        let only = BTreeSet::from([RegionCoord::from_tile(128,128)]);
+        // Only two neighboring wet cells, both in other regions.
+        for (x,y) in [(129,128),(128,129)] {
+            world.cell_mut(x,y).unwrap().water = 0;
+        }
+        assert_eq!(inspect_wetland(&world,128,128), WetlandReport::Forage { stock: 0 });
+        for tick in (8..=96).step_by(8) {
+            world.tick = tick;
+            RealmHabitat::restricted(&mut world, only.clone()).grow_wetland_forage();
+        }
+        assert_eq!(inspect_wetland(&world,128,128), WetlandReport::Forage { stock: 0 });
+
+        for tick in (104..=488).step_by(8) {
+            world.tick = tick;
+            RealmHabitat::restricted(&mut world, regions.clone()).grow_wetland_forage();
+        }
+        assert_eq!(inspect_wetland(&world,128,128), WetlandReport::Forage { stock: WETLAND_FORAGE_CAP });
+        world.cell_mut(128,128).unwrap().water = u16::from(WADE_MAX);
+        assert_eq!(inspect_wetland(&world,128,128), WetlandReport::TooShallowOrDeep);
+        assert_eq!(RealmHabitat::restricted(&mut world, regions.clone())
+            .feed(SpeciesId::ShoalGlimmer, (128.5,128.5), 0), 0);
+        world.cell_mut(128,128).unwrap().fire = 1;
+        assert_eq!(inspect_wetland(&world,128,128), WetlandReport::UnsafeOrFrozen);
+        assert_eq!(inspect_wetland(&world,200,200), WetlandReport::Unavailable);
     }
 }

@@ -172,3 +172,20 @@ The packaged Vulkan atlas and native fallback use the same swatches.
 in-house art (Pillow, offline). The packer preserves every terrain slot
 outside 208–239. Tests check exact pixels and guard texels, plus the detail
 IDs emitted by the live host when panning and switching to World view.
+
+## Wetland Nursery (build 60)
+
+Open **Living Kingdoms → Wetland Nursery · Test sandbox**. The test save
+starts with one real Shoal Glimmer and a prepared pond. Let the world play
+for about 20 seconds at 1× or step it. Inspect the fish for health and
+energy and an adjacent tile for wetland forage. In active wildlife and
+settlement regions, standing inland water grows finite forage only when
+depth, substrate and neighboring water support it. The fish must withdraw
+real stock to eat. Nothing adds fish or food directly to settlements.
+
+From a fresh trial, press **Drain basin** twice and compare after the same
+number of ticks. The water depth drops from 90 to 42 to 0; the starter fish
+loses its habitat. Two **Rain on basin** presses can restore a drained
+basin to 44 depth. Rain does not resurrect a fish: place a new one through
+**Life → Species → Water** if needed. The full host path verifies the
+wet and drained controls plus exact DME5 replay in the same working set.

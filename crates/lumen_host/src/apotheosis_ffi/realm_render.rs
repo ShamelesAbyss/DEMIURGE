@@ -116,12 +116,26 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
             town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration, relations);
     }
-    if let Some(detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {
+    let wetlands = wetland_detail(&s.world, x, y);
+    if let Some(mut detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {
+        detail.push_str(&wetlands);
         return detail;
     }
     if let Some(c) = s.world.sample_or_cached(x, y) {
-        format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}\n\n{}", x, y, c.biome, c.water, c.forage, c.magic, s.kingdoms.survey_site(&s.world,x,y))
+        format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}{}\n\n{}", x, y, c.biome, c.water, c.forage, c.magic, wetlands, s.kingdoms.survey_site(&s.world,x,y))
     } else { "No tile at this point.".to_owned() }
+}
+
+fn wetland_detail(world: &OmnisphereWorld, x: u16, y: u16) -> String {
+    use demiurge_core::realm_habitat::{WetlandReport as R, inspect_wetland};
+    match inspect_wetland(world, x, y) {
+        R::Forage { stock } => format!("\nWetland forage: {} available", stock),
+        R::Isolated => "\nWetland: needs adjacent standing water.".to_owned(),
+        R::PoorSubstrate => "\nWetland: needs moist, fertile ground.".to_owned(),
+        R::TooShallowOrDeep if world.sample_or_cached(x,y).is_some_and(|cell|
+            cell.water > 0 || cell.biome == BiomeKind::Marshland) => "\nWetland: water depth unsuitable.".to_owned(),
+        _ => String::new(),
+    }
 }
 
 pub(super) fn inspect_creature(s: &ApotheosisSession, point: (f32,f32), reach: f32) -> Option<String> {

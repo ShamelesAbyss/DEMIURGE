@@ -133,6 +133,7 @@ impl ApotheosisSession {
         let forage_used = {
             let mut habitat = RealmHabitat::restricted(&mut self.world, wildlife_regions);
             habitat.grow_coastal_forage();
+            habitat.grow_wetland_forage();
             self.ecosystem.step_tick_with_habitat(season_shift, &mut habitat);
             habitat.into_forage_debits()
         };
@@ -688,19 +689,34 @@ pub extern "C" fn dm_apotheosis_create_accord_scenario() -> *mut ApotheosisSessi
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_wetland_scenario() -> *mut ApotheosisSession {
+    use demiurge_core::living_kingdoms::wetland_scenario as scenario;
+    let Ok(world) = scenario::build() else { return ptr::null_mut(); };
+    let Ok(mut session) = ApotheosisSession::new(world.settings.clone()) else { return ptr::null_mut(); };
+    session.world = world;
+    let (x,y) = (f32::from(scenario::CENTER.0) + 0.5, f32::from(scenario::CENTER.1) + 0.5);
+    if session.ecosystem.spawn(SpeciesId::ShoalGlimmer, x, y, None).is_none() {
+        return ptr::null_mut();
+    }
+    session.set_camera(x, y, 44.0);
+    Box::into_raw(Box::new(session))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession, flood: i32, refuge: i32) -> i32 {
     unsafe { dm_apotheosis_trial_power_v2(ptr_s, flood, if refuge != 0 { 2 } else { 1 }) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power_v2(ptr_s: *mut ApotheosisSession, flood: i32, trial: i32) -> i32 {
-    use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE, watercourse_scenario::SOURCE, accord_scenario::FORD};
-    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, 4 => FORD, _ => return 0 };
+    use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE, watercourse_scenario::SOURCE, accord_scenario::FORD, wetland_scenario::CENTER};
+    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, 4 => FORD, 5 => CENTER, _ => return 0 };
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
     let old = (s.hud.selected_power, s.hud.brush, s.hud.intensity);
-    s.hud.selected_power = if flood != 0 { PowerId::Flood } else { PowerId::Drought };
-    s.hud.brush = BrushSize::Single;
-    s.hud.intensity = PowerIntensity::Standard;
+    s.hud.selected_power = if flood == 0 { PowerId::Drought }
+        else if trial == 5 { PowerId::Rain } else { PowerId::Flood };
+    s.hud.brush = if trial == 5 { BrushSize::Large } else { BrushSize::Single };
+    s.hud.intensity = if trial == 5 { PowerIntensity::Gentle } else { PowerIntensity::Standard };
     let ok = s.cast_selected_at(tile.0, tile.1);
     (s.hud.selected_power, s.hud.brush, s.hud.intensity) = old;
     i32::from(ok)
@@ -1124,6 +1140,38 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn wetland_nursery_sustains_a_shoal_until_the_real_pond_is_drained() {
+        use demiurge_core::living_kingdoms::wetland_scenario::CENTER;
+        use demiurge_core::realm_habitat::{WetlandReport, inspect_wetland};
+        let raw = dm_apotheosis_create_wetland_scenario();
+        assert!(!raw.is_null());
+        let mut wet = unsafe { Box::from_raw(raw) };
+        let mut dry = ApotheosisSession::restore(&wet.snapshot().unwrap(), false).unwrap();
+        assert_eq!(wet.ecosystem.creatures.len(), 1);
+        let depth = |s: &ApotheosisSession| s.world.sample_or_cached(CENTER.0,CENTER.1).unwrap().water;
+        assert_eq!(depth(&wet), 90);
+        for expected in [42,0] {
+            assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut dry, 0, 5) }, 1);
+            assert_eq!(depth(&dry), expected);
+        }
+        assert_eq!(inspect_wetland(&dry.world, CENTER.0, CENTER.1), WetlandReport::TooShallowOrDeep);
+        for _ in 0..40 { wet.step_tick(); dry.step_tick(); }
+        let mut reopened = ApotheosisSession::restore(&wet.snapshot().unwrap(), false).unwrap();
+        for _ in 0..40 { wet.step_tick(); dry.step_tick(); reopened.step_tick(); }
+        let alive = |s: &ApotheosisSession| s.ecosystem.creatures.iter().any(|c| c.health > 0);
+        assert!(alive(&wet));
+        assert!(!alive(&dry));
+        assert!(realm_render::inspect(&wet, CENTER.0 - 3, CENTER.1).contains("Wetland"));
+        assert_eq!(wet.snapshot(), reopened.snapshot());
+        for expected in [22,44] {
+            assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut dry, 1, 5) }, 1);
+            assert_eq!(depth(&dry), expected);
+        }
+        assert!(matches!(inspect_wetland(&dry.world, CENTER.0, CENTER.1), WetlandReport::Forage { .. }));
+        assert!(!alive(&dry)); // Rain does not resurrect the original shoal.
     }
 
     #[test]
