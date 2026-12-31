@@ -1027,7 +1027,8 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                 .setItems(new String[] {"Open my realm", "River Crossing · Test sandbox",
                         "Flood Refuge · Test sandbox", "Watercourse · Test sandbox",
                         "Border Accord · Test sandbox", "Wetland Nursery · Test sandbox",
-                        "Founders’ Road · Test sandbox", "Firebreak · Test sandbox"},
+                        "Founders’ Road · Test sandbox", "Firebreak · Test sandbox",
+                        "Turning Year · Test sandbox"},
                         new android.content.DialogInterface.OnClickListener() {
                     @Override public void onClick(android.content.DialogInterface dialog, int index) {
                         startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class)

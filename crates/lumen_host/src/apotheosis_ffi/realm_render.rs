@@ -128,7 +128,7 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
             town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration, relations, expedition);
     }
-    let wetlands = wetland_detail(&s.world, x, y);
+    let wetlands = wetland_detail(s, x, y);
     if let Some(mut detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {
         detail.push_str(&wetlands);
         return detail;
@@ -138,10 +138,20 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
     } else { "No tile at this point.".to_owned() }
 }
 
-fn wetland_detail(world: &OmnisphereWorld, x: u16, y: u16) -> String {
+fn wetland_detail(s: &ApotheosisSession, x: u16, y: u16) -> String {
+    let world = &s.world;
     use demiurge_core::realm_habitat::{WetlandReport as R, inspect_wetland};
     match inspect_wetland(world, x, y) {
-        R::Forage { stock } => format!("\nWetland forage: {} available", stock),
+        R::Forage { stock } => {
+            let season = s.season();
+            let effective = world.sample_or_cached(x,y).map(|c|
+                (i16::from(c.temperature) + season.season.temperature_shift()).clamp(0,255));
+            let pace = match season.season.wetland_renewal_interval() {
+                Some(8) => "renewing", Some(_) => "slower renewal", None => "winter renewal paused",
+            };
+            format!("\nWetland forage: {} available | {}{}",
+                stock, pace, effective.map_or_else(String::new, |t| format!(" | habitat warmth index {t}")))
+        },
         R::Isolated => "\nWetland: needs adjacent standing water.".to_owned(),
         R::PoorSubstrate => "\nWetland: needs moist, fertile ground.".to_owned(),
         R::TooShallowOrDeep if world.sample_or_cached(x,y).is_some_and(|cell|

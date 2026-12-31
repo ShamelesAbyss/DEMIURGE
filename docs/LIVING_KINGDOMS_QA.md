@@ -367,3 +367,31 @@ return through unbroken dry fuel.
 Smoke and embers read live fire, animate during pause, and disappear when
 the source goes out or submerges. No extra save field or native texture
 is needed. On-device visibility and frame timing are unmeasured.
+
+## Turning Year (build 70)
+
+A new configured Living Kingdoms realm starts with a four-season calendar.
+Each season lasts 96 simulation ticks (about 24 seconds at an
+uninterrupted 1× pace). Pausing stops the calendar. **Weather and fire →
+Turn Season** moves one season forward without taking a simulation step.
+
+Try **Living Kingdoms → Turning Year**. It starts in summer with real
+Shoal Glimmers in a cool pond and a warm comparison pond. Run or step to
+let freshwater forage accumulate, and use **Life → Inspect** on the pond.
+Then use **Advance Season** twice to reach winter. Freshwater forage
+renews more slowly in autumn and stops renewing in winter without losing
+existing stock. A cold-rim fish can be too cold to feed while its warm-pond
+counterpart remains thermally able to eat the stock that is there.
+The displayed warmth index is the internal simulation scale, not °C.
+
+New calendar saves use an explicit APH2 inner envelope. Existing APH1
+worlds load and retain the old warm/cool climate timing until the player
+explicitly uses Turn Season. The outer DME5 format is unchanged; an older
+APK should not be used to open a newer APH2 save. Tests cover codec
+rejection, real forage and feeding, exact replay, and the manual turn
+leaving the world tick unchanged.
+
+At detail zoom, actual temperate oak canopies change palette with the
+calendar and drop a few autumn leaf flecks. Jungle, snow peaks, terrain,
+picking and resources are unchanged by that dressing. Winter color does
+not imply the ground froze or snow fell.

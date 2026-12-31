@@ -63,13 +63,14 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     };
     private static final String[] INTENSITY_NAMES = {"Gentle", "Standard", "Cataclysmic"};
     private static final int[] BRUSHES = {1, 3, 5, 9, 15};
+    private static final int POWER_TURN_SEASON = 31;
     private static final int[] POWER_IDS = {2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18,
-            22, 23, 24, 26, 27, 28, 29, 32, 33, 38, 40, 41, 42, 43, 44, 46, 47};
+            22, 23, 24, 26, 27, 28, 29, POWER_TURN_SEASON, 32, 33, 38, 40, 41, 42, 43, 44, 46, 47};
     private static final String[] POWER_NAMES = {"Create island", "Form mountain", "Sculpt river",
             "Generate lake", "Paint grassland", "Paint forest", "Paint desert", "Paint snow",
             "Spawn herbivores", "Spawn predators", "Spawn aquatic life", "Spawn birds",
             "Spawn pollinators", "Heal inhabitants", "Rain", "Snowfall", "Freeze", "Drought", "Flood", "Wildfire",
-            "Quench", "Meteor shower", "Volcanic eruption", "Arcane blast", "Celestial anomaly",
+            "Quench", "Turn Season", "Meteor shower", "Volcanic eruption", "Arcane blast", "Celestial anomaly",
             "Aegis blessing", "Blight curse", "Summon colossus", "Transmute aether", "Astral eclipse",
             "Herald of dawn"};
 
@@ -99,6 +100,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native boolean setAutonomousOutposts(long host, boolean enabled);
     private static native short[] riverRushPcm();
     private static native long audibleCascadeTick(long host);
+    private static native String realmSeasonLabel(long host);
     static native boolean uploadRealmAtlas(long host, int slot, int w, int h, byte[] rgba);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -108,7 +110,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private RealmCascadeAudio riverAudio;
     private SurfaceView surface;
     private SurfaceHolder holder;
-    private TextView status;
+    private TextView status, seasonChip;
     private Button worldButton, chronicleButton, lifeButton, powerButton, runButton, stepButton, saveButton, toolsButton;
     private long host, session;
     private boolean atlasOpen, surfaceGesture, atlasAtDown;
@@ -164,8 +166,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 .getBoolean(RIVER_AUDIO_PREF, false));
         // Existing Apotheosis saves stay untouched; populated Living Kingdoms
         // checkpoints belong to this separate slot.
-        trial = Math.max(0, Math.min(7, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
-        String slot = trial == 7 ? "living-kingdoms-firebreak.dme5"
+        trial = Math.max(0, Math.min(8, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
+        String slot = trial == 8 ? "living-kingdoms-turning-year.dme5"
+                : trial == 7 ? "living-kingdoms-firebreak.dme5"
                 : trial == 6 ? "living-kingdoms-founders-road.dme5"
                 : trial == 5 ? "living-kingdoms-wetland-nursery.dme5"
                 : trial == 4 ? "living-kingdoms-border-accord.dme5"
@@ -189,7 +192,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         status = new TextView(this);
         status.setTextSize(15f);
         status.setTextColor(0xffeed6a1);
-        status.setText(trial == 7 ? "Firebreak · Test sandbox"
+        status.setText(trial == 8 ? "Turning Year · Test sandbox"
+                : trial == 7 ? "Firebreak · Test sandbox"
                 : trial == 6 ? "Founders’ Road · Test sandbox"
                 : trial == 5 ? "Wetland Nursery · Test sandbox"
                 : trial == 4 ? "Border Accord · Test sandbox"
@@ -219,6 +223,16 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         heading.addView(lifeButton, new LinearLayout.LayoutParams(0, -2, 1f));
         root.addView(heading);
         root.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        seasonChip = new TextView(this);
+        seasonChip.setTextSize(12f);
+        seasonChip.setTextColor(0xffcacfe0);
+        seasonChip.setSingleLine(true);
+        seasonChip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        seasonChip.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        seasonChip.setText("Season: waiting for world");
+        // This independent, fixed-line strip cannot replace or reflow tool feedback.
+        // Do not use a live region for fast ticks; screen readers can read it on focus.
+        root.addView(seasonChip, new LinearLayout.LayoutParams(-1, -2));
 
         surface = new SurfaceView(this);
         surface.setContentDescription("Living Kingdoms Vulkan world. Drag to pan, pinch to zoom, tap to use the selected tool.");
@@ -255,14 +269,17 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         root.addView(actions);
         if (trial != 0) {
             LinearLayout river = new LinearLayout(this);
-            floodCrossing = button(river, trial == 7 ? "Ignite west grove" : trial == 5 ? "Rain on basin" : trial == 4 ? "Flood ford"
+            floodCrossing = button(river, trial == 8 ? "Advance Season" : trial == 7 ? "Ignite west grove" : trial == 5 ? "Rain on basin" : trial == 4 ? "Flood ford"
                     : trial == 3 ? "Release spring" : trial == 2 ? "Flood homes" : "Flood crossing", new Runnable() {
                 @Override public void run() { changeCrossing(true); }
             });
-            drainCrossing = button(river, trial == 7 ? "Wet the break" : trial == 6 ? "Drain crossing" : trial == 5 ? "Drain basin" : trial == 4 ? "Drain ford"
-                    : trial == 3 ? "Drain source" : trial == 2 ? "Dry homes" : "Dry crossing", new Runnable() {
-                @Override public void run() { changeCrossing(false); }
-            });
+            if (trial != 8) {
+                drainCrossing = button(river, trial == 7 ? "Wet the break" : trial == 6 ? "Drain crossing"
+                        : trial == 5 ? "Drain basin" : trial == 4 ? "Drain ford"
+                        : trial == 3 ? "Drain source" : trial == 2 ? "Dry homes" : "Dry crossing", new Runnable() {
+                    @Override public void run() { changeCrossing(false); }
+                });
+            }
             root.addView(river);
         }
         updateControls();
@@ -369,7 +386,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             return;
         }
         dirty = true;
-        if (trial == 7) {
+        if (trial == 8) {
+            refreshSeasonChip();
+            status.setText("Season advanced. Step or Play to see how the ponds respond.");
+        } else if (trial == 7) {
             status.setText(flood
                     ? (running ? "West grove lit. Watch the nearby foliage."
                             : "West grove lit. Step or Play to watch it spread.")
@@ -402,12 +422,25 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     private boolean stepWorld() {
         if (!ApotheosisBridge.stepSession(session)) return false;
+        refreshSeasonChip();
         if (!atlasOpen && ready() && hasWindowFocus() && riverAudio.enabled()) {
             if (riverAudio.beginAcceptedStep(audibleCascadeTick(host))) {
                 riverAudio.play(riverAudio.needsSample() ? riverRushPcm() : null);
             }
         }
         return true;
+    }
+
+    private void refreshSeasonChip() {
+        if (host == 0L || !started) return;
+        String label = realmSeasonLabel(host);
+        if (label == null || label.length() > 64 || label.indexOf('\n') >= 0 || label.indexOf('\r') >= 0) {
+            label = "Season: unavailable";
+        } else {
+            label = label.trim();
+            if (label.isEmpty()) label = "Season: unavailable";
+        }
+        if (!label.contentEquals(seasonChip.getText())) seasonChip.setText(label);
     }
 
     private void updateRiverAudibility() {
@@ -448,8 +481,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             @Override public void onClick(DialogInterface dialog, int which) {
                 if (which == 0) showPowerGroup(groups[which], 0, 8);
                 else if (which == 1) showPowerGroup(groups[which], 8, 14);
-                else if (which == 2) showPowerGroup(groups[which], 14, 21);
-                else if (which == 3) showPowerGroup(groups[which], 21, POWER_IDS.length);
+                else if (which == 2) showPowerGroup(groups[which], 14, 22);
+                else if (which == 3) showPowerGroup(groups[which], 22, POWER_IDS.length);
                 else if (which == 4) showPowerGroup(groups[which], 0, POWER_IDS.length);
             }
         }).setNegativeButton(android.R.string.cancel, null).show();
@@ -824,6 +857,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                     useLifeTool(x, y);
                 } else if (castRealm(host, x, y)) {
                     dirty = true;
+                    if (POWER_IDS[powerIndex] == POWER_TURN_SEASON) refreshSeasonChip();
                     requestDraw();
                 }
                 return true;
@@ -947,6 +981,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         if (result != null && result[0] != 0 && result[3] > initialPresent) {
             if (!proven) {
                 proven = true;
+                refreshSeasonChip();
                 setAtlasOpen(worldAtlasOpen(host));
                 selectedToolStatus();
                 if (atlasOpen) {
@@ -994,6 +1029,16 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                                 .setMessage("In this sandbox, fire spreads through nearby dry foliage. "
                                         + "Use Wet the break before Ignite west grove to interrupt its route. "
                                         + "Then use Step or Play to watch what happens.")
+                                .setPositiveButton(android.R.string.ok, null).show();
+                    }
+                } else if (trial == 8) {
+                    status.setText("Turning Year: Advance Season, then Step or Play.");
+                    if (scenarioIntroPending) {
+                        scenarioIntroPending = false;
+                        new AlertDialog.Builder(this).setTitle("Turning Year")
+                                .setMessage("This sandbox has two ponds for comparison. Use Advance Season "
+                                        + "to turn the year by one season, then Step or Play to see how "
+                                        + "each pond responds. The calendar shows the world's season and time left.")
                                 .setPositiveButton(android.R.string.ok, null).show();
                     }
                 }

@@ -29,6 +29,7 @@ use demiurge_core::engine_bridge::{GovernorMode, SubsystemTimingsUs, ThermalStat
 use demiurge_core::euphonia::{EuphoniaEngine, SoundEvent};
 use demiurge_core::omnisphere::{OmnisphereWorld, region_cache::RegionCoord};
 use demiurge_core::realm_habitat::RealmHabitat;
+use demiurge_core::realm_seasons::{SeasonState, season_at, turn_season};
 use std::collections::BTreeSet;
 use demiurge_core::living_kingdoms::LivingKingdoms;
 
@@ -85,7 +86,7 @@ pub struct ApotheosisSession {
     pub tile_pitch: f32,
     atlas_open: bool,
     painterly: bool,
-    season_offset: u64,
+    season_offset: u8,
     last_visual_tick: f32,
     marble_overlooks: std::sync::Mutex<marble_overlooks::MarbleOverlooks>,
 }
@@ -139,11 +140,12 @@ impl ApotheosisSession {
         } else {
             self.world.step_tick_with_inland_flow(Some(&mut self.engine))
         };
-        let season_shift = ((self.world.tick / 120 + self.season_offset) % 2) as i16 * 12 - 6;
+        let season = self.season().season;
+        let season_shift = season.temperature_shift();
         let forage_used = {
             let mut habitat = RealmHabitat::restricted(&mut self.world, wildlife_regions);
             habitat.grow_coastal_forage();
-            habitat.grow_wetland_forage();
+            habitat.grow_wetland_forage_for_season(season);
             self.ecosystem.step_tick_with_habitat(season_shift, &mut habitat);
             habitat.into_forage_debits()
         };
@@ -215,6 +217,10 @@ impl ApotheosisSession {
         true
     }
 
+    fn season(&self) -> SeasonState {
+        season_at(self.world.tick, self.season_offset).expect("validated season code")
+    }
+
     fn fit_pitch(&self, w: u32, h: u32) -> f32 {
         w.min(h) as f32 * 0.94 / f32::from(self.world.side())
     }
@@ -263,7 +269,7 @@ impl ApotheosisSession {
             self.eclipse_active = e;
         }
         if out.advance_season {
-            self.season_offset ^= 1;
+            self.season_offset = turn_season(self.world.tick, self.season_offset).expect("validated season code");
         }
         if matches!(p, PowerId::Rain | PowerId::LightningStorm | PowerId::Tornado) {
             self.storm_intensity = 0.8;
@@ -327,6 +333,16 @@ impl ApotheosisSession {
             vec![0; cell_count]
         } else { Vec::new() };
         let mut sprites = Vec::new();
+        use crate::realm_season_visual::{RealmSeason, canopy_rgb, queue_autumn_litter};
+        use demiurge_core::realm_seasons::Season;
+        let season_visual = match self.season().season {
+            Season::Spring => Some(RealmSeason::Spring),
+            Season::Summer => Some(RealmSeason::Summer),
+            Season::Autumn => Some(RealmSeason::Autumn),
+            Season::Winter => Some(RealmSeason::Winter),
+            Season::LegacyCool | Season::LegacyWarm => None,
+        };
+        let mut litter_count = 0;
         let mut overview = if use_overview_cache && stride > 1 {
             self.world.overview_sampler([start_x, start_y], cols, rows, stride)
         } else {
@@ -425,6 +441,18 @@ impl ApotheosisSession {
                             let sx = origin_x + (c as f32 + 0.5 + rng.next_signed_f32() * 0.3) * pitch;
                             let sy = origin_y + (r as f32 + 0.78 + rng.next_signed_f32() * 0.18) * pitch;
                             queue_painterly(&mut sprites, sprite, sx, sy, height * pitch, false, light_rgb);
+                            if let Some(season) = season_visual
+                                && sprite == PainterlySprite::OakGrove && visual_biome == BiomeKind::TemperateForest
+                                && cell.water <= 5
+                            {
+                                let rgb = canopy_rgb(season, true, sprite, light_rgb, [wx,wy]);
+                                if let Some((_,quad,_)) = sprites.last_mut() {
+                                    quad[8..11].copy_from_slice(&rgb);
+                                    quad[12..15].copy_from_slice(&rgb);
+                                }
+                                queue_autumn_litter(season,[wx,wy],[sx,sy],pitch,light_rgb,
+                                    &mut litter_count,&mut sprites);
+                            }
                         }
                     }
                     if cell.fire > 0 || cell.lava > 0 || cell.magic > 120 {
@@ -812,6 +840,22 @@ pub extern "C" fn dm_apotheosis_create_firebreak_scenario() -> *mut ApotheosisSe
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_season_scenario() -> *mut ApotheosisSession {
+    use demiurge_core::living_kingdoms::season_scenario as scenario;
+    let Ok(world) = scenario::build() else { return ptr::null_mut(); };
+    let Ok(mut session) = ApotheosisSession::new(world.settings.clone()) else { return ptr::null_mut(); };
+    session.world = world;
+    session.season_offset = 3; // Summer at tick zero.
+    for (x,y) in [scenario::COOL,scenario::WARM] {
+        if session.ecosystem.spawn(SpeciesId::ShoalGlimmer,f32::from(x)+0.5,f32::from(y)+0.5,None).is_none() {
+            return ptr::null_mut();
+        }
+    }
+    session.set_camera(144.5,144.5,40.0);
+    Box::into_raw(Box::new(session))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession, flood: i32, refuge: i32) -> i32 {
     unsafe { dm_apotheosis_trial_power_v2(ptr_s, flood, if refuge != 0 { 2 } else { 1 }) }
 }
@@ -825,11 +869,13 @@ pub unsafe extern "C" fn dm_apotheosis_trial_power_v2(ptr_s: *mut ApotheosisSess
         6 => demiurge_core::living_kingdoms::expedition_scenario::FORD,
         7 if flood != 0 => firebreak_scenario::IGNITION,
         7 => firebreak_scenario::BREAK,
+        8 if flood != 0 => demiurge_core::living_kingdoms::season_scenario::COOL,
         _ => return 0,
     };
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
     let old = (s.hud.selected_power, s.hud.brush, s.hud.intensity);
     s.hud.selected_power = match (trial,flood != 0) {
+        (8,true) => PowerId::ShiftSeason,
         (7,true) => PowerId::Wildfire,
         (7,false) | (5,true) => PowerId::Rain,
         (_,true) => PowerId::Flood,
@@ -884,6 +930,7 @@ pub extern "C" fn dm_apotheosis_create_populated(
         ..WorldGenSettings::default()
     };
     let Ok(mut session) = ApotheosisSession::new(settings) else { return ptr::null_mut(); };
+    session.season_offset = 2;
     let density = session.world.settings.starting_civ_density;
     demiurge_core::living_kingdoms::seed_early_kingdoms(&mut session.world, &mut session.kingdoms, density);
     Box::into_raw(Box::new(session))
@@ -1025,6 +1072,23 @@ pub unsafe extern "C" fn dm_apotheosis_set_autonomous_outposts(ptr_s: *mut Apoth
     if world_atlas::is_open(s) || !matches!(enabled,0|1) { return 0; }
     s.kingdoms.set_autonomous_outposts(enabled != 0);
     1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_season_label(
+    ptr_s: *const ApotheosisSession, out: *mut c_char, cap: i32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_ref() }) else { return 0; };
+    if out.is_null() || cap <= 0 { return 0; }
+    let state = s.season();
+    let label = if s.season_offset <= 1 {
+        format!("Legacy climate | {}", state.season.label())
+    } else {
+        format!("Year {} | {} | {} ticks left", state.year,state.season.label(),state.remaining_ticks)
+    };
+    if label.len() >= cap as usize { return 0; }
+    unsafe { ptr::copy_nonoverlapping(label.as_ptr(),out.cast::<u8>(),label.len()); *out.add(label.len())=0; }
+    label.len() as i32
 }
 
 /// A bounded non-musical sample, synthesized without an active session.
@@ -1379,6 +1443,45 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn turning_year_uses_real_wetland_stock_and_cold_reopen_without_advancing_time_on_turn() {
+        use demiurge_core::{living_kingdoms::season_scenario::COOL, realm_seasons::Season};
+        use demiurge_core::omnisphere::persistence::{decode_dme5_bundle, encode_dme5_bundle};
+        let raw = dm_apotheosis_create_season_scenario();
+        assert!(!raw.is_null());
+        let mut summer = unsafe { Box::from_raw(raw) };
+        let original = summer.snapshot().unwrap();
+        let mut winter = ApotheosisSession::restore(&original,false).unwrap();
+        assert_eq!(summer.season().season,Season::Summer);
+        assert_eq!(&decode_dme5_bundle(&original).unwrap().neural_brain_blob[..4],b"APH2");
+        for target in [Season::Autumn,Season::Winter] {
+            assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut winter,1,8) },1);
+            assert_eq!(winter.season().season,target);
+            assert_eq!(winter.world.tick,0);
+        }
+        let mut restored = ApotheosisSession::restore(&winter.snapshot().unwrap(),false).unwrap();
+        for _ in 0..24 { summer.step_tick(); winter.step_tick(); restored.step_tick(); }
+        let stock = |a: &ApotheosisSession| {
+            (COOL.1-2..=COOL.1+2).flat_map(|y| (COOL.0-2..=COOL.0+2).map(move|x| (x,y)))
+                .map(|(x,y)| u16::from(a.world.sample_or_cached(x,y).unwrap().forage)).sum::<u16>()
+        };
+        assert!(stock(&summer) > 0);
+        assert_eq!(stock(&winter),0);
+        assert_eq!(winter.snapshot(),restored.snapshot());
+        assert!(realm_render::inspect(&winter,COOL.0-2,COOL.1).contains("winter renewal paused"));
+        let mut legacy = ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        assert_eq!(legacy.season().season,Season::LegacyCool);
+        let old = legacy.snapshot().unwrap();
+        let mut bad = decode_dme5_bundle(&old).unwrap();
+        assert_eq!(&bad.neural_brain_blob[..4],b"APH1");
+        bad.neural_brain_blob[..4].copy_from_slice(b"APH2"); // old 0 is invalid under APH2
+        assert!(ApotheosisSession::restore(&encode_dme5_bundle(&bad).unwrap(),false).is_none());
+        assert_eq!(ApotheosisSession::restore(&old,false).unwrap().snapshot().unwrap(),old);
+        legacy.hud.selected_power=PowerId::ShiftSeason;
+        assert!(legacy.cast_selected_at(128,128));
+        assert_eq!(legacy.season().season,Season::Spring);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::{
     WADE_MAX,
     biosphere::{SpeciesId, TrophicClass},
     cosmogenesis::BiomeKind,
+    realm_seasons::Season,
     omnisphere::{OmnisphereWorld, region_cache::{REGION_SIDE, RegionCell, RegionCoord}},
 };
 
@@ -144,8 +145,15 @@ impl<'a> RealmHabitat<'a> {
     /// Renew inland forage only where the live water forms a small
     /// wetland. The existing marine/coastal rule remains separate.
     pub fn grow_wetland_forage(&mut self) {
+        self.grow_wetland_forage_for_season(Season::LegacyCool);
+    }
+
+    /// Cool-weather freshwater recovery slows naturally, but never removes
+    /// existing food. Wildlife still consumes real stock through `feed`.
+    pub fn grow_wetland_forage_for_season(&mut self, season: Season) {
+        let Some(interval) = season.wetland_renewal_interval() else { return; };
         let tick = self.world.tick;
-        if tick % 8 != 0 { return; }
+        if tick % interval != 0 { return; }
         let Some(regions) = &self.regions else { return; };
         let mut growth = Vec::new();
         for &coord in regions {
@@ -154,7 +162,7 @@ impl<'a> RealmHabitat<'a> {
             for (i, cell) in region.cells.iter().enumerate() {
                 if cell.forage >= WETLAND_FORAGE_CAP || !wetland_water(*cell)
                     || cell.fertility < 65 || cell.moisture < 80
-                    || (i as u64 + tick / 8) % 3 != 0
+                    || (i as u64 + tick / interval) % 3 != 0
                 {
                     continue;
                 }
@@ -465,5 +473,45 @@ mod tests {
         world.cell_mut(128,128).unwrap().fire = 1;
         assert_eq!(inspect_wetland(&world,128,128), WetlandReport::UnsafeOrFrozen);
         assert_eq!(inspect_wetland(&world,200,200), WetlandReport::Unavailable);
+    }
+
+    #[test]
+    fn freeze_season_stops_real_regrowth_without_erasing_stock() {
+        fn trial(season: Season) -> (u32,u8) {
+            let mut w=inland_pool(90);
+            let regions=wetland_regions(&mut w);
+            w.cell_mut(128,128).unwrap().forage=2;
+            for tick in 1..=72 {
+                w.tick=tick;
+                RealmHabitat::restricted(&mut w,regions.clone()).grow_wetland_forage_for_season(season);
+            }
+            let stock=w.sample_or_cached(128,128).unwrap().forage;
+            let total=(124..=132).flat_map(|x|(124..=132).map(move |y|(x,y)))
+                .map(|(x,y)|u32::from(w.sample_or_cached(x,y).unwrap().forage)).sum();
+            (total,stock)
+        }
+        let (spring,_) = trial(Season::Spring);
+        let (autumn,_) = trial(Season::Autumn);
+        let (winter, kept) = trial(Season::Winter);
+        assert_eq!((winter,kept),(2,2));
+        assert!(spring>autumn && autumn>winter);
+        assert_eq!(trial(Season::LegacyCool),trial(Season::Summer));
+    }
+
+    #[test]
+    fn cold_rim_shoal_feeds_in_summer_not_winter_while_warm_pond_stays_suitable() {
+        let trial=|base,season:Season| {
+            let mut w=inland_pool(90);
+            let regions=wetland_regions(&mut w);
+            let cell=w.cell_mut(128,128).unwrap();
+            cell.temperature=base;
+            cell.forage=3;
+            let mut habitat=RealmHabitat::restricted(&mut w,regions);
+            let result=habitat.feed(SpeciesId::ShoalGlimmer,(128.5,128.5),season.temperature_shift());
+            (result,w.sample_or_cached(128,128).unwrap().forage)
+        };
+        assert_eq!(trial(54,Season::Summer),(5,2));
+        assert_eq!(trial(54,Season::Winter),(0,3));
+        assert_eq!(trial(114,Season::Winter),(5,2));
     }
 }

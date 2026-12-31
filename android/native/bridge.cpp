@@ -65,6 +65,8 @@ DmApotheosisSession* dm_apotheosis_create_accord_scenario();
 DmApotheosisSession* dm_apotheosis_create_wetland_scenario();
 DmApotheosisSession* dm_apotheosis_create_expedition_scenario();
 DmApotheosisSession* dm_apotheosis_create_firebreak_scenario();
+DmApotheosisSession* dm_apotheosis_create_season_scenario();
+std::int32_t dm_apotheosis_season_label(const DmApotheosisSession*, char*, std::int32_t);
 std::int32_t dm_apotheosis_trial_power_v2(DmApotheosisSession*, std::int32_t, std::int32_t);
 void dm_apotheosis_destroy(DmApotheosisSession*);
 std::int32_t dm_apotheosis_step(DmApotheosisSession*);
@@ -1004,6 +1006,7 @@ REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint arche
     else if (scenario == 5) host->session = dm_apotheosis_create_wetland_scenario();
     else if (scenario == 6) host->session = dm_apotheosis_create_expedition_scenario();
     else if (scenario == 7) host->session = dm_apotheosis_create_firebreak_scenario();
+    else if (scenario == 8) host->session = dm_apotheosis_create_season_scenario();
     else if (scenario == 0) host->session = dm_apotheosis_create_populated(static_cast<std::uint64_t>(seed), size, archetype, land, wildlife, civDensity);
     else return 0;
     return host->session ? to_handle(host.release()) : 0;
@@ -1111,6 +1114,14 @@ REALM_JNI(jboolean, setAutonomousOutposts)(JNIEnv*, jclass, jlong handle, jboole
     auto* host = from_handle<ApotheosisHost>(handle);
     return jbool(host && host->graphics.drawable() &&
         dm_apotheosis_set_autonomous_outposts(host->session, enabled == JNI_TRUE ? 1 : 0) != 0);
+}
+
+REALM_JNI(jstring, realmSeasonLabel)(JNIEnv* env, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host) return nullptr;
+    std::array<char, 96> label{};
+    const auto n = dm_apotheosis_season_label(host->session,label.data(),static_cast<std::int32_t>(label.size()));
+    return n > 0 && static_cast<std::size_t>(n) < label.size() ? env->NewStringUTF(label.data()) : nullptr;
 }
 
 REALM_JNI(jshortArray, riverRushPcm)(JNIEnv* env, jclass) {

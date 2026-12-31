@@ -3,6 +3,7 @@ use demiurge_core::{living_kingdoms::LivingKingdoms, omnisphere::region_cache::R
 use std::collections::BTreeSet;
 
 const MAGIC: &[u8; 4] = b"APH1";
+const SEASON_MAGIC: &[u8; 4] = b"APH2";
 const RESIDENT_CAP: usize = 48;
 
 struct Reader<'a>(&'a [u8]);
@@ -30,13 +31,13 @@ impl ApotheosisSession {
         // separate civilization payload is empty for pre-Kingdoms realms or
         // contains the LivingKingdoms codec's distinct versioned schema.
         let mut runtime = Vec::with_capacity(256 + brain.len() + ecosystem.len());
-        runtime.extend_from_slice(MAGIC);
+        runtime.extend_from_slice(if self.season_offset <= 1 { MAGIC } else { SEASON_MAGIC });
         for f in [self.camera_x, self.camera_y, self.tile_pitch.clamp(24.0, 120.0), self.storm_intensity] {
             runtime.extend_from_slice(&f.to_le_bytes());
         }
         runtime.extend_from_slice(&self.world.seam_transfers.to_le_bytes());
         runtime.extend_from_slice(&[u8::from(self.day_night_enabled), u8::from(self.eclipse_active),
-            u8::from(self.snow_mode), self.season_offset as u8,
+            u8::from(self.snow_mode), self.season_offset,
             self.hud.selected_power as u8, self.hud.brush as u8, self.hud.intensity as u8]);
         let mut resident: Vec<_> = self.world.cache.iter_resident().collect();
         resident.sort_by_key(|(_, region)| region.last_access_seq);
@@ -60,7 +61,11 @@ impl ApotheosisSession {
     pub fn restore(bytes: &[u8], painterly: bool) -> Option<Self> {
         let (mut world, civ, runtime) = OmnisphereWorld::import_dme5(bytes, RESIDENT_CAP).ok()?;
         let mut r = Reader(&runtime);
-        if r.take(4)? != MAGIC { return None; }
+        let four_seasons = match r.take(4)? {
+            b"APH1" => false,
+            b"APH2" => true,
+            _ => return None,
+        };
         let (camera_x, camera_y, tile_pitch, storm_intensity) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
         let camera_bounds = 0.5..=(f32::from(world.side()) - 0.5);
         if !camera_bounds.contains(&camera_x) || !camera_bounds.contains(&camera_y) ||
@@ -72,7 +77,10 @@ impl ApotheosisSession {
         let day_night_enabled = boolean(r.u8()?)?;
         let eclipse_active = boolean(r.u8()?)?;
         let snow_mode = boolean(r.u8()?)?;
-        let season_offset = u64::from(boolean(r.u8()?)?);
+        let season_offset = r.u8()?;
+        if (!four_seasons && season_offset > 1) || (four_seasons && !(2..=5).contains(&season_offset)) {
+            return None;
+        }
         let selected_power = PowerId::from_u8(r.u8()?)?;
         let brush_id = r.u8()?;
         let brush = BrushSize::ALL.into_iter().find(|b| *b as u8 == brush_id)?;
