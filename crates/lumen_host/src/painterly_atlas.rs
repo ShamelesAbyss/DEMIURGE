@@ -43,10 +43,12 @@ pub enum PainterlySprite {
     CanopyStag = 29,
     DuskProwler = 30,
     Villagers = 31,
+    AetherLanternYoung = 32,
+    AetherLanternMature = 33,
 }
 
 impl PainterlySprite {
-    pub const COUNT: usize = 32;
+    pub const COUNT: usize = 34;
     pub const ALL: [Self; Self::COUNT] = [
         Self::WalledCitadel,
         Self::CliffCastle,
@@ -80,6 +82,8 @@ impl PainterlySprite {
         Self::CanopyStag,
         Self::DuskProwler,
         Self::Villagers,
+        Self::AetherLanternYoung,
+        Self::AetherLanternMature,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -116,6 +120,8 @@ impl PainterlySprite {
             Self::CanopyStag => "canopy_stag",
             Self::DuskProwler => "dusk_prowler",
             Self::Villagers => "villagers",
+            Self::AetherLanternYoung => "aether_lantern_young",
+            Self::AetherLanternMature => "aether_lantern_mature",
         }
     }
 
@@ -154,6 +160,8 @@ impl PainterlySprite {
             Self::CanopyStag => [0.129395, 0.877930, 0.245117, 0.997070],
             Self::DuskProwler => [0.252930, 0.898438, 0.372070, 0.976074],
             Self::Villagers => [0.377930, 0.892578, 0.497070, 0.981934],
+            Self::AetherLanternYoung => lantern_uv(1024.0),
+            Self::AetherLanternMature => lantern_uv(1152.0),
         }
     }
 
@@ -191,8 +199,14 @@ impl PainterlySprite {
             Self::CanopyStag => 0.9713,
             Self::DuskProwler => 1.5346,
             Self::Villagers => 1.3333,
+            Self::AetherLanternYoung | Self::AetherLanternMature => 1.0,
         }
     }
+}
+
+// The host-only forge packs the 124px sprite with a 2px gutter.
+const fn lantern_uv(x: f32) -> [f32; 4] {
+    [(x + 2.0) / 2048.0, 1794.0 / 2048.0, (x + 126.0) / 2048.0, 1918.0 / 2048.0]
 }
 
 /// Map legacy procedural `DioramaPiece` IDs to their painterly HD equivalents.

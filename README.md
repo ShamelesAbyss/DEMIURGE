@@ -13,6 +13,19 @@ An original god sandbox for Android, built in Rust and rendered natively in Vulk
   <a href="docs/media/branding/apotheosis-banner.jpg">Still banner</a>
 </p>
 
+## Next build: PROMETHEUS Worldseed
+
+The signed Apotheosis release below still uses AION. Build 49 moves the Rust
+runtime and Android Vulkan build to [EIDOLITH v0.7.0 PROMETHEUS](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.7.0).
+
+- **Lantern Caps** appear in the Aether Grove. Drier sites show low young caps;
+  moist, fertile ground brings out tall layered caps. Flooding or fire clears
+  the silhouette from the live scene. The variation follows existing world
+  state and needs no save migration.
+- **Worldseed** is the original adaptive Android icon: jade land above an
+  ember core in a bronze ring.
+- [Engine integration and build evidence](docs/PROMETHEUS_WORLDSEED.md).
+
 ## Apotheosis · The Ascension of Worlds
 
 Start with a seed. Cut a river through a valley, call rain, bring in wildlife, or watch fire redraw the edge of a forest. Apotheosis gives that experiment its own playable Android realm, built around painterly terrain and sprites placed from live world state rather than a fixed illustration.

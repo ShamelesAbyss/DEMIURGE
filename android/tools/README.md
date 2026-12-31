@@ -43,8 +43,8 @@ are the compiled forms of its upstream GLSL 450 shaders; the build uses
 them directly at the pinned revision and does not compile shaders on the
 phone. The build checks that both exact upstream shader modules are
 embedded in the linked Android library before publishing its local output.
-No pre-made texture, image or font is packaged. The terrain atlas
-is synthesized in Rust at runtime. EIDOLITH's Apache 2.0 license and source
+The APK ships curated Apotheosis terrain and sprite atlases plus the custom
+adaptive launcher emblem. PROMETHEUS sprites are baked offline. EIDOLITH's Apache 2.0 license and source
 revision are recorded as APK `META-INF` entries.
 
 Native code is built as one ARM64 library with 16 KiB ELF segment
