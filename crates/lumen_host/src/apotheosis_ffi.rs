@@ -122,7 +122,13 @@ impl ApotheosisSession {
         let start = std::time::Instant::now();
         self.kingdoms.refresh_residency(&mut self.world);
         let wildlife_regions = self.schedule_wildlife_regions();
-        let _ = self.world.step_tick(Some(&mut self.engine));
+        let _ = if matches!(self.world.settings.name.as_str(), "River Crossing QA" | "Flood Refuge") {
+            // These two existing QA saves are controlled route/migration
+            // experiments. Keep their terrain fixture behavior intact.
+            self.world.step_tick(Some(&mut self.engine))
+        } else {
+            self.world.step_tick_with_inland_flow(Some(&mut self.engine))
+        };
         let season_shift = ((self.world.tick / 120 + self.season_offset) % 2) as i16 * 12 - 6;
         let forage_used = {
             let mut habitat = RealmHabitat::restricted(&mut self.world, wildlife_regions);
@@ -309,12 +315,14 @@ impl ApotheosisSession {
                 let (wx, wy) = (start_x + c * stride + stride / 2, start_y + r * stride + stride / 2);
                 if let Some(cell) = self.world.sample_or_cached(wx as u16, wy as u16) {
                     let i = r * cols + c;
+                    let thin_runoff = stride == 1 && cell.modified && (5..=15).contains(&cell.water)
+                        && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake);
                     let visual_biome = if cell.biome == BiomeKind::Shallows
-                        && cell.water <= u16::from(demiurge_core::WADE_MAX)
+                        && (cell.water <= u16::from(demiurge_core::WADE_MAX) || thin_runoff)
                     {
                         // A drained river bed should not keep drawing waves.
                         BiomeKind::Beach
-                    } else if cell.water > u16::from(demiurge_core::WADE_MAX) && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake) {
+                    } else if !thin_runoff && cell.water > u16::from(demiurge_core::WADE_MAX) && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake) {
                         BiomeKind::Shallows
                     } else {
                         cell.biome
@@ -323,7 +331,7 @@ impl ApotheosisSession {
                     heads[i] = i32::from(cell.elevation) + i32::from(cell.water / 4);
                     elevation[i] = cell.elevation;
                     protected[i] = cell.fire > 0 || cell.lava > 0 || cell.magic > 120;
-                    water[i] = if cell.lava != 0 { 0 } else { match visual_biome {
+                    water[i] = if cell.lava != 0 { 0 } else if thin_runoff { 4 } else { match visual_biome {
                         BiomeKind::DeepOcean => 2,
                         BiomeKind::Shallows if cell.biome == BiomeKind::Shallows => 1,
                         BiomeKind::Shallows => 3,
@@ -655,9 +663,24 @@ pub extern "C" fn dm_apotheosis_create_refuge_scenario() -> *mut ApotheosisSessi
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_watercourse_scenario() -> *mut ApotheosisSession {
+    use demiurge_core::living_kingdoms::watercourse_scenario as scenario;
+    let Ok(world) = scenario::build() else { return ptr::null_mut(); };
+    let Ok(mut session) = ApotheosisSession::new(world.settings.clone()) else { return ptr::null_mut(); };
+    session.world = world;
+    session.set_camera(scenario::CAMERA.0, scenario::CAMERA.1, 46.0);
+    Box::into_raw(Box::new(session))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession, flood: i32, refuge: i32) -> i32 {
-    use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE};
-    let tile = if refuge != 0 { PRESSURE } else { CROSSING };
+    unsafe { dm_apotheosis_trial_power_v2(ptr_s, flood, if refuge != 0 { 2 } else { 1 }) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_trial_power_v2(ptr_s: *mut ApotheosisSession, flood: i32, trial: i32) -> i32 {
+    use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE, watercourse_scenario::SOURCE};
+    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, _ => return 0 };
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
     let old = (s.hud.selected_power, s.hud.brush, s.hud.intensity);
     s.hud.selected_power = if flood != 0 { PowerId::Flood } else { PowerId::Drought };
@@ -1086,6 +1109,31 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn watercourse_buttons_drive_downhill_water_across_the_seam_and_survive_reopen() {
+        use demiurge_core::living_kingdoms::watercourse_scenario::{SOURCE, BASIN};
+        let raw = dm_apotheosis_create_watercourse_scenario();
+        assert!(!raw.is_null());
+        let mut s = unsafe { Box::from_raw(raw) };
+        let tile = |s: &ApotheosisSession, x: u16| s.world.sample_or_cached(x, SOURCE.1).unwrap().water;
+        let across = (SOURCE.0 / 32 + 1) * 32;
+        assert_eq!(tile(&s, SOURCE.0), 0);
+        assert_eq!(tile(&s, across), 0);
+        assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut *s, 1, 3) }, 1);
+        assert!(tile(&s, SOURCE.0) > 0);
+        assert_eq!(s.world.tick, 0);
+        for _ in 0..6 { s.step_tick(); }
+        let save = s.snapshot().unwrap();
+        let mut reopened = ApotheosisSession::restore(&save, false).unwrap();
+        for _ in 0..20 {
+            s.step_tick();
+            reopened.step_tick();
+            for x in SOURCE.0..=BASIN.0 { assert_eq!(tile(&s, x), tile(&reopened, x)); }
+        }
+        assert!(tile(&s, across) > 0 || tile(&s, BASIN.0) > 0);
+        assert_eq!(s.snapshot(), reopened.snapshot());
     }
 
     #[test]

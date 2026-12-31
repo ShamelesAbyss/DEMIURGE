@@ -30,6 +30,14 @@ pub struct SeamFlux {
 /// Propagate water pressure and active fire across adjacent resident regions
 /// in a deterministic double-buffered pass (iteration order independent).
 pub fn step_cross_region_seams(cache: &mut RegionCache, regions_per_side: u16) -> u64 {
+    step_seams(cache, regions_per_side, true)
+}
+
+pub(super) fn step_cross_region_fire(cache: &mut RegionCache, regions_per_side: u16) -> u64 {
+    step_seams(cache, regions_per_side, false)
+}
+
+fn step_seams(cache: &mut RegionCache, regions_per_side: u16, water: bool) -> u64 {
     let coords: Vec<RegionCoord> = cache.resident_coords().copied().collect();
     let mut fluxes: Vec<SeamFlux> = Vec::new();
     let mut outflows: BTreeMap<(RegionCoord, usize), u16> = BTreeMap::new();
@@ -55,7 +63,7 @@ pub fn step_cross_region_seams(cache: &mut RegionCache, regions_per_side: u16) -
                 let src_surf = i32::from(src_c.elevation) + i32::from(src_c.water / 4);
                 let dst_surf = i32::from(dst_c.elevation) + i32::from(dst_c.water / 4);
                 let mut water_delta = 0u16;
-                if src_c.water > 4 && src_surf > dst_surf + 2 {
+                if water && src_c.water > 4 && src_surf > dst_surf + 2 {
                     let flow = ((src_surf - dst_surf) / 2).min(src_c.water as i32 / 4).max(1) as u16;
                     water_delta = flow;
                     *outflows.entry((*coord, s_idx)).or_insert(0) += flow;

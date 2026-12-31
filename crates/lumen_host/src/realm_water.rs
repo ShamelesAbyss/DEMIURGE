@@ -22,7 +22,7 @@ fn append(rect: [f32; 4], rgb: [f32; 3], alpha: f32, floats: &mut Vec<f32>, flag
     flags.push(0);
 }
 
-fn wet(c: u8) -> bool { matches!(c, 1..=3) }
+fn wet(c: u8) -> bool { matches!(c, 1..=4) }
 
 fn current(
     mask: &[u8], heads: &[i32], cols: usize, rows: usize, x: usize, y: usize,
@@ -51,7 +51,7 @@ fn coast(mask: &[u8], cols: usize, rows: usize, x: usize, y: usize, edge: usize)
 }
 
 /// Appends viewport-bounded, water-only current streaks and shore wash.
-/// Mask: 0 = dry, 1 = shallows, 2 = open water, 3 = stream/river.
+/// Mask: 0 = dry, 1 = shallows, 2 = open water, 3 = stream/river, 4 = thin runoff.
 /// Heads are row-major hydraulic surface heights, read only for visual flow direction.
 /// Missing neighbors are unknown, not dry (pass a halo for full edge coverage).
 /// `phase` is presentation time in seconds, and `world_cell` is the tile at `origin`.
@@ -95,6 +95,7 @@ pub(crate) fn emit_realm_water(
     'shore: for (i, &class) in mask.iter().enumerate() {
         if !wet(class) { continue; }
         let (x, y) = (i % cols, i / cols);
+        if class == 4 { continue; } // A wet film does not form a breaking wave.
         for edge in 0..4 {
             if flags.len() - first == 200 { break 'shore; }
             if !coast(mask, cols, rows, x, y, edge) { continue; }
@@ -130,12 +131,19 @@ pub(crate) fn emit_realm_water(
         let (x, y) = (i % cols, i / cols);
         let (wx, wy) = (world_cell[0] + x, world_cell[1] + y);
         let h = hash(wx, wy);
-        if h.rotate_left(13) % flow_divisor != 0 { continue; }
-        let (dir, slope) = if class == 3 { current(mask, heads, cols, rows, x, y) } else { ([0.96, 0.28], 0.0) };
+        if class == 4 && cell_px >= 10.0 && flags.len() - first < MAX_WATER_QUADS {
+            // Let the ground texture remain visible. Clear separation from a
+            // full-depth blue tile matters at the advancing edge of a flood.
+            append(rect(x, y, 0.05, 0.05, 0.95, 0.95), [0.25, 0.46, 0.49],
+                0.21 * ambient, floats, flags);
+        }
+        let divisor = if class >= 3 { flow_divisor.min(4) } else { flow_divisor };
+        if h.rotate_left(13) % divisor != 0 { continue; }
+        let (dir, slope) = if class >= 3 { current(mask, heads, cols, rows, x, y) } else { ([0.96, 0.28], 0.0) };
         let wave = (wx as f32 * 0.25 + wy as f32 * 0.12 - phase * (TAU / 120.0 * 23.0)).sin();
         let jitter = ((h >> 21) & 255) as f32 / 255.0;
-        let cycles = if class == 3 && slope > 0.0 { 17.0 + (slope / 3.0).round().min(18.0) }
-            else if class == 3 { 6.0 } else { 11.0 };
+        let cycles = if class >= 3 && slope > 0.0 { 17.0 + (slope / 3.0).round().min(18.0) }
+            else if class >= 3 { 6.0 } else { 11.0 };
         let t = (jitter + phase * (cycles / 120.0)).rem_euclid(1.0);
         let fade = (4.0 * t * (1.0 - t)).powi(2);
         let along = (t - 0.5) * 0.49;
@@ -144,7 +152,8 @@ pub(crate) fn emit_realm_water(
         let v = 0.5 + dir[1] * along + dir[0] * lateral;
         let length = 0.23 + 0.11 * (0.5 + 0.5 * wave);
         let width = if class == 2 { 0.044 } else { 0.07 };
-        let alpha = fade * (0.18 + 0.10 * (0.5 + 0.5 * wave)) * ambient;
+        let alpha = fade * (0.18 + 0.10 * (0.5 + 0.5 * wave)) * ambient
+            * if class == 4 { 0.55 } else { 1.0 };
         if alpha < 0.018 { continue; }
         let rgb: [f32; 3] = match class {
             1 => [0.48, 0.89, 0.83],
@@ -193,6 +202,14 @@ mod tests {
             &mut flags,
         );
         (floats, flags)
+    }
+
+    #[test]
+    fn thin_runoff_keeps_ground_visible_without_breaking_waves() {
+        let (data, _) = render(&[4, 0], 2, 1, [0; 2], 0.0);
+        let film = data.chunks_exact(16).find(|q| q[8] == 0.25).unwrap();
+        assert!(film[0] > 0.0 && film[2] < 24.0 && film[11] < 0.25);
+        assert!(data.chunks_exact(16).all(|q| q[8] != 0.66 && q[2] <= 24.0));
     }
 
     #[test]

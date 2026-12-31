@@ -183,4 +183,40 @@ mod tests {
         assert!(world.cache.get(coord).is_none());
         assert!(!world.cache.archived_dirty.contains_key(&coord));
     }
+    #[test]
+    fn river_release_follows_live_depth_after_cold_reopen_without_streaming_tile() {
+        let (mut world, mut fauna) = fixture();
+        // Tiny seed 4507, existing unedited freshwater rather than a made-up pool.
+        let (x, y) = (32, 44);
+        let sample = sample_tile(&world.settings, x, y);
+        assert!(sample.river_flow >= 120 && !sample.biome.is_water());
+        let coord = RegionCoord::from_tile(x, y);
+        assert!(world.cache.get(coord).is_none());
+        let before = fauna.encode_checkpoint();
+        assert!(place_wildlife(&world, &mut fauna, SpeciesId::CanopyStag, x, y)
+            .contains("dry release site"));
+        assert!(place_wildlife(&world, &mut fauna, SpeciesId::AbyssLeviathan, x, y)
+            .contains("deep water"));
+        assert_eq!(fauna.encode_checkpoint(), before);
+        assert!(place_wildlife(&world, &mut fauna, SpeciesId::ShoalGlimmer, x, y)
+            .starts_with("Spawned Shoal Glimmer"));
+        assert!(world.cache.get(coord).is_none());
+
+        let live = world.cell_mut(x, y).unwrap();
+        assert_eq!(live.water, 100);
+        live.water = u16::from(WADE_MAX);
+        let payload = world.export_dme5(vec![], vec![]).unwrap();
+        let reopened = OmnisphereWorld::import_dme5(&payload, 48).unwrap().0;
+        assert!(reopened.cache.get(coord).is_none());
+        assert!(reopened.cache.archived_dirty.contains_key(&coord));
+
+        let before = fauna.encode_checkpoint();
+        assert!(place_wildlife(&reopened, &mut fauna, SpeciesId::ShoalGlimmer, x, y)
+            .contains("unfrozen swimmable water"));
+        assert_eq!(fauna.encode_checkpoint(), before);
+        assert!(place_wildlife(&reopened, &mut fauna, SpeciesId::CanopyStag, x, y)
+            .starts_with("Spawned Canopy Stag"));
+        assert_eq!(fauna.creatures.len(), 2);
+        assert!(reopened.cache.get(coord).is_none());
+    }
 }

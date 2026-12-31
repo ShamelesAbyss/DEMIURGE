@@ -8,6 +8,7 @@
 //! - Multi-resolution `CHRONOS` regional tick frequencies.
 //! - Chunked `DME5` persistence with CRC-32 validation & lossless `DME1..DME4` migration.
 
+mod inland_flow;
 pub mod persistence;
 pub mod region_cache;
 pub mod seam_physics;
@@ -16,7 +17,7 @@ use crate::cosmogenesis::{BiomeKind, WorldGenSettings};
 use crate::engine_bridge::{ChunkCoord, TitanheartRuntime, fnv1a_mix};
 use persistence::{Dme5Bundle, PersistenceError, decode_dme5_bundle, encode_dme5_bundle, encode_region_chunk};
 use region_cache::{REGION_SIDE, RegionCache, RegionCell, RegionCoord, RegionMacroSummary};
-use seam_physics::step_cross_region_seams;
+use seam_physics::{step_cross_region_fire, step_cross_region_seams};
 
 /// Sparse persistent world spanning `256×256` to `8192×8192` without dense allocation.
 pub struct OmnisphereWorld {
@@ -123,11 +124,21 @@ impl OmnisphereWorld {
     /// Advance local environmental physics inside hot regions plus cross-region seams.
     /// Distant non-resident regions advance cheaply via their macro summary.
     pub fn step_tick(&mut self, engine: Option<&mut TitanheartRuntime>) -> u64 {
+        self.step_tick_mode(engine, false)
+    }
+
+    /// Advance Living Kingdoms with conservative interior and seam water flow.
+    /// Historical callers retain their prior present and save semantics.
+    pub fn step_tick_with_inland_flow(&mut self, engine: Option<&mut TitanheartRuntime>) -> u64 {
+        self.step_tick_mode(engine, true)
+    }
+
+    fn step_tick_mode(&mut self, engine: Option<&mut TitanheartRuntime>, inland: bool) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let max_r = self.regions_per_side();
 
-        // Update resident regions (intra-region water, fire, ash, vegetation regen)
+        // Update fire, ash, and vegetation on resident terrain.
         let coords: Vec<RegionCoord> = self.cache.resident_coords().copied().collect();
         let mut active_updates: u64 = 0;
         for coord in &coords {
@@ -158,14 +169,29 @@ impl OmnisphereWorld {
                         active_updates += 1;
                     }
                 }
-                reg.refresh_summary(tick);
-                let summary = reg.summary;
-                self.cache.summaries.insert(*coord, summary);
+                if !inland {
+                    reg.refresh_summary(tick);
+                    let summary = reg.summary;
+                    self.cache.summaries.insert(*coord, summary);
+                }
             }
         }
 
-        // Cross-region seam transfers (water & fire)
-        let seams = step_cross_region_seams(&mut self.cache, max_r);
+        let seams = if inland {
+            let flux = inland_flow::step(&mut self.cache, &self.settings, tick);
+            let fire = step_cross_region_fire(&mut self.cache, max_r);
+            active_updates += flux.transfers - flux.seam_transfers;
+            for coord in &coords {
+                if let Some(region) = self.cache.get_mut_if_resident(*coord) {
+                    region.refresh_summary(tick);
+                    let summary = region.summary;
+                    self.cache.summaries.insert(*coord, summary);
+                }
+            }
+            flux.seam_transfers + fire
+        } else {
+            step_cross_region_seams(&mut self.cache, max_r)
+        };
         self.seam_transfers = self.seam_transfers.saturating_add(seams);
 
         // Optional CHRONOS multi-resolution tick sync

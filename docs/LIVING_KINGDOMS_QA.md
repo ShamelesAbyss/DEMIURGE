@@ -119,3 +119,22 @@ then save and reopen to verify the same population survives the round trip.
 Abyss Leviathan requires deep water and uses a distinct serpentine swim cycle.
 The same placement menu provides land, bird and mystic species with their own
 habitat checks. Device visual and performance validation remain open.
+
+## Watercourse (build 57)
+
+Choose **Living Kingdoms → Watercourse · Test sandbox**. This separate save
+opens on a dry downhill channel. Tap **Release spring** once, then tap **Step**
+repeatedly. The button places one ordinary Flood Surge pulse at (123,128);
+it is not an infinite water source. Watch the pulse move east across the
+region edge at x=128 toward the lower basin at (133,128). Use Inspect to
+compare tile water values. The thinnest runoff keeps the ground texture
+visible; higher water deepens to a stream. **Drain source** only removes water
+from the starting tile and does not teleport downstream water away.
+
+Save partway, go Home, reopen the Watercourse sandbox and continue stepping.
+The equivalent host path verifies exact DME5 replay, destination capacity and
+conservation (excluding explicit sources/sinks such as powers and fire).
+Marine reservoirs and unloaded chunks are closed boundaries in this first
+inland pass. Background ocean graphics are presentation-only. River Crossing
+and Flood Refuge retain their earlier fixture rules. On a physical Fold,
+record device visuals separately; package checks are not GPU/FPS validation.
