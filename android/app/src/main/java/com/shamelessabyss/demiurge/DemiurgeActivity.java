@@ -488,7 +488,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         Button realm = new Button(this);
         realm.setText("Apotheosis");
         realm.setContentDescription("Open a separate painterly Apotheosis world");
-        realm.setOnClickListener(ignored -> startActivity(new Intent(this, ApotheosisActivity.class)));
+        realm.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override public void onClick(android.view.View ignored) {
+                startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class));
+            }
+        });
         fileButtons.addView(realm, new LinearLayout.LayoutParams(0, -1, 1f));
         fileButtons.addView(worlds, new LinearLayout.LayoutParams(0, -1, 1f));
         fileButtons.addView(inspect, new LinearLayout.LayoutParams(0, -1, 1f));
@@ -1010,8 +1014,11 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                             default: break;
                         }
                     }
-                }).setNeutralButton("Apotheosis", (dialog, which) ->
-                        startActivity(new Intent(this, ApotheosisActivity.class)))
+                }).setNeutralButton("Apotheosis", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                        startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class));
+                    }
+                })
                 .setNegativeButton(android.R.string.cancel, null).show();
     }
 

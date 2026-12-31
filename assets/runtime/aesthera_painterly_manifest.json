@@ -8,7 +8,7 @@
     512,
     512
   ],
-  "sprite_count": 32,
+  "sprite_count": 34,
   "sprites": {
     "walled_citadel": {
       "x": 512,
@@ -521,6 +521,66 @@
         0.49707,
         0.981934
       ]
+    },
+    "aether_lantern_young": {
+      "x": 1024,
+      "y": 1792,
+      "slot": 128,
+      "px": 1026,
+      "py": 1794,
+      "pw": 124,
+      "ph": 124,
+      "aspect": 1.0,
+      "uv": [
+        0.5009765625,
+        0.8759765625,
+        0.5615234375,
+        0.9365234375
+      ],
+      "generator": "EIDOLITH PROMETHEUS FLORA + MORPHOS + ICONOGRAPH",
+      "spec": {
+        "schema": "daedalus.forest.v1",
+        "generator": "prometheus-0.7.0",
+        "species": "ABYSSAL MYCELIUM",
+        "seed": 5719,
+        "age": 0.47,
+        "moisture": 0.57,
+        "light": 0.72,
+        "nutrients": 0.65,
+        "sprite_size": 124,
+        "palette": "Sanctuary",
+        "spec_sha256": "16b83a041510b3238d0fc6501e920608456e10fab4dccfdc83139b4f9ad7f32d"
+      }
+    },
+    "aether_lantern_mature": {
+      "x": 1152,
+      "y": 1792,
+      "slot": 128,
+      "px": 1154,
+      "py": 1794,
+      "pw": 124,
+      "ph": 124,
+      "aspect": 1.0,
+      "uv": [
+        0.5634765625,
+        0.8759765625,
+        0.6240234375,
+        0.9365234375
+      ],
+      "generator": "EIDOLITH PROMETHEUS FLORA + MORPHOS + ICONOGRAPH",
+      "spec": {
+        "schema": "daedalus.forest.v1",
+        "generator": "prometheus-0.7.0",
+        "species": "ABYSSAL MYCELIUM",
+        "seed": 9113,
+        "age": 0.9,
+        "moisture": 0.86,
+        "light": 0.72,
+        "nutrients": 0.81,
+        "sprite_size": 124,
+        "palette": "Sanctuary",
+        "spec_sha256": "242979bb6729cb5b75e5d766d9a75829753c96729329d222e67a87c2528ec98a"
+      }
     }
   }
 }

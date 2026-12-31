@@ -1,3 +1,3 @@
 [workspace]
-members = ["core", "crates/lumen_host"]
+members = ["core", "crates/lumen_host", "tools/prometheus-forge"]
 resolver = "3"

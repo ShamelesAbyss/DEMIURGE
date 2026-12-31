@@ -27,7 +27,7 @@ pub use snapshot::SnapshotError;
 
 pub const WADE_MAX: u8 = 4;
 pub const MAX_WATER: u8 = 120;
-pub const ENGINE_REVISION: &str = "2fd856309ec4ab59da8cbd4d62896404790d1c62";
+pub const ENGINE_REVISION: &str = "6851ad796e3737eb67159230f6e91e65a071a9bf";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {

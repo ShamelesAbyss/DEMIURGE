@@ -1,0 +1,4 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/demiurge_icon_void" />
+    <foreground android:drawable="@drawable/demiurge_world_seed" />
+</adaptive-icon>

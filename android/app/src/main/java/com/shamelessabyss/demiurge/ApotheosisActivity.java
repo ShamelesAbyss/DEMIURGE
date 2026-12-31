@@ -2,6 +2,7 @@ package com.shamelessabyss.demiurge;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -15,6 +16,7 @@ import android.view.ScaleGestureDetector;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -70,9 +72,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private int width, height, brush = 5, powerIndex = 5;
     private boolean resumed, started, attached, proven, dirty, running, multiTouch, castReady;
     private boolean drawPosted;
-    private final Runnable drawFrame = () -> {
-        drawPosted = false;
-        dispatchFrame();
+    private final Runnable drawFrame = new Runnable() {
+        @Override public void run() {
+            drawPosted = false;
+            dispatchFrame();
+        }
     };
 
     private final Runnable tick = new Runnable() {
@@ -101,7 +105,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
         Button back = new Button(this);
         back.setText("Pantheon");
-        back.setOnClickListener(v -> finish());
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        });
         heading.addView(back);
         status = new TextView(this);
         status.setTextSize(15f);
@@ -120,17 +126,27 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         root.addView(surface, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         LinearLayout actions = new LinearLayout(this);
-        powerButton = button(actions, "Powers", this::showPowers);
-        runButton = button(actions, "Play", this::togglePlaying);
-        stepButton = button(actions, "Step", () -> {
-            if (ready() && !running && ApotheosisBridge.stepSession(session)) {
-                dirty = true;
-                requestDraw();
+        powerButton = button(actions, "Powers", new Runnable() {
+            @Override public void run() { showPowers(); }
+        });
+        runButton = button(actions, "Play", new Runnable() {
+            @Override public void run() { togglePlaying(); }
+        });
+        stepButton = button(actions, "Step", new Runnable() {
+            @Override public void run() {
+                if (ready() && !running && ApotheosisBridge.stepSession(session)) {
+                    dirty = true;
+                    requestDraw();
+                }
             }
         });
-        toolsButton = button(actions, "Brush", this::showBrushes);
-        saveButton = button(actions, "Save", () -> {
-            if (saveWorld()) message("Apotheosis realm saved.");
+        toolsButton = button(actions, "Brush", new Runnable() {
+            @Override public void run() { showBrushes(); }
+        });
+        saveButton = button(actions, "Save", new Runnable() {
+            @Override public void run() {
+                if (saveWorld()) message("Apotheosis realm saved.");
+            }
         });
         root.addView(actions);
         updateControls();
@@ -141,7 +157,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             byte[] payload = readWorld();
             if (payload == null) {
                 SovereignMenus.showCosmogenesisDialog(this,
-                        (seed, size, archetype) -> openRealm(seed, size, archetype, null));
+                        new SovereignMenus.OnCreateWorld() {
+                            @Override public void create(long seed, int size, int archetype) {
+                                openRealm(seed, size, archetype, null);
+                            }
+                        });
             } else {
                 // The validated DME5 header replaces the placeholder seed and settings.
                 openRealm(0L, 0, 0, payload);
@@ -156,7 +176,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         Button result = new Button(this);
         result.setText(label);
         result.setTextSize(12f);
-        result.setOnClickListener(v -> action.run());
+        result.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) { action.run(); }
+        });
         row.addView(result, new LinearLayout.LayoutParams(0, -2, 1f));
         return result;
     }
@@ -226,23 +248,27 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     private void showPowers() {
         new AlertDialog.Builder(this).setTitle("God powers")
-                .setSingleChoiceItems(POWER_NAMES, powerIndex, (dialog, which) -> {
-                    if (ApotheosisBridge.selectPower(session, POWER_IDS[which], brush, 1)) {
-                        powerIndex = which;
-                        selectedPowerStatus();
-                        requestDraw();
+                .setSingleChoiceItems(POWER_NAMES, powerIndex, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (ApotheosisBridge.selectPower(session, POWER_IDS[which], brush, 1)) {
+                            powerIndex = which;
+                            selectedPowerStatus();
+                            requestDraw();
+                        }
+                        dialog.dismiss();
                     }
-                    dialog.dismiss();
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void showBrushes() {
         String[] labels = {"1×1", "3×3", "5×5", "9×9", "15×15"};
-        new AlertDialog.Builder(this).setTitle("Brush size").setItems(labels, (dialog, which) -> {
-            if (ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], BRUSHES[which], 1)) {
-                brush = BRUSHES[which];
-                selectedPowerStatus();
-                requestDraw();
+        new AlertDialog.Builder(this).setTitle("Brush size").setItems(labels, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface dialog, int which) {
+                if (ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], BRUSHES[which], 1)) {
+                    brush = BRUSHES[which];
+                    selectedPowerStatus();
+                    requestDraw();
+                }
             }
         }).setNegativeButton(android.R.string.cancel, null).show();
     }
@@ -273,24 +299,26 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 return true;
             }
         });
-        surface.setOnTouchListener((v, e) -> {
-            int action = e.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                multiTouch = false;
-                castReady = ready();
+        surface.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                int action = e.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    multiTouch = false;
+                    castReady = ready();
+                }
+                if (e.getPointerCount() > 1 && !multiTouch) {
+                    multiTouch = true;
+                    castReady = false;
+                    MotionEvent cancel = MotionEvent.obtain(e);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    gestures.onTouchEvent(cancel);
+                    cancel.recycle();
+                }
+                scaling.onTouchEvent(e);
+                if (!multiTouch) gestures.onTouchEvent(e);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) castReady = false;
+                return true;
             }
-            if (e.getPointerCount() > 1 && !multiTouch) {
-                multiTouch = true;
-                castReady = false;
-                MotionEvent cancel = MotionEvent.obtain(e);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                gestures.onTouchEvent(cancel);
-                cancel.recycle();
-            }
-            scaling.onTouchEvent(e);
-            if (!multiTouch) gestures.onTouchEvent(e);
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) castReady = false;
-            return true;
         });
     }
 

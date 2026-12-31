@@ -1,8 +1,8 @@
-//! TITANHEART — Production EIDOLITH v0.6.0 AION Engine Bridge.
+//! TITANHEART — Production EIDOLITH v0.7.0 PROMETHEUS Engine Bridge.
 //!
 //! Unifies DEMIURGE's simulation, scheduling, residency, hydrology/physics,
 //! adaptive performance governor, observability, and acoustic primitives
-//! directly on top of the pinned `eidolith` v0.6.0 AION crate (`2fd856309e`).
+//! directly on top of the pinned `eidolith` v0.7.0 PROMETHEUS crate (`6851ad796e`).
 //!
 //! Hard guarantees:
 //! - Deterministic single-owner execution; zero unsafe code.
@@ -47,9 +47,9 @@ pub use eidolith::oracle::{
 };
 pub use eidolith::velocity::ThermalState;
 
-/// Exact pinned EIDOLITH v0.6.0 AION commit SHA.
-pub const AION_ENGINE_REV: &str = "2fd856309ec4ab59da8cbd4d62896404790d1c62";
-pub const AION_ENGINE_LABEL: &str = "EIDOLITH v0.6.0 AION";
+/// Runtime release identity; NEXUS continues reporting its compatible 0.6 protocol.
+pub const ENGINE_RELEASE_REV: &str = crate::ENGINE_REVISION;
+pub const ENGINE_RELEASE_LABEL: &str = "EIDOLITH v0.7.0 PROMETHEUS";
 
 /// Select optimal deterministic worker count given active region/agent load.
 /// Per AION known limitation, tiny grids perform faster on 1 worker due to barrier cost.
@@ -353,7 +353,7 @@ impl OracleTelemetryBridge {
             workers,
             aegis_profile,
             capability_mask: CAP_ALL_AION,
-            git_sha: AION_ENGINE_REV,
+            git_sha: ENGINE_RELEASE_REV,
             hardware_class,
         };
         self.profiler

@@ -258,7 +258,7 @@ impl ApotheosisSession {
                     } else {
                         visual_biome.base_atlas_id() as u8
                     };
-                    if self.painterly && cell.fire == 0 && cell.lava == 0 {
+                    if self.painterly && cell.fire == 0 && cell.lava == 0 && cell.ash < 45 {
                         let mut rng = demiurge_core::engine_bridge::DeterministicRng::new(
                             self.world.settings.seed ^ ((wx as u64) << 32) ^ wy as u64);
                         let n = rng.next_bounded(100);
@@ -271,6 +271,15 @@ impl ApotheosisSession {
                             BiomeKind::RockyFoothills if n < 10 => Some((PainterlySprite::AlpineSpruce, 1.5)),
                             BiomeKind::FlowerMeadow if n < 19 => Some((PainterlySprite::MeadowFlowers, 0.7)),
                             BiomeKind::Grassland if n < 3 => Some((PainterlySprite::MeadowFlowers, 0.6)),
+                            BiomeKind::AetherGrove if n < 15 && cell.water <= 5 && cell.moisture >= 105 => {
+                                // The same persistent site sprouts taller under sustained moisture
+                                // and fertility; a flood or fire hides it without inventing save data.
+                                if cell.moisture >= 172 && cell.fertility >= 100 {
+                                    Some((PainterlySprite::AetherLanternMature, 2.1))
+                                } else {
+                                    Some((PainterlySprite::AetherLanternYoung, 1.55))
+                                }
+                            }
                             BiomeKind::CrystalSteppe | BiomeKind::AetherGrove if n < 11 => Some((PainterlySprite::AetherCrystal, 1.3)),
                             _ => None,
                         };
@@ -805,6 +814,53 @@ mod tests {
         let c_len = s.build_dmr3_packet(w, h, &mut a);
         assert_ne!(&a[..c_len], &b[..b_len]);
         assert_eq!(unsafe { dm_apotheosis_cast_screen(&mut s, -1.0, 0.0, w, h) }, 0);
+    }
+
+    #[test]
+    fn prometheus_lantern_caps_follow_moisture_and_disappear_when_flooded() {
+        let mut s = ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        s.painterly = true;
+        let (wx, wy) = (s.camera_x as u16, s.camera_y as u16);
+        let mut packet = vec![0u8; 512 * 1024];
+        for (water, moisture, expected) in [
+            (0, 125, Some(PainterlySprite::AetherLanternYoung)),
+            (0, 200, Some(PainterlySprite::AetherLanternMature)),
+            (110, 200, None),
+        ] {
+            for dy in 0..8 {
+                for dx in 0..8 {
+                    let cell = s.world.cell_mut(wx + dx, wy + dy).unwrap();
+                    cell.biome = BiomeKind::AetherGrove;
+                    cell.moisture = moisture;
+                    cell.fertility = 130;
+                    cell.water = water;
+                    cell.fire = 0;
+                    cell.lava = 0;
+                    cell.ash = 0;
+                }
+            }
+            // Compare quads anchored inside the fixture, ignoring unrelated world sites.
+            let len = s.build_dmr3_packet(720, 540, &mut packet);
+            assert!(len > DMR3_HEADER_BYTES);
+            let u32_at = |i: usize| u32::from_le_bytes(packet[i..i+4].try_into().unwrap());
+            let count = (u32_at(16) * u32_at(20)) as usize;
+            let read_quad = |sprite: PainterlySprite| {
+                let uv = sprite.uv();
+                packet[DMR3_HEADER_BYTES + count * 3..len].chunks_exact(68).filter(|quad| {
+                    if i32::from_le_bytes(quad[64..68].try_into().unwrap()) != PAINTERLY_ATLAS_SELECTOR {
+                        return false;
+                    }
+                    let f = |offset: usize| f32::from_le_bytes(quad[offset..offset+4].try_into().unwrap());
+                    let (x, y) = ((f(0) + f(8)) / 2.0, f(12));
+                    let (tx, ty) = s.screen_to_world(x, y, 720, 540);
+                    (f32::from(wx)..f32::from(wx + 8)).contains(&tx) && (f32::from(wy)..f32::from(wy + 8)).contains(&ty)
+                        && uv.iter().enumerate().all(|(i, value)| value.to_bits() == f(16 + 4*i).to_bits())
+                }).count()
+            };
+            for sprite in [PainterlySprite::AetherLanternYoung, PainterlySprite::AetherLanternMature] {
+                assert_eq!(read_quad(sprite) > 0, Some(sprite) == expected, "{water}, {moisture}: {sprite:?}");
+            }
+        }
     }
 
     #[test]

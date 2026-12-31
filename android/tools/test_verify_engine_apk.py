@@ -17,12 +17,12 @@ def load_checker():
 
 
 checker = load_checker()
-PIN = "2fd856309ec4ab59da8cbd4d62896404790d1c62"
-VERSION = "0.6.0"
+PIN = "6851ad796e3737eb67159230f6e91e65a071a9bf"
+VERSION = "0.7.0"
 ARCHIVE_PIN = "df648a1e032a4903f7773ceb5f142f5d1baca695"
 ARCHIVE_VERSION = "0.4.0"
 SOURCE = "Source: https://github.com/ShamelesAbyss/EIDOLITH\n"
-BASE_NOTICE = (f"EIDOLITH AION v{VERSION}\nCommit: {PIN}\n" + SOURCE).encode()
+BASE_NOTICE = (f"EIDOLITH PROMETHEUS v{VERSION}\nCommit: {PIN}\n" + SOURCE).encode()
 ARCHIVE_NOTICE = (f"EIDOLITH LEVIATHAN v{ARCHIVE_VERSION}\nCommit: {ARCHIVE_PIN}\n" + SOURCE).encode()
 
 
@@ -70,10 +70,10 @@ class ShaderGate(unittest.TestCase):
             checker.verify(self.apk, self.root, VERSION, PIN)
 
     def test_wrong_release_family_fails_even_with_correct_version_and_pin(self):
-        self.package(notice=BASE_NOTICE.replace(b"AION", b"LEVIATHAN"))
+        self.package(notice=BASE_NOTICE.replace(b"PROMETHEUS", b"LEVIATHAN"))
         with self.assertRaisesRegex(ValueError, "notice do not match"):
             checker.verify(self.apk, self.root, VERSION, PIN)
-        self.package(notice=ARCHIVE_NOTICE.replace(b"LEVIATHAN", b"AION"))
+        self.package(notice=ARCHIVE_NOTICE.replace(b"LEVIATHAN", b"PROMETHEUS"))
         with self.assertRaisesRegex(ValueError, "notice do not match"):
             checker.verify(self.apk, self.root, ARCHIVE_VERSION, ARCHIVE_PIN)
 
