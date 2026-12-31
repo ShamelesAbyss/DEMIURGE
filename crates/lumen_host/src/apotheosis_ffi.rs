@@ -155,7 +155,7 @@ impl ApotheosisSession {
         for ((x,y), amount) in forage_used {
             self.kingdoms.record_ecological_food_loss(x, y, amount);
         }
-        let _ = self.kingdoms.step(&mut self.world, &self.ecosystem);
+        let _ = self.kingdoms.step_with_season(&mut self.world, &self.ecosystem, season);
         for c in self.ecosystem.creatures.iter().take(256) {
             self.morphos.update_authoritative(c.id, c.x, c.y);
         }

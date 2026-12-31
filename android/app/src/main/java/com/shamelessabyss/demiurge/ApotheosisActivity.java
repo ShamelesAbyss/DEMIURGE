@@ -76,6 +76,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     static { System.loadLibrary("demiurge"); }
     static final String EXTRA_LIVING_TRIAL = "com.shamelessabyss.demiurge.LIVING_TRIAL";
+    static final String EXTRA_SHELF_ID = "com.shamelessabyss.demiurge.SHELF_ID";
+    static final String EXTRA_NEW_REALM = "com.shamelessabyss.demiurge.NEW_REALM";
+    private static final String STATE_SHELF_ID = "realm-shelf-id";
     private static native long createRealm(long seed, int size, int archetype, int scenario, int land, int wildlife, int civDensity);
     private static native boolean trialPower(long host, boolean flood, int trial);
     private static native void destroyRealm(long host);
@@ -110,6 +113,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private final RealmPresentationCadence cadence = new RealmPresentationCadence();
     private Choreographer choreographer;
     private AtomicFile worldFile;
+    private RealmShelf shelf;
+    private RealmShelf.Entry shelfEntry;
+    private String pendingRealmName;
+    private boolean firstNamedCheckpoint;
     private RealmCascadeAudio riverAudio;
     private SurfaceView surface;
     private SurfaceHolder holder;
@@ -178,7 +185,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 : trial == 3 ? "living-kingdoms-watercourse.dme5"
                 : trial == 2 ? "living-kingdoms-flood-refuge.dme5"
                 : trial == 1 ? "living-kingdoms-river-crossing.dme5" : "living-kingdoms-active.dme5";
-        worldFile = new AtomicFile(new File(getFilesDir(), slot));
+        if (trial != 0) worldFile = new AtomicFile(new File(getFilesDir(), slot));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -290,7 +297,22 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         root.requestApplyInsets();
 
         try {
-            byte[] payload = readWorld();
+            if (trial == 0) {
+                // This Activity is not exported. Only the in-app shelf passes
+                // an opaque ID; paths and display names never cross this boundary.
+                shelf = new RealmShelf(getFilesDir());
+                String restoredId = state == null ? null : state.getString(STATE_SHELF_ID);
+                String id = restoredId == null ? getIntent().getStringExtra(EXTRA_SHELF_ID) : restoredId;
+                if (id != null) {
+                    shelfEntry = shelf.find(id);
+                    if (shelfEntry == null) throw new IOException("Realm Shelf checkpoint is missing");
+                    worldFile = new AtomicFile(shelf.readableCheckpoint(shelfEntry));
+                } else {
+                    pendingRealmName = RealmShelf.cleanName(getIntent().getStringExtra(EXTRA_NEW_REALM));
+                    if (pendingRealmName == null) throw new IOException("World identity was not selected on the shelf");
+                }
+            }
+            byte[] payload = worldFile == null ? null : readWorld();
             if (payload == null && trial != 0) {
                 scenarioIntroPending = trial >= 4;
                 openRealm(4507L, 0, 0, 52, 60, 0, null);
@@ -307,7 +329,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             }
         } catch (IOException e) {
             Log.w(TAG, "Separate realm checkpoint could not be read", e);
-            status.setText("Living Kingdoms save unavailable · Pantheon unchanged");
+            status.setText("Living Kingdoms checkpoint unavailable. Files left unchanged.");
         }
     }
 
@@ -340,6 +362,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         }
         dirty = saved == null;
         started = true;
+        if (pendingRealmName != null) {
+            firstNamedCheckpoint = true;
+            if (!saveWorld()) status.setText("New realm not saved. Save to retry.");
+        }
         updateControls();
         connectIfReady();
     }
@@ -1002,7 +1028,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 refreshSeasonChip();
                 setAtlasOpen(worldAtlasOpen(host));
                 selectedToolStatus();
-                if (atlasOpen) {
+                if (firstNamedCheckpoint) {
+                    status.setText("New realm not saved. Save to retry.");
+                } else if (atlasOpen) {
                     // The restored presentation may already be in Atlas.
                 } else if (trial == 3) {
                     status.setText("Watercourse: add water once at the source, then Step to watch it flow downhill.");
@@ -1143,8 +1171,13 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         super.onDestroy();
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (shelfEntry != null) state.putString(STATE_SHELF_ID, shelfEntry.id);
+    }
+
     private byte[] readWorld() throws IOException {
-        try (FileInputStream input = worldFile.openRead()) {
+        try (FileInputStream input = openCheckpointForRead()) {
             final byte[] block = new byte[8192];
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             for (int size; (size = input.read(block)) != -1; ) {
@@ -1154,10 +1187,18 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             if (bytes.size() == 0) throw new IOException("Empty DME5");
             return bytes.toByteArray();
         } catch (FileNotFoundException missing) {
-            if (worldFile.getBaseFile().exists()
-                    || new File(worldFile.getBaseFile().getPath() + ".bak").exists()) throw missing;
+            if (shelfEntry != null || worldFile.getBaseFile().exists()
+                    || new File(worldFile.getBaseFile().getPath() + ".bak").exists()
+                    || new File(worldFile.getBaseFile().getPath() + ".new").exists()) throw missing;
             return null;
         }
+    }
+
+    private FileInputStream openCheckpointForRead() throws IOException {
+        // The shelf does not invoke AtomicFile.openRead: that can consume
+        // recovery files before Rust has validated a checkpoint.
+        return shelfEntry == null ? worldFile.openRead()
+                : new FileInputStream(shelf.readableCheckpoint(shelfEntry));
     }
 
     private boolean saveWorld() {
@@ -1170,6 +1211,17 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         }
         FileOutputStream output = null;
         try {
+            if (shelf != null) {
+                if (shelfEntry == null) {
+                    // Reserve a UUID only after the native snapshot passes the
+                    // same envelope checks as every authoritative save.
+                    shelfEntry = shelf.reserve(pendingRealmName);
+                    getIntent().removeExtra(EXTRA_NEW_REALM);
+                    getIntent().putExtra(EXTRA_SHELF_ID, shelfEntry.id);
+                    pendingRealmName = null;
+                }
+                worldFile = new AtomicFile(shelf.checkedCheckpoint(shelfEntry));
+            }
             output = worldFile.startWrite();
             output.write(snapshot);
             worldFile.finishWrite(output);
@@ -1178,6 +1230,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             // acknowledge success unless the exact checkpoint can be reopened.
             if (!verifySavedBytes(snapshot)) throw new IOException("Could not verify written DME5");
             dirty = false;
+            if (firstNamedCheckpoint) {
+                firstNamedCheckpoint = false;
+                message(shelfEntry.title + " created and saved.");
+            }
             return true;
         } catch (IOException failure) {
             if (output != null) worldFile.failWrite(output);
@@ -1188,7 +1244,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
 
     private boolean verifySavedBytes(byte[] expected) throws IOException {
-        try (FileInputStream input = worldFile.openRead()) {
+        try (FileInputStream input = openCheckpointForRead()) {
             byte[] block = new byte[8192];
             for (int cursor = 0; cursor < expected.length; ) {
                 int n = input.read(block, 0, Math.min(block.length, expected.length - cursor));

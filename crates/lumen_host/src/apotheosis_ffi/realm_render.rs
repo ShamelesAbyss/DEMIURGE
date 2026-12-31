@@ -64,6 +64,19 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
                 if returning { "Returning" } else { "Outbound" }, cargo,
                 destination.map_or("unknown destination", |place| place.name.as_str()), route);
         }
+        let crops = civ.buildings.iter()
+            .filter(|b| b.kind == B::Farm && b.settlement_id == town.id && b.stage.is_operational())
+            .min_by_key(|b| (distance((b.x,b.y)), b.id))
+            .map_or_else(String::new, |b| {
+                let dry = s.world.sample_or_cached(b.x,b.y).is_some_and(|c|
+                    !c.biome.is_water() && c.water <= u16::from(demiurge_core::WADE_MAX)
+                    && c.fire == 0 && c.lava == 0);
+                let state = if !dry { "unsafe ground; harvest blocked" }
+                    else if b.crop_growth >= 2 { "ready for a farmer" }
+                    else if s.season().season.farm_growth_interval().is_none() { "winter growth paused" }
+                    else { "growing" };
+                format!("\nFarm {},{}: crop {}/3, {}",b.x,b.y,b.crop_growth,state)
+            });
         let retiring = civ.inhabitants.iter().filter(|c| c.settlement_id == town.id
             && c.health > 0 && c.goal == ActionGoal::Relocate).count();
         let receiving = civ.inhabitants.iter().filter(|c| c.settlement_id != town.id
@@ -122,11 +135,11 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
         let hazard = if town.risk.site_flooded { "\nFlooded site: work and growth are at risk." }
             else if town.risk.site_burning || town.risk.site_lava || town.risk.adjacent_heat { "\nHeat hazard near the settlement." }
             else if town.risk.flood_cut_routes { "\nFloodwater is cutting local routes." } else { "" };
-        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}{}{}{}",
+        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}{}{}{}{}",
             town.name.as_str(), label(s.kingdoms.culture(town.id)), town.tier,
             town.population_count, town.housing_capacity, town.status,
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
-            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration, relations, expedition);
+            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration, relations, expedition, crops);
     }
     let wetlands = wetland_detail(s, x, y);
     if let Some(mut detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {

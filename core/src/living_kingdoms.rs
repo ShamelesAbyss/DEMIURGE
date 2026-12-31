@@ -15,6 +15,7 @@ use crate::{
         region_cache::{RegionCell, RegionCoord},
     },
     surface_dynamics::SurfaceTile,
+    realm_seasons::Season,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +23,8 @@ mod survey;
 mod expedition;
 mod autonomous_outposts;
 mod prowler_den;
+#[cfg(test)]
+mod seasonal_farms_tests;
 mod starter_kingdoms;
 pub use starter_kingdoms::seed_early_kingdoms;
 pub mod river_scenario;
@@ -417,6 +420,15 @@ impl LivingKingdoms {
         world: &mut OmnisphereWorld,
         ecosystem: &BiosphereEcosystem,
     ) -> CivilizationTickReport {
+        self.step_with_season(world,ecosystem,Season::LegacyCool)
+    }
+
+    pub fn step_with_season(
+        &mut self,
+        world: &mut OmnisphereWorld,
+        ecosystem: &BiosphereEcosystem,
+        season: Season,
+    ) -> CivilizationTickReport {
         if self.is_pristine() {
             return CivilizationTickReport::default();
         }
@@ -460,10 +472,10 @@ impl LivingKingdoms {
         let cultures = &self.cultures;
         let did_advance = world.tick > self.civilization.tick;
         let expedition_people = self.expedition.as_ref().map(|e| e.people);
-        let report = crate::civilization::oikonomia::step_civilization_with_expedition(
+        let report = crate::civilization::oikonomia::step_civilization_with_season(
             &mut self.civilization, &surface, &|from,to| {
                 cultures.get(&from).zip(cultures.get(&to)).is_some_and(|(a,b)| a == b)
-            }, expedition_people.as_slice().first().map_or(&[],|ids| ids.as_slice()),
+            }, expedition_people.as_slice().first().map_or(&[],|ids| ids.as_slice()), season,
         );
         if did_advance && expedition_people.is_some() {
             self.progress_expedition(world, Some(&surface));

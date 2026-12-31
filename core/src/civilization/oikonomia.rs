@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::biome_field::Biome;
+use crate::{biome_field::Biome, realm_seasons::Season};
 
 use super::architekton::{BuildingKind, BuildingRecord, BuildingStage, choose_building_site};
 use super::concordia::TreatyKind;
@@ -124,7 +124,7 @@ pub fn step_civilization(
     civ: &mut CivilizationState,
     surface: &dyn WorldSurfaceAccess,
 ) -> CivilizationTickReport {
-    step_civilization_inner(civ, surface, None, &[])
+    step_civilization_inner(civ, surface, None, &[], Season::LegacyCool)
 }
 
 /// Living Kingdoms extends the same economy with persistent safe relocation.
@@ -132,7 +132,7 @@ pub fn step_civilization_with_refuge(
     civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess,
     compatible: &dyn Fn(SettlementId, SettlementId) -> bool,
 ) -> CivilizationTickReport {
-    step_civilization_inner(civ, surface, Some(compatible), &[])
+    step_civilization_inner(civ, surface, Some(compatible), &[], Season::LegacyCool)
 }
 
 /// Expeditions reserve resident behavior, not ownership or lifespan.
@@ -140,7 +140,21 @@ pub fn step_civilization_with_expedition(
     civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess,
     compatible: &dyn Fn(SettlementId, SettlementId) -> bool, residents: &[InhabitantId],
 ) -> CivilizationTickReport {
-    step_civilization_inner(civ,surface,Some(compatible),residents)
+    step_civilization_inner(civ,surface,Some(compatible),residents,Season::LegacyCool)
+}
+
+pub(crate) fn step_civilization_with_season(
+    civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess,
+    compatible: &dyn Fn(SettlementId, SettlementId) -> bool,
+    residents: &[InhabitantId], season: Season,
+) -> CivilizationTickReport {
+    step_civilization_inner(civ,surface,Some(compatible),residents,season)
+}
+
+/// The same read-only live-ground check for crop growth and safe harvest.
+pub fn farm_ground_ready(surface: &dyn WorldSurfaceAccess, x: u16, y: u16) -> bool {
+    surface.is_loaded(x,y) && surface.live_tile(x,y).is_some_and(|tile|
+        tile.water <= u16::from(crate::WADE_MAX) && !tile.burning && tile.lava == 0)
 }
 
 type RefugeCompatibility<'a> = &'a dyn Fn(SettlementId, SettlementId) -> bool;
@@ -148,6 +162,7 @@ type RefugeCompatibility<'a> = &'a dyn Fn(SettlementId, SettlementId) -> bool;
 fn step_civilization_inner(
     civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess, refuge: Option<RefugeCompatibility<'_>>,
     expedition_residents: &[InhabitantId],
+    season: Season,
 ) -> CivilizationTickReport {
     let enable_refuge = refuge.is_some();
     let mut refuge_budget = super::refuge::RefugeBudget::default();
@@ -171,14 +186,20 @@ fn step_civilization_inner(
     // Update building damage from real fire/lava/deep-flood hazards.
     update_building_hazards(civ, surface, tick);
 
-    // Grow farm crops on operational Farms in loaded tiles.
-    for b in &mut civ.buildings {
-        if b.kind == BuildingKind::Farm && b.stage.is_operational() && tick.is_multiple_of(6) {
-            if let Some(tile) = surface.live_tile(b.x, b.y) {
-                if tile.water <= 4 && !tile.burning && tile.lava == 0 && b.crop_growth < 3 {
-                    b.crop_growth += 1;
-                }
+    // Renew an existing standing crop, never generate cargo from the calendar.
+    if season.farm_growth_interval().is_some_and(|n| tick.is_multiple_of(n)) {
+        for b in &mut civ.buildings {
+            if b.kind != BuildingKind::Farm || !b.stage.is_operational() || b.crop_growth >= 3 {
+                continue;
             }
+            let ready = if season.uses_farm_calendar() {
+                farm_ground_ready(surface,b.x,b.y)
+            } else {
+                // Preserve the historical surface predicate for legacy realms.
+                surface.live_tile(b.x,b.y).is_some_and(|tile|
+                    tile.water <= 4 && !tile.burning && tile.lava == 0)
+            };
+            if ready { b.crop_growth += 1; }
         }
     }
 
@@ -487,7 +508,8 @@ fn step_civilization_inner(
                 }
             } else if occ == Occupation::Farmer && farms_by_settlement.contains_key(&sid) {
                 let f_idx = farms_by_settlement[&sid][idx % farms_by_settlement[&sid].len()];
-                step_farmer(civ, surface, &bridges, idx, sid, site, f_idx, has_tools, bfs_budget, &mut report);
+                step_farmer(civ, surface, &bridges, idx, sid, site, f_idx, has_tools, bfs_budget,
+                    season.uses_farm_calendar(), &mut report);
             } else if occ == Occupation::Explorer && !is_mass_scale {
                 step_explorer(civ, surface, &bridges, idx, sid, site, bfs_budget, tick);
             } else {
@@ -716,6 +738,7 @@ fn step_farmer(
     farm_idx: usize,
     has_tools: bool,
     bfs_budget: usize,
+    climate_enabled: bool,
     _report: &mut CivilizationTickReport,
 ) {
     let (fx, fy, growth) = {
@@ -724,6 +747,15 @@ fn step_farmer(
     };
     let (cx, cy) = (civ.inhabitants[idx].x, civ.inhabitants[idx].y);
     civ.inhabitants[idx].goal = ActionGoal::FarmWork;
+    if climate_enabled {
+        // If a previous delivery was refused by full storage, return the
+        // existing cargo instead of overwriting it with a new harvest.
+        if !civ.inhabitants[idx].carry.is_empty() {
+            civ.inhabitants[idx].goal = ActionGoal::ReturnCargo;
+            return;
+        }
+        if !farm_ground_ready(surface,fx,fy) { return; }
+    }
     if cx.abs_diff(fx) + cy.abs_diff(fy) <= 1 {
         if growth >= 2 {
             let yield_food = if has_tools { 6 } else { 4 };

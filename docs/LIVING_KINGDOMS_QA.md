@@ -411,3 +411,26 @@ of the Vulkan packet and retains room for town pins. The summary reports
 the layer's standard budget and notes if marks are omitted. Showing and
 hiding the layer does not change ownership, advance time, stream any
 terrain, or alter saves. No physical render timings were measured.
+
+## Realm Shelf (build 72)
+
+Open **Living Kingdoms → Realm Shelf** to keep separate worlds. **New
+named realm** runs the ordinary seed setup and uses a fresh private slot;
+a name is a label, never a filename. Exit and reopen two different slots
+to confirm changes in one never change the other. The original personal
+realm appears as **My realm (legacy)** when present and stays at its
+original path. Test sandboxes are under **Experiments** and keep their
+former slots. Nothing is deleted or replaced by creating a new name.
+
+The shelf holds up to 32 named entries without eviction. Recovery-marked
+or malformed saves are preserved instead of silently regenerated; this
+build does not repair them. The separately compiled Java shelf test
+checks path validation, symlink rejection, missing/corrupt inputs,
+Unicode names, and old and new file isolation. Physical Android recreation
+and install-over-old-save validation are still pending.
+
+Calendar-enabled realms also apply the season to working farms. Summer
+crops mature sooner; winter pauses growth without destroying ripe crops.
+A flooded field cannot be harvested until it drains. Check a town's
+inspector for real crop stage and blocker; town food only arrives when a
+farmer delivers it. Older two-phase climates keep their previous growth cadence.

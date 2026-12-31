@@ -1023,16 +1023,88 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void chooseLivingKingdomsMode() {
-        new android.app.AlertDialog.Builder(this).setTitle("Living Kingdoms")
-                .setItems(new String[] {"Open my realm", "River Crossing · Test sandbox",
-                        "Flood Refuge · Test sandbox", "Watercourse · Test sandbox",
-                        "Border Accord · Test sandbox", "Wetland Nursery · Test sandbox",
-                        "Founders’ Road · Test sandbox", "Firebreak · Test sandbox",
-                        "Turning Year · Test sandbox"},
+        new AlertDialog.Builder(this).setTitle("Living Kingdoms")
+                .setItems(new String[] {"Realm Shelf", "Experiments"}, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (which == 0) showRealmShelf();
+                        else if (which == 1) showRealmExperiments();
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void showRealmShelf() {
+        final java.util.List<RealmShelf.Entry> worlds;
+        try {
+            worlds = new RealmShelf(getFilesDir()).list();
+        } catch (java.io.IOException failure) {
+            new AlertDialog.Builder(this).setTitle("Realm Shelf")
+                    .setMessage("The shelf could not be read. No files changed.")
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        String[] choices = new String[worlds.size() + 1];
+        choices[0] = "New realm";
+        for (int i = 0; i < worlds.size(); i++) choices[i + 1] = worlds.get(i).display();
+        new AlertDialog.Builder(this).setTitle("Realm Shelf")
+                .setItems(choices, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (which == 0) {
+                            nameNewRealm();
+                            return;
+                        }
+                        int index = which - 1;
+                        if (index < 0 || index >= worlds.size()) return;
+                        RealmShelf.Entry entry = worlds.get(index);
+                        if (entry.needsRecovery) {
+                            new AlertDialog.Builder(DemiurgeActivity.this).setTitle("Checkpoint needs recovery")
+                                    .setMessage("This realm has an incomplete checkpoint or recovery file. "
+                                            + "The shelf has not written or replaced any files.")
+                                    .setPositiveButton(android.R.string.ok, null).show();
+                            return;
+                        }
+                        startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class)
+                                .putExtra(ApotheosisActivity.EXTRA_SHELF_ID, entry.id));
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void nameNewRealm() {
+        final android.widget.EditText name = new android.widget.EditText(this);
+        name.setSingleLine(true);
+        name.setHint("Realm name");
+        name.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(RealmShelf.MAX_NAME_BYTES)});
+        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Name your new realm")
+                .setView(name).setPositiveButton("Continue", null)
+                .setNegativeButton(android.R.string.cancel, null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (isFinishing() || isDestroyed()) return;
+                String title = RealmShelf.cleanName(name.getText().toString());
+                if (title == null) {
+                    name.setError("Enter a short name without control characters.");
+                    return;
+                }
+                dialog.dismiss();
+                startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class)
+                        .putExtra(ApotheosisActivity.EXTRA_NEW_REALM, title));
+            }
+        });
+    }
+
+    private void showRealmExperiments() {
+        new AlertDialog.Builder(this).setTitle("Living Kingdoms experiments")
+                .setItems(new String[] {"River Crossing · Test sandbox", "Flood Refuge · Test sandbox",
+                        "Watercourse · Test sandbox", "Border Accord · Test sandbox",
+                        "Wetland Nursery · Test sandbox", "Founders’ Road · Test sandbox",
+                        "Firebreak · Test sandbox", "Turning Year · Test sandbox"},
                         new android.content.DialogInterface.OnClickListener() {
                     @Override public void onClick(android.content.DialogInterface dialog, int index) {
+                        if (isFinishing() || isDestroyed() || index < 0 || index >= 8) return;
                         startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class)
-                                .putExtra(ApotheosisActivity.EXTRA_LIVING_TRIAL, index));
+                                .putExtra(ApotheosisActivity.EXTRA_LIVING_TRIAL, index + 1));
                     }
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }

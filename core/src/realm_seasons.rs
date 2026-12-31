@@ -35,6 +35,20 @@ impl Season {
         }
     }
 
+    pub const fn uses_farm_calendar(self) -> bool {
+        !matches!(self, Self::LegacyCool | Self::LegacyWarm)
+    }
+
+    /// Operational farms keep ripe crops during winter but do not advance growth.
+    pub const fn farm_growth_interval(self) -> Option<u64> {
+        match self {
+            Self::Summer => Some(4),
+            Self::Autumn => Some(10),
+            Self::Winter => None,
+            _ => Some(6),
+        }
+    }
+
     pub const fn wetland_renewal_interval(self) -> Option<u64> {
         match self {
             Self::Winter => None,
