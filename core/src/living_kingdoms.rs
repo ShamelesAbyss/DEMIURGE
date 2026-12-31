@@ -82,6 +82,19 @@ impl LivingKingdoms {
         self.cultures.is_empty() && self.lairs.is_empty()
     }
 
+    /// Read-only route assessment exposed to the inspector. This uses the same
+    /// bounded live realm and legal crossings as the caravan simulation.
+    pub fn trade_route_status(
+        &self, world: &OmnisphereWorld, from: (u16,u16), to: (u16,u16),
+    ) -> crate::civilization::oikonomia::TradeRouteStatus {
+        use crate::civilization::{architekton::BuildingKind, oikonomia};
+        let surface = RealmSurface::new(world, self.sites());
+        let bridges = self.civilization.buildings.iter()
+            .filter(|b| b.kind == BuildingKind::Bridge && b.stage.is_operational())
+            .map(|b| (b.x,b.y)).collect();
+        oikonomia::trade_route_status(&surface, &bridges, from, to, 128)
+    }
+
     fn sites(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
         self.civilization.polis.iter().map(|p| p.site)
     }

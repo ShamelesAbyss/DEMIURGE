@@ -2,6 +2,7 @@
 //! crafting, spoilage, organic settlement construction, trade caravans, and
 //! causal economic/diplomatic events.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::biome_field::Biome;
@@ -21,6 +22,8 @@ use super::surface_access::WorldSurfaceAccess;
 use super::{CivilizationState, CivilizationTickReport};
 
 const MAX_BFS_NODES: usize = 64;
+const MAX_TRADE_ROUTE_NODES: usize = 128;
+const MAX_TRADE_ROUTE_PROBES: usize = 4;
 const SPOILAGE_INTERVAL_TICKS: u64 = 20;
 const FOOD_FEED_INTERVAL: u64 = 4;
 const STORE_MEAL_RADIUS: u16 = 3;
@@ -805,6 +808,94 @@ fn step_builder(
     }
 }
 
+/// Read-only assessment of the current loaded surface; never persisted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TradeRouteStatus {
+    Reachable,
+    NoLoadedRoute,
+    SearchLimit,
+}
+
+/// A bounded reachability check for cardinal-adjacent warehouse access.
+/// NoLoadedRoute describes only loaded terrain; beyond the streaming boundary
+/// it cannot establish that a route is physically impossible.
+pub fn trade_route_status(
+    surface: &dyn WorldSurfaceAccess,
+    bridges: &BTreeSet<(u16, u16)>,
+    start: (u16, u16),
+    destination: (u16, u16),
+    max_nodes: usize,
+) -> TradeRouteStatus {
+    trade_route(surface, bridges, start, destination, max_nodes).0
+}
+
+#[inline]
+fn distance(a: (u16, u16), b: (u16, u16)) -> u32 {
+    u32::from(a.0.abs_diff(b.0)) + u32::from(a.1.abs_diff(b.1))
+}
+
+fn trade_route(
+    surface: &dyn WorldSurfaceAccess,
+    bridges: &BTreeSet<(u16, u16)>,
+    start: (u16, u16),
+    destination: (u16, u16),
+    max_nodes: usize,
+) -> (TradeRouteStatus, Option<(u16, u16)>) {
+    use TradeRouteStatus::*;
+    if !is_tile_passable(surface, bridges, start.0, start.1)
+        || !is_tile_passable(surface, bridges, destination.0, destination.1)
+    {
+        return (NoLoadedRoute, None);
+    }
+    let h = |tile| distance(tile, destination).saturating_sub(1);
+    if h(start) == 0 {
+        return (Reachable, None);
+    }
+
+    // A* with a consistent heuristic and stable coordinate ties. Prefer
+    // greater progress at equal estimates to avoid flooding a broad open grid.
+    let mut open = BTreeSet::from([(h(start), Reverse(0u32), start)]);
+    let mut known = BTreeMap::from([(start, (0u32, start))]);
+    for _ in 0..max_nodes.min(MAX_TRADE_ROUTE_NODES) {
+        let Some((_, Reverse(cost), here)) = open.pop_first() else {
+            return (NoLoadedRoute, None);
+        };
+        let first = known[&here].1;
+        if h(here) == 0 {
+            return (Reachable, Some(first));
+        }
+        for next in cardinal_neighbors(here.0, here.1) {
+            if !is_tile_passable(surface, bridges, next.0, next.1) {
+                continue;
+            }
+            let next_cost = cost + 1;
+            if let Some(&(old, _)) = known.get(&next) {
+                if old <= next_cost {
+                    continue;
+                }
+                open.remove(&(old + h(next), Reverse(old), next));
+            }
+            known.insert(next, (next_cost, if here == start { next } else { first }));
+            open.insert((next_cost + h(next), Reverse(next_cost), next));
+        }
+    }
+    (if open.is_empty() { NoLoadedRoute } else { SearchLimit }, None)
+}
+
+fn trade_offer(s: &SettlementState) -> Option<(ResourceKind, u32)> {
+    if s.inventory.wood > 14 {
+        Some((ResourceKind::Wood, 4))
+    } else if s.inventory.stone > 10 {
+        Some((ResourceKind::Stone, 4))
+    } else if s.inventory.food > u32::from(s.population_count) * 5 + 6 {
+        Some((ResourceKind::Food, 4))
+    } else if s.inventory.goods > 2 {
+        Some((ResourceKind::Goods, 2))
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step_trader(
     civ: &mut CivilizationState,
@@ -819,6 +910,7 @@ fn step_trader(
     report: &mut CivilizationTickReport,
 ) {
     let (cx, cy) = (civ.inhabitants[idx].x, civ.inhabitants[idx].y);
+    let route_budget = bfs_budget.saturating_mul(2);
     if civ.inhabitants[idx].goal == ActionGoal::TradeReturn {
         if cx.abs_diff(site.0) + cy.abs_diff(site.1) <= 1 {
             if let (Some(kind), amt) = (civ.inhabitants[idx].carry.kind, civ.inhabitants[idx].carry.amount) {
@@ -833,58 +925,48 @@ fn step_trader(
             civ.inhabitants[idx].target_settlement = None;
             civ.inhabitants[idx].trade_return_kind = None;
             report.trades_completed += 1;
-        } else if let Some((nx, ny)) = next_step_towards(surface, bridges, (cx, cy), site, bfs_budget) {
+        } else if let Some((nx, ny)) = trade_route(surface, bridges, (cx, cy), site, route_budget).1 {
             move_citizen(&mut civ.inhabitants[idx], nx, ny);
             civ.ledger.record_traffic(surface, nx, ny);
         }
         return;
     }
 
-    let partner_id = civ.inhabitants[idx]
-        .target_settlement
-        .or_else(|| partners.get(&sid).and_then(|l| l.first().copied()));
-    let Some(target_sid) = partner_id else {
-        civ.inhabitants[idx].goal = ActionGoal::Idle;
-        return;
-    };
-    let Some(target_site) = civ.polis.get(target_sid).map(|s| s.site) else {
-        civ.inhabitants[idx].goal = ActionGoal::Idle;
-        return;
-    };
-
-    // Keep outbound cargo with its owner until the destination is accessible.
-    if !surface.is_terrain_walkable(target_site.0, target_site.1) { return; }
-
-    // Load outbound surplus cargo at home settlement.
-    if civ.inhabitants[idx].carry.is_empty() && cx.abs_diff(site.0) + cy.abs_diff(site.1) <= 1 {
-        let mut send_kind = None;
-        let mut send_amt = 0u32;
-        if let Some(s) = civ.polis.get_mut(sid) {
-            if s.inventory.wood > 14 {
-                send_amt = s.inventory.take(ResourceKind::Wood, 4);
-                send_kind = Some(ResourceKind::Wood);
-            } else if s.inventory.stone > 10 {
-                send_amt = s.inventory.take(ResourceKind::Stone, 4);
-                send_kind = Some(ResourceKind::Stone);
-            } else if s.inventory.food > u32::from(s.population_count) * 5 + 6 {
-                send_amt = s.inventory.take(ResourceKind::Food, 4);
-                send_kind = Some(ResourceKind::Food);
-            } else if s.inventory.goods > 2 {
-                send_amt = s.inventory.take(ResourceKind::Goods, 2);
-                send_kind = Some(ResourceKind::Goods);
+    if civ.inhabitants[idx].carry.is_empty() && distance((cx, cy), site) <= 1 {
+        let Some((kind, amount)) = civ.polis.get(sid).and_then(trade_offer) else { return; };
+        let Some(candidates) = partners.get(&sid) else { return; };
+        let mut probes = 0;
+        let target = candidates.iter().find_map(|&candidate| {
+            let dst = civ.polis.get(candidate)?;
+            if candidate == sid
+                || matches!(dst.status, SettlementStatus::Abandoned { .. })
+                || dst.storage_room(kind) < amount
+                || !is_tile_passable(surface, bridges, dst.site.0, dst.site.1)
+                || probes == MAX_TRADE_ROUTE_PROBES
+            {
+                return None;
             }
-            if send_amt > 0 {
-                s.stats.trade_out = s.stats.trade_out.saturating_add(send_amt);
-            }
-        }
-        if let (Some(k), true) = (send_kind, send_amt > 0) {
-            civ.inhabitants[idx].carry.kind = Some(k);
-            civ.inhabitants[idx].carry.amount = send_amt as u16;
-            civ.inhabitants[idx].target_settlement = Some(target_sid);
-            civ.inhabitants[idx].goal = ActionGoal::TradeOutbound;
-        }
+            probes += 1;
+            (trade_route_status(surface, bridges, (cx, cy), dst.site, route_budget)
+                == TradeRouteStatus::Reachable).then_some(candidate)
+        });
+        let Some(target_sid) = target else { return; };
+        let Some(src) = civ.polis.get_mut(sid) else { return; };
+        let loaded = src.inventory.take(kind, amount);
+        src.stats.trade_out = src.stats.trade_out.saturating_add(loaded);
+        let trader = &mut civ.inhabitants[idx];
+        trader.carry.kind = Some(kind);
+        trader.carry.amount = loaded as u16;
+        trader.target_settlement = Some(target_sid);
+        trader.goal = ActionGoal::TradeOutbound;
         return;
     }
+
+    // Loaded caravans never retarget in response to a blockage. This keeps
+    // ownership, historic cargo, and save continuation unchanged.
+    let Some(target_sid) = civ.inhabitants[idx].target_settlement else { return; };
+    let Some(target_site) = civ.polis.get(target_sid).map(|s| s.site) else { return; };
+    if !is_tile_passable(surface, bridges, target_site.0, target_site.1) { return; }
 
     if civ.inhabitants[idx].goal == ActionGoal::TradeOutbound {
         if cx.abs_diff(target_site.0) + cy.abs_diff(target_site.1) <= 1 {
@@ -917,7 +999,7 @@ fn step_trader(
             pair.trade_volume = pair.trade_volume.saturating_add(stored + returned_amt);
             pair.adjust_trust(4);
             civ.chronicle.record(tick, EventKind::TradeCompleted, Some(sid), Some(target_sid), Some(civ.inhabitants[idx].id), stored);
-        } else if let Some((nx, ny)) = next_step_towards(surface, bridges, (cx, cy), target_site, bfs_budget) {
+        } else if let Some((nx, ny)) = trade_route(surface, bridges, (cx, cy), target_site, route_budget).1 {
             move_citizen(&mut civ.inhabitants[idx], nx, ny);
             civ.ledger.record_traffic(surface, nx, ny);
         }

@@ -40,9 +40,17 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
             let destination = if returning { Some(town) } else { carrier.target_settlement.and_then(|id| civ.polis.get(id)) };
             let cargo = carrier.carry.kind.map_or_else(
                 || "empty".to_owned(), |kind| format!("{} {:?}", carrier.carry.amount, kind));
-            let _ = write!(&mut caravan_line, "\n{} caravan: {} to {}",
+            use demiurge_core::civilization::oikonomia::TradeRouteStatus;
+            let route = destination.map_or("destination unknown", |place| {
+                match s.kingdoms.trade_route_status(&s.world, (carrier.x,carrier.y), place.site) {
+                    TradeRouteStatus::Reachable => "route open",
+                    TradeRouteStatus::NoLoadedRoute => "waiting: no route through active terrain",
+                    TradeRouteStatus::SearchLimit => "waiting: route unconfirmed",
+                }
+            });
+            let _ = write!(&mut caravan_line, "\n{} caravan: {} to {} ({})",
                 if returning { "Returning" } else { "Outbound" }, cargo,
-                destination.map_or("unknown destination", |place| place.name.as_str()));
+                destination.map_or("unknown destination", |place| place.name.as_str()), route);
         }
         let latest = civ.chronicle.recent_events().iter().rev()
             .find(|e| e.primary_settlement == Some(town.id) || e.secondary_settlement == Some(town.id))
