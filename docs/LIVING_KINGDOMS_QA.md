@@ -19,7 +19,23 @@
 - Verify each portrait/settlement/lair draws from real authoritative records through the DMR3 packet and native decoder. Check finite positions, atlas slot and UV bounds, visibility under vegetation/particle load, and renderer cap (2,048 background / 4,096 foreground). At a distant zoom, avoid tiny duplicated art or a disappearing settlement: use bounded markers if the build ships them.
 - Run python3 -m unittest discover -s android/tools -p test_verify_engine_apk.py under Linux with Info-ZIP installed. Run the repository's Android build script with DEMIURGE_ANDROID_OUT aimed at the new candidate directory. Verify production app ID, ARM64-only, no debug flag, exact embedded SPIR-V provenance, signed-to-unsigned content equivalence, and zipalign -c -P 16 4.
 
-## River Crossing sandbox (build 52)
+## Frontiers (build 53)
+
+- **Life → Found a goblin settlement** on viable dry land. One founder is a
+  real trader. No treaty, cargo, or stock is granted beyond normal founding.
+- **Life → Found a demon settlement** on dry Aether Grove with at least 64
+  magic. Celestial Anomaly can create an eligible tile; a successful founding
+  uses 48 magic. Rejection must not spend magic or alter settlements.
+- Use **Life → Inspect** to read an individual animal on an unclaimed tile,
+  scout accessible resource stocks, or see settlement and caravan causes.
+- In **Powers**, use the grouped catalog; **Brush** opens both footprint and
+  intensity controls. Zoom close to a wet/dry bank or ridge to inspect subtle
+  topographic shading. Overview and emergency hazard markers remain readable.
+- Up to six settlements share one realm. At most 48 working regions across
+  claims and lairs are admitted. This is a bounded milestone, not limitless
+  independent simulations.
+
+## River Crossing sandbox (build 52 onward)
 
 From the main screen choose **Living Kingdoms → River Crossing · Test sandbox**.
 This authored Tiny seed-4507 scenario has its own DME5 file; it does not open or

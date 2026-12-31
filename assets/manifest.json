@@ -435,8 +435,8 @@
       "path": "assets/runtime/aesthera_painterly_2048.png",
       "width": 2048,
       "height": 2048,
-      "bytes": 4179468,
-      "sha256": "5d3d3756b33d29f75d52c502b5be530ec65ccf7e69409fc2b9730ba764bc9d4e",
+      "bytes": 4202339,
+      "sha256": "9ff70ea5b0f6634528e12c75a6571ca09b8304f8047c9488e3c7555e310d38b3",
       "vulkan_slot": "u_surveyor_atlas (slot 1; legacy 512x512 preserved)"
     },
     {
@@ -451,8 +451,8 @@
     {
       "id": "aesthera_painterly_manifest",
       "path": "assets/runtime/aesthera_painterly_manifest.json",
-      "bytes": 25066,
-      "sha256": "3ad683e4df36252f98912be843f06abec28c60ebbbd7c6afff97ab52db4728a5"
+      "bytes": 27811,
+      "sha256": "c349eec8bcc5b50a2ff3ba235425a11767ad75b58790eea23e361646593abfe2"
     }
   ]
 }

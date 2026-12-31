@@ -4,7 +4,7 @@
 
 <h1 align="center">DEMIURGE</h1>
 <p align="center"><strong>Raise the land. Let the world answer.</strong><br>
-An original god sandbox for Android, built in Rust and rendered natively in Vulkan by EIDOLITH AION.</p>
+An original god sandbox for Android, built in Rust and rendered natively in Vulkan by EIDOLITH.</p>
 
 <p align="center">
   <a href="https://github.com/ShamelesAbyss/DEMIURGE/releases/latest"><strong>Get the latest signed APK</strong></a> &nbsp;·&nbsp;
@@ -13,18 +13,25 @@ An original god sandbox for Android, built in Rust and rendered natively in Vulk
   <a href="docs/media/branding/apotheosis-banner.jpg">Still banner</a>
 </p>
 
-## Next build: PROMETHEUS Worldseed
+## Living Kingdoms · Frontiers development track
 
-The signed Apotheosis release below still uses AION. Build 49 moves the Rust
-runtime and Android Vulkan build to [EIDOLITH v0.7.0 PROMETHEUS](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.7.0).
+This source track uses [EIDOLITH v0.8.0 ETHELIA](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.8.0).
+For installable public builds go to [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases);
+the development track is not the public APK.
 
-- **Lantern Caps** appear in the Aether Grove. Drier sites show low young caps;
-  moist, fertile ground brings out tall layered caps. Flooding or fire clears
-  the silhouette from the live scene. The variation follows existing world
-  state and needs no save migration.
-- **Worldseed** is the original adaptive Android icon: jade land above an
-  ember core in a bronze ring.
-- [Engine integration and build evidence](docs/PROMETHEUS_WORLDSEED.md).
+- **A world you can read.** Fit the whole map with **World**, pinch into a
+  crossing, and see changing streams, shoreline foam, and terrain relief.
+- **Six founder cultures.** Humans, dwarves, elves, orcs, goblins, and demons
+  have authored silhouettes and different starting roles. Found viable towns,
+  watch residents build, and inspect actual inventories, routes, and events.
+- **River Crossing.** A separate test sandbox lets you flood an active trade
+  route, save and reopen it, clear the crossing, and watch the original shipment
+  finish. It never opens the normal realm save.
+- **God tools.** Grouped powers, scalable brushes and intensity controls, plus
+  read-only site surveys of accessible food, timber, stone, and ore.
+
+[What to test on Android](docs/LIVING_KINGDOMS_QA.md) ·
+[Worldseed (PROMETHEUS) integration notes](docs/PROMETHEUS_WORLDSEED.md)
 
 ## Apotheosis · The Ascension of Worlds
 
@@ -59,7 +66,7 @@ Start with a seed. Cut a river through a valley, call rain, bring in wildlife, o
 
 The broader Apotheosis source includes deeper civilization, neural, audio, and interface systems. The new Android realm does **not** expose the full civilization progression, Sovereign panels, adaptive audio, or all 48 powers. The reference galleries show visual direction, not a promise that the game can reproduce every scene in them.
 
-## What was verified
+## What was verified for Apotheosis
 
 | Check | Result |
 | :--- | :--- |

@@ -42,10 +42,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final int TAP_POWER = -1;
     private static final int TAP_INSPECT = 0;
     private static final String[] LIFE_ACTIONS = {
-            "Inspect a settlement", "Found a human settlement",
+            "Inspect a settlement or survey land", "Found a human settlement",
             "Found a dwarf settlement", "Place a Wisp Lair",
-            "Found an elf settlement", "Found an orc settlement"
+            "Found an elf settlement", "Found an orc settlement",
+            "Found a goblin settlement", "Found a demon settlement"
     };
+    private static final String[] INTENSITY_NAMES = {"Gentle", "Standard", "Cataclysmic"};
     private static final int[] BRUSHES = {1, 3, 5, 9, 15};
     private static final int[] POWER_IDS = {2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18,
             22, 23, 24, 26, 27, 28, 29, 32, 33, 38, 40, 41, 42, 43, 44, 46, 47};
@@ -83,7 +85,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private Button lifeButton, powerButton, runButton, stepButton, saveButton, toolsButton;
     private long host, session;
     private long initialPresent, proofDeadline;
-    private int width, height, brush = 5, powerIndex = 5;
+    private int width, height, brush = 5, powerIndex = 5, powerIntensity = 1;
     private int tapAction = TAP_POWER;
     private boolean resumed, started, attached, proven, dirty, running, multiTouch, castReady;
     private boolean drawPosted, riverScenario;
@@ -250,7 +252,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             failStart("Painterly atlases unavailable · Return to Pantheon");
             return;
         }
-        if (!ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], brush, 1)) {
+        if (!ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], brush, powerIntensity)) {
             failStart("Living Kingdoms power catalog unavailable");
             return;
         }
@@ -315,7 +317,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     private void selectedToolStatus() {
         if (tapAction == TAP_POWER) {
-            status.setText(POWER_NAMES[powerIndex] + " / " + brush + "x" + brush);
+            status.setText(POWER_NAMES[powerIndex] + " / " + brush + "x" + brush + " / " + INTENSITY_NAMES[powerIntensity]);
         } else {
             status.setText(LIFE_ACTIONS[tapAction] + ". Tap the world.");
         }
@@ -323,12 +325,32 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
 
     private void showPowers() {
-        new AlertDialog.Builder(this).setTitle("God powers")
-                .setSingleChoiceItems(POWER_NAMES, powerIndex, new DialogInterface.OnClickListener() {
+        if (!ready()) return;
+        final String[] groups = {"Shape the land", "Life and healing", "Weather and fire", "Arcane and disasters", "All powers"};
+        new AlertDialog.Builder(this).setTitle("God powers").setItems(groups, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface dialog, int which) {
+                if (which == 0) showPowerGroup(groups[which], 0, 8);
+                else if (which == 1) showPowerGroup(groups[which], 8, 14);
+                else if (which == 2) showPowerGroup(groups[which], 14, 21);
+                else if (which == 3) showPowerGroup(groups[which], 21, POWER_IDS.length);
+                else if (which == 4) showPowerGroup(groups[which], 0, POWER_IDS.length);
+            }
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void showPowerGroup(String title, int start, int end) {
+        if (!ready()) return;
+        String[] labels = java.util.Arrays.copyOfRange(POWER_NAMES, start, end);
+        int selected = powerIndex >= start && powerIndex < end ? powerIndex - start : -1;
+        new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels, selected,
+                new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
-                        if (ApotheosisBridge.selectPower(session, POWER_IDS[which], brush, 1)) {
-                            powerIndex = which;
+                        int index = start + which;
+                        if (ready() && index >= start && index < end
+                                && ApotheosisBridge.selectPower(session, POWER_IDS[index], brush, powerIntensity)) {
+                            powerIndex = index;
                             tapAction = TAP_POWER;
+                            castReady = false;
                             selectedToolStatus();
                             requestDraw();
                         }
@@ -360,7 +382,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             return;
         }
         if (action == TAP_INSPECT) {
-            new AlertDialog.Builder(this).setTitle("Settlement")
+            new AlertDialog.Builder(this).setTitle("Life inspection")
                     .setMessage(result)
                     .setPositiveButton(android.R.string.ok, null).show();
         } else {
@@ -373,10 +395,41 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
 
     private void showBrushes() {
+        if (!ready()) return;
+        new AlertDialog.Builder(this).setTitle("Power controls")
+                .setItems(new String[] {"Brush size", "Intensity: " + INTENSITY_NAMES[powerIntensity]},
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) chooseBrushSize();
+                        else if (which == 1) choosePowerIntensity();
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void choosePowerIntensity() {
+        if (!ready()) return;
+        new AlertDialog.Builder(this).setTitle("Power intensity").setSingleChoiceItems(INTENSITY_NAMES, powerIntensity,
+                new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (ready() && which >= 0 && which < INTENSITY_NAMES.length
+                                && ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], brush, which)) {
+                            powerIntensity = which;
+                            castReady = false;
+                            selectedToolStatus();
+                            requestDraw();
+                        }
+                        dialog.dismiss();
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void chooseBrushSize() {
+        if (!ready()) return;
         String[] labels = {"1×1", "3×3", "5×5", "9×9", "15×15"};
         new AlertDialog.Builder(this).setTitle("Brush size").setItems(labels, new DialogInterface.OnClickListener() {
             @Override public void onClick(DialogInterface dialog, int which) {
-                if (ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], BRUSHES[which], 1)) {
+                if (ready() && which >= 0 && which < BRUSHES.length
+                        && ApotheosisBridge.selectPower(session, POWER_IDS[powerIndex], BRUSHES[which], powerIntensity)) {
                     brush = BRUSHES[which];
                     selectedToolStatus();
                     requestDraw();

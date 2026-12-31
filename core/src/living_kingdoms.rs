@@ -21,11 +21,14 @@ use std::collections::{BTreeMap, BTreeSet};
 mod survey;
 pub mod river_scenario;
 
-const MAX_SETTLEMENTS: usize = 4;
+const MAX_SETTLEMENTS: usize = 6;
+const MAX_PINNED_REGIONS: usize = 48;
 const MAX_LAIRS: usize = 8;
 const RADIUS: u16 = 12;
 const LAIR_RADIUS: u16 = 2;
 const MAGIC_COST: u8 = 24;
+pub const DEMON_MAGIC_MIN: u8 = 64;
+pub const DEMON_MAGIC_COST: u8 = 48;
 const MAX_CHECKPOINT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub enum Culture {
     Dwarf = 1,
     Elf = 2,
     Orc = 3,
+    Goblin = 4,
+    Demon = 5,
 }
 impl Culture {
     pub fn label(self) -> &'static str {
@@ -43,6 +48,8 @@ impl Culture {
             Self::Dwarf => "Dwarf",
             Self::Elf => "Elf",
             Self::Orc => "Orc",
+            Self::Goblin => "Goblin",
+            Self::Demon => "Demon",
         }
     }
     fn from_byte(b: u8) -> Option<Self> {
@@ -51,6 +58,8 @@ impl Culture {
             1 => Some(Self::Dwarf),
             2 => Some(Self::Elf),
             3 => Some(Self::Orc),
+            4 => Some(Self::Goblin),
+            5 => Some(Self::Demon),
             _ => None,
         }
     }
@@ -109,15 +118,24 @@ impl LivingKingdoms {
         self.civilization.polis.iter().map(|p| p.site)
     }
 
+    fn pinned_regions(&self, side: u16) -> BTreeSet<RegionCoord> {
+        let mut regions = BTreeSet::new();
+        for site in self.sites() {
+            insert_regions(&mut regions, site, RADIUS, side);
+        }
+        for lair in &self.lairs {
+            insert_regions(&mut regions, (lair.x, lair.y), LAIR_RADIUS, side);
+        }
+        regions
+    }
+
     /// Pin the bounded working set for this tick regardless of viewport.
     /// Do this before environmental physics, not just before civilization.
     pub fn refresh_residency(&self, world: &mut OmnisphereWorld) {
-        let mut regions = BTreeSet::new();
-        for site in self.sites() {
-            insert_regions(&mut regions, site, RADIUS, world.side());
-        }
-        for lair in &self.lairs {
-            insert_regions(&mut regions, (lair.x, lair.y), LAIR_RADIUS, world.side());
+        let regions = self.pinned_regions(world.side());
+        debug_assert!(regions.len() <= MAX_PINNED_REGIONS);
+        if world.cache.max_resident() < regions.len() {
+            world.cache.set_max_resident(regions.len());
         }
         for coord in regions {
             world.cache.ensure_resident(&world.settings, coord);
@@ -143,6 +161,7 @@ impl LivingKingdoms {
             return Err(FoundError::OutsideLoadedRegion);
         };
         if !passable(cell)
+            || (culture == Culture::Demon && !demon_site(cell))
             || self
                 .lairs
                 .iter()
@@ -150,10 +169,15 @@ impl LivingKingdoms {
         {
             return Err(FoundError::Impassable);
         }
-        self.refresh_residency(world);
-        let mut extra = BTreeSet::new();
-        insert_regions(&mut extra, (x, y), RADIUS, world.side());
-        for coord in extra {
+        let mut pinned = self.pinned_regions(world.side());
+        insert_regions(&mut pinned, (x, y), RADIUS, world.side());
+        if pinned.len() > MAX_PINNED_REGIONS {
+            return Err(FoundError::CapacityReached);
+        }
+        if world.cache.max_resident() < pinned.len() {
+            world.cache.set_max_resident(pinned.len());
+        }
+        for coord in pinned {
             world.cache.ensure_resident(&world.settings, coord);
         }
         let surface = RealmSurface::new(world, self.sites().chain([(x, y)]));
@@ -161,7 +185,7 @@ impl LivingKingdoms {
             Culture::Human => 3,
             Culture::Dwarf => 5,
             Culture::Elf => 4,
-            Culture::Orc => 5,
+            Culture::Orc | Culture::Goblin | Culture::Demon => 5,
         };
         let id = self
             .civilization
@@ -187,6 +211,16 @@ impl LivingKingdoms {
                 priorities.wood_weight = 40;
                 Some((Occupation::Miner, Occupation::Guard))
             }
+            Culture::Goblin => {
+                priorities.trade_weight = 70;
+                priorities.food_weight = 52;
+                Some((Occupation::Miner, Occupation::Trader))
+            }
+            Culture::Demon => {
+                priorities.defense_weight = 45;
+                priorities.build_weight = 50;
+                Some((Occupation::Miner, Occupation::Healer))
+            }
         };
         if let Some((from, to)) = first_roles {
             if let Some(worker) = self.civilization.inhabitants.iter_mut()
@@ -196,6 +230,10 @@ impl LivingKingdoms {
             }
         }
         self.cultures.insert(id, culture);
+        if culture == Culture::Demon {
+            let tile = world.cell_mut(x, y).expect("dry arcane founder site was validated");
+            tile.magic -= DEMON_MAGIC_COST;
+        }
         Ok(id)
     }
 
@@ -209,7 +247,8 @@ impl LivingKingdoms {
     ) -> String {
         let founders = match action {
             0 => Some(Culture::Human), 1 => Some(Culture::Dwarf),
-            3 => Some(Culture::Elf), 4 => Some(Culture::Orc), _ => None,
+            3 => Some(Culture::Elf), 4 => Some(Culture::Orc),
+            5 => Some(Culture::Goblin), 6 => Some(Culture::Demon), _ => None,
         };
         if let Some(culture) = founders {
             return match self.found(world, culture, x, y) {
@@ -219,12 +258,20 @@ impl LivingKingdoms {
                         .polis
                         .get(id)
                         .expect("founder is registered");
+                    let detail = match culture {
+                        Culture::Goblin => " A trader joined; caravans still need stock and a route.".into(),
+                        Culture::Demon => format!(" Spent {DEMON_MAGIC_COST} site magic."),
+                        _ => String::new(),
+                    };
                     format!(
-                        "{} founded {} at ({x}, {y}) with {} residents.",
+                        "{} founded {} at ({x}, {y}) with {} residents.{detail}",
                         culture.label(),
                         std::str::from_utf8(site.name.as_bytes()).unwrap_or("Settlement"),
                         site.population_count
                     )
+                }
+                Err(FoundError::Impassable) if culture == Culture::Demon => {
+                    format!("Demon founders need dry Aether Grove with {DEMON_MAGIC_MIN} magic, away from fire and lairs. Try Celestial Anomaly.")
                 }
                 Err(FoundError::Impassable) => {
                     "Founders need dry land away from fire and lairs.".into()
@@ -234,7 +281,7 @@ impl LivingKingdoms {
                     "That site is too close to another settlement.".into()
                 }
                 Err(FoundError::CapacityReached) => {
-                    "This realm has reached its settlement limit.".into()
+                    "Settlement limit or active region budget reached.".into()
                 }
             };
         }
@@ -276,9 +323,12 @@ impl LivingKingdoms {
         {
             return Err("Choose a site farther from the settlement center.");
         }
-        let cell = world
-            .sample_or_cached(x, y)
-            .ok_or("That site is outside the realm.")?;
+        let mut pinned = self.pinned_regions(side);
+        insert_regions(&mut pinned, (x, y), LAIR_RADIUS, side);
+        if pinned.len() > MAX_PINNED_REGIONS {
+            return Err("Active region budget reached. Choose a site near an existing realm settlement.");
+        }
+        let cell = realm_tile(world, x, y).ok_or("That site is outside the realm.")?;
         if !passable(cell) || cell.magic < 32 {
             return Err("A Wisp Lair needs dry land with 32 magic. Try Celestial Anomaly first.");
         }
@@ -454,12 +504,16 @@ impl LivingKingdoms {
         if !bytes.is_empty() {
             return None;
         }
-        Some(Self {
-            civilization,
-            cultures,
-            lairs,
-        })
+        let next = Self { civilization, cultures, lairs };
+        if next.pinned_regions(side).len() > MAX_PINNED_REGIONS {
+            return None;
+        }
+        Some(next)
     }
+}
+
+fn demon_site(cell: RegionCell) -> bool {
+    cell.biome == BiomeKind::AetherGrove && cell.magic >= DEMON_MAGIC_MIN
 }
 
 fn realm_tile(world: &OmnisphereWorld, x: u16, y: u16) -> Option<RegionCell> {
@@ -749,5 +803,97 @@ mod tests {
             "Native seed 4507 Tiny sites: {places:?}; projected civ timings for 16 synthetic clock ticks: {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn goblin_and_demon_keep_real_roles_paid_magic_and_stable_save_ids() {
+        use crate::civilization::hominis::Occupation;
+        let mut world = realm();
+        let mut kin = LivingKingdoms::new(world.settings.seed);
+        let mut eco = BiosphereEcosystem::new(world.settings.seed, world.side(), 64);
+        let culture_cases = [
+            (Culture::Human, 100, 100), (Culture::Dwarf, 111, 100),
+            (Culture::Elf, 122, 100), (Culture::Orc, 133, 100),
+        ];
+        for (culture, x, y) in culture_cases {
+            kin.found(&mut world, culture, x, y).unwrap();
+        }
+        let legacy_bytes = kin.encode_checkpoint();
+        assert_eq!(LivingKingdoms::decode_checkpoint(&legacy_bytes, world.settings.seed, world.side())
+            .unwrap().encode_checkpoint(), legacy_bytes);
+
+        assert!(kin.action(&mut world, &mut eco, 5, 144, 100).contains("Goblin founded"));
+        let goblin = kin.civilization.polis.settlement_at_tile(144, 100).unwrap();
+        assert_eq!(kin.culture(goblin.id), Some(Culture::Goblin));
+        assert_eq!(goblin.priorities.trade_weight, 70);
+        assert_eq!(goblin.inventory.goods, 0);
+        assert!(kin.civilization.inhabitants.iter().any(|worker|
+            worker.settlement_id == goblin.id && worker.occupation == Occupation::Trader));
+
+        fn rejection_state(world: &OmnisphereWorld, kin: &LivingKingdoms)
+            -> (u64, Vec<u8>, Vec<(RegionCoord, u64)>) {
+            (world.state_hash(), kin.encode_checkpoint(),
+                world.cache.iter_resident().map(|(&coord, region)|
+                    (coord,region.last_access_seq)).collect())
+        }
+        let before = rejection_state(&world,&kin);
+        assert_eq!(kin.found(&mut world,Culture::Demon,140,130),Err(FoundError::Impassable),
+            "magic alone does not make a non-Grove tile a demon site");
+        assert_eq!(rejection_state(&world,&kin),before);
+        let site = world.cell_mut(140,130).unwrap();
+        site.biome=BiomeKind::AetherGrove;
+        site.magic=DEMON_MAGIC_MIN-1;
+        let before = rejection_state(&world,&kin);
+        assert!(kin.action(&mut world,&mut eco,6,140,130).contains("64 magic"));
+        assert_eq!(rejection_state(&world,&kin),before);
+        let site = world.cell_mut(140,130).unwrap();
+        site.magic=DEMON_MAGIC_MIN;
+        site.water=90;
+        let before = rejection_state(&world,&kin);
+        assert_eq!(kin.found(&mut world,Culture::Demon,140,130),Err(FoundError::Impassable));
+        assert_eq!(rejection_state(&world,&kin),before);
+        world.cell_mut(140,130).unwrap().water=0;
+        assert!(kin.action(&mut world,&mut eco,6,140,130).contains("Spent 48 site magic"));
+        let demon = kin.civilization.polis.settlement_at_tile(140,130).unwrap();
+        assert_eq!(kin.culture(demon.id),Some(Culture::Demon));
+        assert_eq!(demon.priorities.defense_weight,45);
+        assert!(kin.civilization.inhabitants.iter().any(|worker|
+            worker.settlement_id == demon.id && worker.occupation == Occupation::Healer));
+        assert_eq!(world.sample_or_cached(140,130).unwrap().magic,DEMON_MAGIC_MIN-DEMON_MAGIC_COST);
+        assert!(eco.creatures.is_empty());
+        assert_eq!(kin.civilization.polis.len(),6);
+        let bytes=kin.encode_checkpoint();
+        let mut reopen = LivingKingdoms::decode_checkpoint(&bytes,world.settings.seed,world.side()).unwrap();
+        assert_eq!(reopen.encode_checkpoint(),bytes);
+        world.tick += 1;
+        assert_eq!(kin.step(&mut world,&eco),reopen.step(&mut world,&eco));
+        assert_eq!(kin.encode_checkpoint(),reopen.encode_checkpoint());
+    }
+
+    #[test]
+    fn dispersed_claims_cannot_exceed_the_48_region_working_set() {
+        let mut world=realm();
+        let mut kin=LivingKingdoms::new(world.settings.seed);
+        for (x,y) in [(32,32),(96,32),(160,32),(224,32),(32,96)] {
+            *world.cell_mut(x,y).unwrap()=RegionCell {
+                biome:BiomeKind::Grassland,water:0,fire:0,lava:0,..RegionCell::default()
+            };
+            kin.found(&mut world,Culture::Human,x,y).unwrap();
+        }
+        for (i,(x,y)) in [(96,96),(160,96),(224,96),(32,160),(96,160),(160,160),(224,160)].into_iter().enumerate() {
+            kin.lairs.push(Lair {x,y,active:false,wisp:i as u64+1});
+        }
+        assert_eq!(kin.pinned_regions(world.side()).len(),MAX_PINNED_REGIONS);
+        *world.cell_mut(32,224).unwrap()=RegionCell {
+            biome:BiomeKind::AetherGrove,magic:80,water:0,fire:0,lava:0,..RegionCell::default()
+        };
+        let before=kin.encode_checkpoint();
+        assert_eq!(kin.found(&mut world,Culture::Demon,32,224),Err(FoundError::CapacityReached));
+        let mut eco=BiosphereEcosystem::new(world.settings.seed,world.side(),64);
+        assert!(kin.place_lair(&mut world,&mut eco,32,224).unwrap_err().contains("region budget"));
+        assert!(eco.creatures.is_empty());
+        assert_eq!(world.sample_or_cached(32,224).unwrap().magic,80);
+        assert_eq!(kin.encode_checkpoint(),before);
+        assert!(LivingKingdoms::decode_checkpoint(&before,world.settings.seed,world.side()).is_some());
     }
 }

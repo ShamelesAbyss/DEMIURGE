@@ -64,6 +64,16 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
             town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line);
     }
+    if let Some(creature) = s.ecosystem.creatures.iter().filter(|c|
+        c.health > 0 && c.x.floor() == f32::from(x) && c.y.floor() == f32::from(y))
+        .min_by_key(|c| c.id)
+    {
+        let species = creature.species.descriptor();
+        return format!("{} #{} | {:?}\n{}\nHealth {} | Energy {} | Age {} ticks\nCondition: {}",
+            species.name, creature.id, species.trophic, species.summary,
+            creature.health, creature.energy, creature.age,
+            if creature.diseased { "ill" } else { "no disease observed" });
+    }
     if let Some(c) = s.world.sample_or_cached(x, y) {
         format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}\n\n{}", x, y, c.biome, c.water, c.forage, c.magic, s.kingdoms.survey_site(&s.world,x,y))
     } else { "No tile at this point.".to_owned() }
@@ -84,6 +94,8 @@ fn culture_house(culture: Option<Culture>) -> PainterlySprite {
         Some(Culture::Dwarf) => PainterlySprite::CobaltCottage,
         Some(Culture::Elf) => PainterlySprite::Farmstead,
         Some(Culture::Orc) => PainterlySprite::Gatehouse,
+        Some(Culture::Goblin) => PainterlySprite::MarketSquare,
+        Some(Culture::Demon) => PainterlySprite::AetherSanctum,
         _ => PainterlySprite::TerracottaCottage,
     }
 }
@@ -136,6 +148,8 @@ pub(super) fn queue_kingdoms(
                 Some(Culture::Dwarf) => (1344,1920),
                 Some(Culture::Elf) => (1024,1984),
                 Some(Culture::Orc) => (1344,1984),
+                Some(Culture::Goblin) => (1728,1920),
+                Some(Culture::Demon) => (1728,1984),
                 _ => (1024,1920),
             };
             atlas_actor(sprites,x,y,(pitch*1.18).clamp(10.0,208.0),slot_x+64*frame,slot_y,c.facing_west,light);
@@ -203,6 +217,8 @@ pub(super) fn emit_borders(
             Some(Culture::Dwarf) => [0.40,0.70,0.97,0.59],
             Some(Culture::Elf) => [0.43,0.90,0.52,0.59],
             Some(Culture::Orc) => [0.91,0.39,0.33,0.59],
+            Some(Culture::Goblin) => [0.82,0.90,0.35,0.59],
+            Some(Culture::Demon) => [0.93,0.46,0.92,0.59],
             _ => [0.98,0.73,0.36,0.59],
         };
         for (dx,dy,rect) in [

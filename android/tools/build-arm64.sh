@@ -108,7 +108,7 @@ esac
 "$BUILD_TOOLS/aapt2" compile --dir "$RES" -o "$STAGE/resources.zip"
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" "${debug_args[@]}" \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$COMPILE_SDK" \
-    --version-code 52 --version-name 0.3.1-river-crossing --auto-add-overlay -R "$STAGE/resources.zip" \
+    --version-code 53 --version-name 0.3.2-frontiers --auto-add-overlay -R "$STAGE/resources.zip" \
     -o "$STAGE/base.apk"
 cp "$STAGE/dex/classes.dex" "$STAGE/pkg/classes.dex"
 cp "$EIDOLITH_ROOT/LICENSE" "$STAGE/pkg/META-INF/LICENSE-EIDOLITH.txt"
