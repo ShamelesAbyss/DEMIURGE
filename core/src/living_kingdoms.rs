@@ -19,6 +19,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod survey;
+pub mod river_scenario;
 
 const MAX_SETTLEMENTS: usize = 4;
 const MAX_LAIRS: usize = 8;

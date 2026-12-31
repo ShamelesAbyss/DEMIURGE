@@ -490,7 +490,7 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
         realm.setContentDescription("Open a new painterly Living Kingdoms realm");
         realm.setOnClickListener(new android.view.View.OnClickListener() {
             @Override public void onClick(android.view.View ignored) {
-                startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class));
+                chooseLivingKingdomsMode();
             }
         });
         fileButtons.addView(realm, new LinearLayout.LayoutParams(0, -1, 1f));
@@ -1016,10 +1016,21 @@ public final class DemiurgeActivity extends Activity implements SurfaceHolder.Ca
                     }
                 }).setNeutralButton("Living Kingdoms", new android.content.DialogInterface.OnClickListener() {
                     @Override public void onClick(android.content.DialogInterface dialog, int which) {
-                        startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class));
+                        chooseLivingKingdomsMode();
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void chooseLivingKingdomsMode() {
+        new android.app.AlertDialog.Builder(this).setTitle("Living Kingdoms")
+                .setItems(new String[] {"Open my realm", "River Crossing · Test sandbox"},
+                        new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int index) {
+                        startActivity(new Intent(DemiurgeActivity.this, ApotheosisActivity.class)
+                                .putExtra(ApotheosisActivity.EXTRA_RIVER_CROSSING, index == 1));
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseBackupDestination() {

@@ -589,6 +589,31 @@ pub unsafe extern "C" fn dm_cosmogenesis_preview(
     need as i32
 }
 
+/// A dedicated authored sandbox, separate from the owner's ordinary realm.
+#[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_river_scenario() -> *mut ApotheosisSession {
+    use demiurge_core::living_kingdoms::river_scenario as scenario;
+    let Ok((world, kingdoms)) = scenario::build() else { return ptr::null_mut(); };
+    let Ok(mut session) = ApotheosisSession::new(world.settings.clone()) else { return ptr::null_mut(); };
+    session.world = world;
+    session.kingdoms = kingdoms;
+    session.set_camera(f32::from(scenario::CROSSING.0), f32::from(scenario::CROSSING.1), 34.0);
+    Box::into_raw(Box::new(session))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_river_power(ptr_s: *mut ApotheosisSession, flood: i32) -> i32 {
+    use demiurge_core::living_kingdoms::river_scenario::CROSSING;
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
+    let old = (s.hud.selected_power, s.hud.brush, s.hud.intensity);
+    s.hud.selected_power = if flood != 0 { PowerId::Flood } else { PowerId::Drought };
+    s.hud.brush = BrushSize::Single;
+    s.hud.intensity = PowerIntensity::Standard;
+    let ok = s.cast_selected_at(CROSSING.0, CROSSING.1);
+    (s.hud.selected_power, s.hud.brush, s.hud.intensity) = old;
+    i32::from(ok)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dm_apotheosis_create(seed: u64, size_preset: u8, archetype: u8) -> *mut ApotheosisSession {
     let s = WorldGenSettings {

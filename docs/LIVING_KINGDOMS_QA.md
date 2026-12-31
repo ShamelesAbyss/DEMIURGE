@@ -19,6 +19,29 @@
 - Verify each portrait/settlement/lair draws from real authoritative records through the DMR3 packet and native decoder. Check finite positions, atlas slot and UV bounds, visibility under vegetation/particle load, and renderer cap (2,048 background / 4,096 foreground). At a distant zoom, avoid tiny duplicated art or a disappearing settlement: use bounded markers if the build ships them.
 - Run python3 -m unittest discover -s android/tools -p test_verify_engine_apk.py under Linux with Info-ZIP installed. Run the repository's Android build script with DEMIURGE_ANDROID_OUT aimed at the new candidate directory. Verify production app ID, ARM64-only, no debug flag, exact embedded SPIR-V provenance, signed-to-unsigned content equivalence, and zipalign -c -P 16 4.
 
+## River Crossing sandbox (build 52)
+
+From the main screen choose **Living Kingdoms → River Crossing · Test sandbox**.
+This authored Tiny seed-4507 scenario has its own DME5 file; it does not open or
+write the ordinary Living Kingdoms slot. Its starter treaty and cargo stocks
+are deliberately pre-seeded. Town actions, bridge/path decisions, shipment
+debits, and deliveries still run on the ordinary simulation.
+
+1. Leave the world paused. Step once so a caravan can load. Use the Life inspector
+   in the home town at (112,112) to check its cargo and destination (120,112).
+2. Press **Flood crossing** and then **Step**. Inspect the same trader: the
+   crossing at (116,112) should be impassable and cargo should still be in transit.
+   The southern alternate at (112,120) must not steal a loaded shipment.
+3. **Save**, close the realm, reopen the River Crossing sandbox, and inspect
+   again. The normal Living Kingdoms realm should be unchanged.
+4. While paused, press **Dry crossing** until the route reopens (four presses
+   remove one standard authored Flood if no other water has arrived). Step to
+   watch the original shipment continue, and inspect both towns for delivery
+   and the return shipment. Water can continue to move between steps.
+5. On the Fold, also try World → pinch back to the crossing and rotate with the
+   world paused. Coast animation should continue without advancing the trade
+   simulation. Record the build and separate host tests from device observations.
+
 ## Physical Android: one focused test route
 
 Use a signed candidate and a fresh disposable Apotheosis world. Record APK build, Android version, device, seed, world size, archetype and initial generation settings. Never clear the user's existing app data just to obtain a fixture.
