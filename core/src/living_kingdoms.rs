@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod survey;
 pub mod river_scenario;
+pub mod refuge_scenario;
 
 const MAX_SETTLEMENTS: usize = 6;
 const MAX_PINNED_REGIONS: usize = 48;
@@ -401,7 +402,12 @@ impl LivingKingdoms {
         }
         let surface = RealmSurface::new(world, self.sites());
         self.civilization.refresh_territory(&surface);
-        let report = self.civilization.step(&surface);
+        let cultures = &self.cultures;
+        let report = crate::civilization::oikonomia::step_civilization_with_refuge(
+            &mut self.civilization, &surface, &|from,to| {
+                cultures.get(&from).zip(cultures.get(&to)).is_some_and(|(a,b)| a == b)
+            },
+        );
         self.civilization.refresh_territory(&surface);
         report
     }

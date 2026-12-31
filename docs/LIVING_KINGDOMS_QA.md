@@ -19,6 +19,26 @@
 - Verify each portrait/settlement/lair draws from real authoritative records through the DMR3 packet and native decoder. Check finite positions, atlas slot and UV bounds, visibility under vegetation/particle load, and renderer cap (2,048 background / 4,096 foreground). At a distant zoom, avoid tiny duplicated art or a disappearing settlement: use bounded markers if the build ships them.
 - Run python3 -m unittest discover -s android/tools -p test_verify_engine_apk.py under Linux with Info-ZIP installed. Run the repository's Android build script with DEMIURGE_ANDROID_OUT aimed at the new candidate directory. Verify production app ID, ARM64-only, no debug flag, exact embedded SPIR-V provenance, signed-to-unsigned content equivalence, and zipalign -c -P 16 4.
 
+## Flood Refuge sandbox (build 55)
+
+Choose **Living Kingdoms → Flood Refuge · Test sandbox**. This Tiny 4507 test
+has two Human settlements with a peaceful treaty. The origin starts low on
+food; the receiving town has stocked meals and an operational dry house.
+These are authored starting conditions, not a forced migration script.
+
+1. Use **Flood homes** at (112,112), then **Step**. Inspect the affected town
+   and look for a relocation plan. The source site floods while the dry path
+   east stays open.
+2. Save and reopen **Flood Refuge** mid-walk. The traveler keeps their
+   identity, health, ancestry, origin and existing plan. Ordinary realm and
+   River Crossing files are never opened by this test slot.
+3. Step until the resident reaches the receiving house near (121,112).
+   Inspect both towns and follow the migration entry in their recent histories.
+   Refuge arrival does not manufacture stock or people. Ordinary births and
+   deaths can still alter total population and have separate history records.
+4. Flood the trail rather than the homes in a separate experiment. A traveler
+   may wait instead of taking an impossible route. Clear it and step again.
+
 ## Wilds (build 54)
 
 - A new Tiny Archipelago with seed **4507** and roughly 24% land is a useful

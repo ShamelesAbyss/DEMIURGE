@@ -124,6 +124,24 @@ pub fn step_civilization(
     civ: &mut CivilizationState,
     surface: &dyn WorldSurfaceAccess,
 ) -> CivilizationTickReport {
+    step_civilization_inner(civ, surface, None)
+}
+
+/// Living Kingdoms extends the same economy with persistent safe relocation.
+pub fn step_civilization_with_refuge(
+    civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess,
+    compatible: &dyn Fn(SettlementId, SettlementId) -> bool,
+) -> CivilizationTickReport {
+    step_civilization_inner(civ, surface, Some(compatible))
+}
+
+type RefugeCompatibility<'a> = &'a dyn Fn(SettlementId, SettlementId) -> bool;
+
+fn step_civilization_inner(
+    civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess, refuge: Option<RefugeCompatibility<'_>>,
+) -> CivilizationTickReport {
+    let enable_refuge = refuge.is_some();
+    let mut refuge_budget = super::refuge::RefugeBudget::default();
     let mut report = CivilizationTickReport::default();
     let Some(next_tick) = surface.tick_count().checked_add(0) else { return report; };
     if civ.tick >= next_tick && civ.tick > 0 {
@@ -330,13 +348,18 @@ pub fn step_civilization(
 
         // Authoritative execution of chosen goal — never bypasses physical rules.
         if hazard_i16 >= LOGOS_Q {
-            civ.inhabitants[idx].goal = ActionGoal::FleeHazard;
+            if !enable_refuge || civ.inhabitants[idx].goal != ActionGoal::Relocate {
+                civ.inhabitants[idx].goal = ActionGoal::FleeHazard;
+            }
             if let Some((nx, ny)) = cardinal_neighbors(cx, cy)
                 .find(|&(nx, ny)| is_tile_passable(surface, &bridges, nx, ny) && !surface.is_tile_hot(nx, ny))
             {
                 move_citizen(&mut civ.inhabitants[idx], nx, ny);
                 civ.ledger.record_traffic(surface, nx, ny);
             }
+        } else if refuge.is_some_and(|compatible| super::refuge::step_resident(
+            civ, surface, &bridges, idx, tick, &mut refuge_budget, compatible)) {
+            // A resident is following or safely waiting on a persisted relocation.
         } else if !civ.inhabitants[idx].carry.is_empty() && civ.inhabitants[idx].goal == ActionGoal::ReturnCargo {
             // Walk back to owning settlement and physically deposit carried cargo.
             if cx.abs_diff(site.0) + cy.abs_diff(site.1) <= 1 {
@@ -399,7 +422,7 @@ pub fn step_civilization(
                 civ.inhabitants[idx].energy = civ.inhabitants[idx].energy.saturating_add(16).min(100);
                 civ.inhabitants[idx].health = civ.inhabitants[idx].health.saturating_add(2).min(MAX_CITIZEN_HEALTH);
             }
-        } else if intent == LogosIntent::TradeOrRelocate && civ.polis.get(sid).is_some_and(|s| s.famine_ticks >= 12) {
+        } else if !enable_refuge && intent == LogosIntent::TradeOrRelocate && civ.polis.get(sid).is_some_and(|s| s.famine_ticks >= 12) {
             // Voluntary migration away from prolonged famine to a peaceful settlement with beds.
             if let Some(target_sid) = peace_trade_partners.get(&sid).and_then(|list| {
                 list.iter().copied().find(|&other| {

@@ -62,9 +62,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             "Herald of dawn"};
 
     static { System.loadLibrary("demiurge"); }
-    static final String EXTRA_RIVER_CROSSING = "com.shamelessabyss.demiurge.RIVER_CROSSING";
-    private static native long createRealm(long seed, int size, int archetype, boolean scenario);
-    private static native boolean riverPower(long host, boolean flood);
+    static final String EXTRA_LIVING_TRIAL = "com.shamelessabyss.demiurge.LIVING_TRIAL";
+    private static native long createRealm(long seed, int size, int archetype, int scenario);
+    private static native boolean trialPower(long host, boolean flood, boolean refuge);
     private static native void destroyRealm(long host);
     private static native long realmSession(long host);
     private static native boolean attachRealm(long host, Surface surface, int width, int height);
@@ -90,7 +90,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private int width, height, brush = 5, powerIndex = 5, powerIntensity = 1;
     private int tapAction = TAP_POWER;
     private boolean resumed, started, attached, proven, dirty, running, multiTouch, castReady;
-    private boolean drawPosted, riverScenario;
+    private boolean drawPosted;
+    private int trial;
     private Button floodCrossing, drainCrossing;
     private final Runnable drawFrame = new Runnable() {
         @Override public void run() {
@@ -123,9 +124,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         super.onCreate(state);
         // Existing Apotheosis saves stay untouched; populated Living Kingdoms
         // checkpoints belong to this separate slot.
-        riverScenario = getIntent().getBooleanExtra(EXTRA_RIVER_CROSSING, false);
-        worldFile = new AtomicFile(new File(getFilesDir(), riverScenario
-                ? "living-kingdoms-river-crossing.dme5" : "living-kingdoms-active.dme5"));
+        trial = Math.max(0, Math.min(2, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
+        String slot = trial == 2 ? "living-kingdoms-flood-refuge.dme5"
+                : trial == 1 ? "living-kingdoms-river-crossing.dme5" : "living-kingdoms-active.dme5";
+        worldFile = new AtomicFile(new File(getFilesDir(), slot));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -142,7 +144,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         status = new TextView(this);
         status.setTextSize(15f);
         status.setTextColor(0xffeed6a1);
-        status.setText(riverScenario ? "River Crossing · Test sandbox" : "Living Kingdoms");
+        status.setText(trial == 2 ? "Flood Refuge · Test sandbox" : trial == 1 ? "River Crossing · Test sandbox" : "Living Kingdoms");
         status.setMaxLines(2);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Button worldView = new Button(this);
@@ -196,12 +198,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             }
         });
         root.addView(actions);
-        if (riverScenario) {
+        if (trial != 0) {
             LinearLayout river = new LinearLayout(this);
-            floodCrossing = button(river, "Flood crossing", new Runnable() {
+            floodCrossing = button(river, trial == 2 ? "Flood homes" : "Flood crossing", new Runnable() {
                 @Override public void run() { changeCrossing(true); }
             });
-            drainCrossing = button(river, "Dry crossing", new Runnable() {
+            drainCrossing = button(river, trial == 2 ? "Dry homes" : "Dry crossing", new Runnable() {
                 @Override public void run() { changeCrossing(false); }
             });
             root.addView(river);
@@ -212,7 +214,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
         try {
             byte[] payload = readWorld();
-            if (payload == null && riverScenario) {
+            if (payload == null && trial != 0) {
                 openRealm(4507L, 0, 0, null);
             } else if (payload == null) {
                 SovereignMenus.showCosmogenesisDialog(this,
@@ -244,7 +246,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     private void openRealm(long seed, int size, int archetype, byte[] saved) {
         if (started || isFinishing() || isDestroyed()) return;
-        host = createRealm(seed, size, archetype, riverScenario && saved == null);
+        host = createRealm(seed, size, archetype, saved == null ? trial : 0);
         session = host == 0L ? 0L : realmSession(host);
         if (session == 0L || (saved != null && !ApotheosisBridge.loadDme5(session, saved))) {
             failStart("Living Kingdoms world unavailable · Files unchanged");
@@ -294,10 +296,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
 
     private void changeCrossing(boolean flood) {
-        if (!riverScenario || !ready()) return;
-        if (riverPower(host, flood)) {
+        if (trial == 0 || !ready()) return;
+        if (trialPower(host, flood, trial == 2)) {
             dirty = true;
-            status.setText(flood ? "Flood applied to the crossing. Step to observe caravans."
+            status.setText(flood
+                    ? (trial == 2 ? "Flood applied to the homes. Step to observe relocation."
+                            : "Flood applied to the crossing. Step to observe caravans.")
                     : "Drought applied. Repeat if water still blocks passage.");
             requestDraw();
         }

@@ -58,7 +58,8 @@ std::int32_t dm_make_celestial_scene_atlas(std::uint8_t*, std::int32_t);
 struct DmApotheosisSession;
 DmApotheosisSession* dm_apotheosis_create(std::uint64_t, std::uint8_t, std::uint8_t);
 DmApotheosisSession* dm_apotheosis_create_river_scenario();
-std::int32_t dm_apotheosis_river_power(DmApotheosisSession*, std::int32_t);
+DmApotheosisSession* dm_apotheosis_create_refuge_scenario();
+std::int32_t dm_apotheosis_trial_power(DmApotheosisSession*, std::int32_t, std::int32_t);
 void dm_apotheosis_destroy(DmApotheosisSession*);
 std::int32_t dm_apotheosis_step(DmApotheosisSession*);
 std::int32_t dm_apotheosis_select_power(DmApotheosisSession*, std::uint8_t, std::uint8_t, std::uint8_t);
@@ -973,19 +974,21 @@ APOTHEOSIS_JNI(jboolean, uploadRuntimeAtlas)(
 // ---------------------------------------------------------------------------
 #define REALM_JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_shamelessabyss_demiurge_ApotheosisActivity_##name
 
-REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint archetype, jboolean scenario) {
+REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint archetype, jint scenario) {
     if (size < 0 || size > 5 || archetype < 0 || archetype > 7) return 0;
     std::unique_ptr<ApotheosisHost> host(new (std::nothrow) ApotheosisHost());
     if (!host || !host->graphics.initializeApotheosis()) return 0;
-    host->session = scenario == JNI_TRUE ? dm_apotheosis_create_river_scenario()
-        : dm_apotheosis_create(static_cast<std::uint64_t>(seed), size, archetype);
+    if (scenario == 1) host->session = dm_apotheosis_create_river_scenario();
+    else if (scenario == 2) host->session = dm_apotheosis_create_refuge_scenario();
+    else if (scenario == 0) host->session = dm_apotheosis_create(static_cast<std::uint64_t>(seed), size, archetype);
+    else return 0;
     return host->session ? to_handle(host.release()) : 0;
 }
 
-REALM_JNI(jboolean, riverPower)(JNIEnv*, jclass, jlong handle, jboolean flood) {
+REALM_JNI(jboolean, trialPower)(JNIEnv*, jclass, jlong handle, jboolean flood, jboolean refuge) {
     auto* host = from_handle<ApotheosisHost>(handle);
     return jbool(host && host->graphics.drawable() &&
-        dm_apotheosis_river_power(host->session, flood == JNI_TRUE) != 0);
+        dm_apotheosis_trial_power(host->session, flood == JNI_TRUE, refuge == JNI_TRUE) != 0);
 }
 
 REALM_JNI(void, destroyRealm)(JNIEnv*, jclass, jlong handle) {

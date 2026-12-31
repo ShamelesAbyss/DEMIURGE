@@ -52,17 +52,48 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
                 if returning { "Returning" } else { "Outbound" }, cargo,
                 destination.map_or("unknown destination", |place| place.name.as_str()), route);
         }
-        let latest = civ.chronicle.recent_events().iter().rev()
-            .find(|e| e.primary_settlement == Some(town.id) || e.secondary_settlement == Some(town.id))
-            .map_or_else(String::new, |e| format!("\nLatest recorded event: {:?} (tick {})", e.kind, e.tick));
+        let retiring = civ.inhabitants.iter().filter(|c| c.settlement_id == town.id
+            && c.health > 0 && c.goal == ActionGoal::Relocate).count();
+        let receiving = civ.inhabitants.iter().filter(|c| c.settlement_id != town.id
+            && c.health > 0 && c.goal == ActionGoal::Relocate && c.target_settlement == Some(town.id)).count();
+        let migration = if retiring + receiving > 0 {
+            let destination = civ.inhabitants.iter().filter(|c| c.settlement_id == town.id
+                && c.health > 0 && c.goal == ActionGoal::Relocate)
+                .filter_map(|c| c.target_settlement.and_then(|id| civ.polis.get(id)))
+                .next().map_or_else(String::new, |dst| format!(" Next refuge: {}.", dst.name.as_str()));
+            format!("\nRelocation plans: {} leaving, {} expected here.{}", retiring, receiving, destination)
+        } else { String::new() };
+        let mut latest = String::new();
+        for event in civ.chronicle.recent_events().iter().rev()
+            .filter(|e| e.primary_settlement == Some(town.id) || e.secondary_settlement == Some(town.id))
+            .take(3)
+        {
+            use demiurge_core::civilization::memoria::EventKind as E;
+            use std::fmt::Write as _;
+            let event_name = match event.kind {
+                E::Migration if event.secondary_settlement == Some(town.id) => "Resident arrived seeking refuge",
+                E::Migration => "Resident left for refuge",
+                E::TradeCompleted => "Shipment delivered",
+                E::SupplyShortage => "Supplies ran low",
+                E::EconomicRecovery => "Supplies recovered",
+                E::BuildingStarted => "Construction began",
+                E::BuildingCompleted => "Building completed",
+                E::BuildingDamaged => "Building damaged",
+                E::Birth => "New resident born",
+                E::Famine => "Famine reported",
+                E::Disaster => "Disaster reported",
+                _ => "Settlement update",
+            };
+            let _ = write!(&mut latest,"\nTick {}: {}",event.tick,event_name);
+        }
         let hazard = if town.risk.site_flooded { "\nFlooded site: work and growth are at risk." }
             else if town.risk.site_burning || town.risk.site_lava || town.risk.adjacent_heat { "\nHeat hazard near the settlement." }
             else if town.risk.flood_cut_routes { "\nFloodwater is cutting local routes." } else { "" };
-        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}",
+        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}{}",
             town.name.as_str(), label(s.kingdoms.culture(town.id)), town.tier,
             town.population_count, town.housing_capacity, town.status,
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
-            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line);
+            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration);
     }
     if let Some(detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {
         return detail;
@@ -159,6 +190,15 @@ pub(super) fn queue_kingdoms(
                 _ => (1024,1920),
             };
             atlas_actor(sprites,x,y,(pitch*1.18).clamp(10.0,208.0),slot_x+64*frame,slot_y,c.facing_west,light);
+            if c.goal == ActionGoal::Relocate && sprites.len() - base < QUOTA {
+                // Small warm travel sash marks a real displaced inhabitant.
+                // It is a label, not a synthetic cargo or a forecast path.
+                let d = (pitch * 0.13).clamp(2.0,10.0);
+                sprites.push((y + 0.01, [
+                    x-d, y-pitch*0.57, x+d, y-pitch*0.57+d, 0.0,0.0,0.0,0.0,
+                    0.91,0.76,0.42,0.88, 0.91,0.76,0.42,0.88,
+                ],0));
+            }
             // The traveling parcel appears only when the real carrier has
             // cargo, and follows the same interpolated position.
             if pitch >= 11.0 && !c.carry.is_empty()
