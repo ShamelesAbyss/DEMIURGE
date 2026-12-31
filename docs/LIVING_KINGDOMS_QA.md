@@ -346,3 +346,24 @@ The PCM shape, Java playback decisions and exact ARM64 packaging are
 testable without a speaker. Actual handset sound, focus interaction
 with other apps and fold/unfold audio behavior require a signed build
 and physical test.
+
+## Firebreak (build 69)
+
+Open **Living Kingdoms → Firebreak · Test sandbox**. In the dry control,
+tap **Ignite west grove** and Step. Fire advances through real dry timber
+tiles instead of appearing all at once, including across the loaded
+region boundary. Each tick plans one generation of spread; fire in newly
+ignited tiles cannot propagate again in that tick. Flames consume the
+existing tile resource and leave ash.
+
+Compare a fresh trial: use **Wet the break** first, then ignite the grove.
+The Rain power wets the timber lane at the middle, leaving the origin
+outside the brush. The host test confirms the far side stays unburned
+over the same 14 ticks that carry the dry fire across. Save mid-spread
+and cold-reopen to repeat the same outcome. In freeform worlds, **Quench**
+puts out fire under the brush; another active neighboring flame can
+return through unbroken dry fuel.
+
+Smoke and embers read live fire, animate during pause, and disappear when
+the source goes out or submerges. No extra save field or native texture
+is needed. On-device visibility and frame timing are unmeasured.

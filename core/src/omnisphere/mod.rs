@@ -9,6 +9,7 @@
 //! - Chunked `DME5` persistence with CRC-32 validation & lossless `DME1..DME4` migration.
 
 mod inland_flow;
+mod inland_fire;
 mod overview;
 pub use overview::OverviewSampler;
 pub mod persistence;
@@ -19,7 +20,7 @@ use crate::cosmogenesis::{BiomeKind, WorldGenSettings};
 use crate::engine_bridge::{ChunkCoord, TitanheartRuntime, fnv1a_mix};
 use persistence::{Dme5Bundle, PersistenceError, decode_dme5_bundle, encode_dme5_bundle, encode_region_chunk};
 use region_cache::{REGION_SIDE, RegionCache, RegionCell, RegionCoord, RegionMacroSummary};
-use seam_physics::{step_cross_region_fire, step_cross_region_seams};
+use seam_physics::step_cross_region_seams;
 
 /// Sparse persistent world spanning `256×256` to `8192×8192` without dense allocation.
 pub struct OmnisphereWorld {
@@ -218,8 +219,8 @@ impl OmnisphereWorld {
 
         let seams = if inland {
             let flux = inland_flow::step(&mut self.cache, &self.settings, tick, &mut self.last_inland_cascades);
-            let fire = step_cross_region_fire(&mut self.cache, max_r);
-            active_updates += flux.transfers - flux.seam_transfers;
+            let fire = inland_fire::step(&mut self.cache, tick);
+            active_updates += flux.transfers - flux.seam_transfers + fire.interior;
             for coord in &coords {
                 if let Some(region) = self.cache.get_mut_if_resident(*coord) {
                     region.refresh_summary(tick);
@@ -227,7 +228,7 @@ impl OmnisphereWorld {
                     self.cache.summaries.insert(*coord, summary);
                 }
             }
-            flux.seam_transfers + fire
+            flux.seam_transfers + fire.seams
         } else {
             step_cross_region_seams(&mut self.cache, max_r)
         };

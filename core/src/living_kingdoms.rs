@@ -30,6 +30,7 @@ pub mod watercourse_scenario;
 pub mod accord_scenario;
 pub mod wetland_scenario;
 pub mod expedition_scenario;
+pub mod firebreak_scenario;
 
 const MAX_SETTLEMENTS: usize = 6;
 const MAX_PINNED_REGIONS: usize = 48;

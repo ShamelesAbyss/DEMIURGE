@@ -323,6 +323,9 @@ impl ApotheosisSession {
         let mut heads = vec![0i32; cell_count];
         let mut elevation = vec![0u8; cell_count];
         let mut protected = vec![true; cell_count];
+        let mut fire = if self.painterly && stride == 1 && pitch >= 13.0 {
+            vec![0; cell_count]
+        } else { Vec::new() };
         let mut sprites = Vec::new();
         let mut overview = if use_overview_cache && stride > 1 {
             self.world.overview_sampler([start_x, start_y], cols, rows, stride)
@@ -357,6 +360,9 @@ impl ApotheosisSession {
                     heads[i] = i32::from(cell.elevation) + i32::from(cell.water / 4);
                     elevation[i] = cell.elevation;
                     protected[i] = cell.fire > 0 || cell.lava > 0 || cell.magic > 120;
+                    if !fire.is_empty() && cell.water <= 12 && cell.lava == 0 && !cell.biome.is_water() {
+                        fire[i] = cell.fire;
+                    }
                     water[i] = if cell.lava != 0 { 0 } else if thin_runoff { 4 } else { match visual_biome {
                         BiomeKind::DeepOcean => 2,
                         BiomeKind::Shallows if cell.biome == BiomeKind::Shallows => 1,
@@ -565,6 +571,13 @@ impl ApotheosisSession {
         for (_, floats, flag) in sprites.into_iter().take(2048) {
             fg_floats.extend_from_slice(&floats);
             fg_flags.push(flag);
+        }
+
+        if !fire.is_empty() {
+            use crate::realm_brushfire::{BrushfireView, emit_brushfire};
+            emit_brushfire(BrushfireView { fire:&fire, cols,rows, world:[start_x,start_y],
+                origin:[origin_x,origin_y], pitch,phase,daylight:atmo.daylight,storm:self.storm_intensity },
+                &mut fg_floats,&mut fg_flags);
         }
 
         emit_celestial_vfx(
@@ -789,6 +802,16 @@ pub extern "C" fn dm_apotheosis_create_expedition_scenario() -> *mut ApotheosisS
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_firebreak_scenario() -> *mut ApotheosisSession {
+    use demiurge_core::living_kingdoms::firebreak_scenario as scenario;
+    let Ok(world) = scenario::build() else { return ptr::null_mut(); };
+    let Ok(mut session) = ApotheosisSession::new(world.settings.clone()) else { return ptr::null_mut(); };
+    session.world = world;
+    session.set_camera(f32::from(scenario::BREAK.0), f32::from(scenario::BREAK.1), 35.0);
+    Box::into_raw(Box::new(session))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession, flood: i32, refuge: i32) -> i32 {
     unsafe { dm_apotheosis_trial_power_v2(ptr_s, flood, if refuge != 0 { 2 } else { 1 }) }
 }
@@ -796,13 +819,26 @@ pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power_v2(ptr_s: *mut ApotheosisSession, flood: i32, trial: i32) -> i32 {
     use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE, watercourse_scenario::SOURCE, accord_scenario::FORD, wetland_scenario::CENTER};
-    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, 4 => FORD, 5 => CENTER, 6 => demiurge_core::living_kingdoms::expedition_scenario::FORD, _ => return 0 };
+    use demiurge_core::living_kingdoms::firebreak_scenario;
+    let tile = match trial {
+        1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, 4 => FORD, 5 => CENTER,
+        6 => demiurge_core::living_kingdoms::expedition_scenario::FORD,
+        7 if flood != 0 => firebreak_scenario::IGNITION,
+        7 => firebreak_scenario::BREAK,
+        _ => return 0,
+    };
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
     let old = (s.hud.selected_power, s.hud.brush, s.hud.intensity);
-    s.hud.selected_power = if flood == 0 { PowerId::Drought }
-        else if trial == 5 { PowerId::Rain } else { PowerId::Flood };
-    s.hud.brush = if trial == 5 { BrushSize::Large } else { BrushSize::Single };
-    s.hud.intensity = if trial == 5 { PowerIntensity::Gentle } else { PowerIntensity::Standard };
+    s.hud.selected_power = match (trial,flood != 0) {
+        (7,true) => PowerId::Wildfire,
+        (7,false) | (5,true) => PowerId::Rain,
+        (_,true) => PowerId::Flood,
+        (_,false) => PowerId::Drought,
+    };
+    s.hud.brush = if trial == 5 { BrushSize::Large }
+        else if trial == 7 && flood == 0 { BrushSize::Medium } else { BrushSize::Single };
+    s.hud.intensity = if trial == 5 { PowerIntensity::Gentle }
+        else if trial == 7 && flood == 0 { PowerIntensity::Cataclysmic } else { PowerIntensity::Standard };
     let ok = s.cast_selected_at(tile.0, tile.1);
     (s.hud.selected_power, s.hud.brush, s.hud.intensity) = old;
     i32::from(ok)
@@ -1343,6 +1379,64 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn firebreak_live_tile_smoke_and_embers_disappear_without_a_separate_effect_state() {
+        use crate::celestial_atlas::{decal_uv, CelestialDecal, CELESTIAL_TEX_SELECTOR};
+        let raw = dm_apotheosis_create_firebreak_scenario();
+        assert!(!raw.is_null());
+        let mut s = unsafe { Box::from_raw(raw) };
+        s.painterly = true;
+        let mut packet = vec![0;512*1024];
+        let count = |pkt: &[u8]| {
+            let at = |o| u32::from_le_bytes(pkt[o..o+4].try_into().unwrap()) as usize;
+            let start = DMR3_HEADER_BYTES + at(16)*at(20)*3 + at(24)*68;
+            let uv = decal_uv(CelestialDecal::SmokePuff);
+            pkt[start..at(4)].chunks_exact(68).filter(|q| {
+                let flag = i32::from_le_bytes(q[64..68].try_into().unwrap());
+                flag == CELESTIAL_TEX_SELECTOR && (0..4).all(|j|
+                    f32::from_le_bytes(q[16+j*4..20+j*4].try_into().unwrap()) == uv[j])
+            }).count()
+        };
+        assert!(s.build_dmr3_packet_for_display(800,600,1.7,&mut packet) > DMR3_HEADER_BYTES);
+        assert_eq!(count(&packet),0);
+        assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut *s,1,7) },1);
+        s.step_tick();
+        let before = s.snapshot().unwrap();
+        assert!(s.build_dmr3_packet_for_display(800,600,1.7,&mut packet) > DMR3_HEADER_BYTES);
+        assert!(count(&packet)>0);
+        assert_eq!(s.snapshot().unwrap(),before);
+        s.hud.selected_power = PowerId::Quench;
+        s.hud.brush = BrushSize::Colossal;
+        assert!(s.cast_selected_at(128,128));
+        assert!(s.build_dmr3_packet_for_display(800,600,1.7,&mut packet) > DMR3_HEADER_BYTES);
+        assert_eq!(count(&packet),0);
+    }
+
+    #[test]
+    fn firebreak_ffi_compares_live_dry_spread_to_rain_and_exact_reload() {
+        use demiurge_core::living_kingdoms::firebreak_scenario::{IGNITION, BREAK, EAST};
+        let raw = dm_apotheosis_create_firebreak_scenario();
+        assert!(!raw.is_null());
+        let mut dry = unsafe { Box::from_raw(raw) };
+        let mut wet = ApotheosisSession::restore(&dry.snapshot().unwrap(),false).unwrap();
+        let cell = |s: &ApotheosisSession, (x,y)| s.world.sample_or_cached(x,y).unwrap();
+        assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut wet,0,7) },1);
+        assert!(cell(&wet,BREAK).water >= 24);
+        for s in [&mut *dry,&mut wet] {
+            assert_eq!(unsafe { dm_apotheosis_trial_power_v2(s,1,7) },1);
+            assert!(cell(s,IGNITION).fire > 0);
+            assert_eq!(cell(s,EAST).fire,0);
+            s.step_tick();
+            assert_eq!(cell(s,(IGNITION.0+2,IGNITION.1)).fire,0,"one generation per tick");
+        }
+        let mut cold = ApotheosisSession::restore(&dry.snapshot().unwrap(),false).unwrap();
+        for _ in 0..13 { dry.step_tick(); wet.step_tick(); cold.step_tick(); }
+        assert!(cell(&dry,EAST).fire > 0);
+        assert_eq!(cell(&wet,EAST).fire,0);
+        assert_eq!(cell(&wet,EAST).timber,42);
+        assert_eq!(cold.snapshot(),dry.snapshot());
     }
 
     #[test]

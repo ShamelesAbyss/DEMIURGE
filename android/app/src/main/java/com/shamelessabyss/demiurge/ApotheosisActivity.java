@@ -164,8 +164,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 .getBoolean(RIVER_AUDIO_PREF, false));
         // Existing Apotheosis saves stay untouched; populated Living Kingdoms
         // checkpoints belong to this separate slot.
-        trial = Math.max(0, Math.min(6, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
-        String slot = trial == 6 ? "living-kingdoms-founders-road.dme5"
+        trial = Math.max(0, Math.min(7, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
+        String slot = trial == 7 ? "living-kingdoms-firebreak.dme5"
+                : trial == 6 ? "living-kingdoms-founders-road.dme5"
                 : trial == 5 ? "living-kingdoms-wetland-nursery.dme5"
                 : trial == 4 ? "living-kingdoms-border-accord.dme5"
                 : trial == 3 ? "living-kingdoms-watercourse.dme5"
@@ -188,7 +189,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         status = new TextView(this);
         status.setTextSize(15f);
         status.setTextColor(0xffeed6a1);
-        status.setText(trial == 6 ? "Founders’ Road · Test sandbox"
+        status.setText(trial == 7 ? "Firebreak · Test sandbox"
+                : trial == 6 ? "Founders’ Road · Test sandbox"
                 : trial == 5 ? "Wetland Nursery · Test sandbox"
                 : trial == 4 ? "Border Accord · Test sandbox"
                 : trial == 3 ? "Watercourse · Test sandbox" : trial == 2
@@ -253,11 +255,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         root.addView(actions);
         if (trial != 0) {
             LinearLayout river = new LinearLayout(this);
-            floodCrossing = button(river, trial == 5 ? "Rain on basin" : trial == 4 ? "Flood ford"
+            floodCrossing = button(river, trial == 7 ? "Ignite west grove" : trial == 5 ? "Rain on basin" : trial == 4 ? "Flood ford"
                     : trial == 3 ? "Release spring" : trial == 2 ? "Flood homes" : "Flood crossing", new Runnable() {
                 @Override public void run() { changeCrossing(true); }
             });
-            drainCrossing = button(river, trial == 6 ? "Drain crossing" : trial == 5 ? "Drain basin" : trial == 4 ? "Drain ford"
+            drainCrossing = button(river, trial == 7 ? "Wet the break" : trial == 6 ? "Drain crossing" : trial == 5 ? "Drain basin" : trial == 4 ? "Drain ford"
                     : trial == 3 ? "Drain source" : trial == 2 ? "Dry homes" : "Dry crossing", new Runnable() {
                 @Override public void run() { changeCrossing(false); }
             });
@@ -270,7 +272,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         try {
             byte[] payload = readWorld();
             if (payload == null && trial != 0) {
-                scenarioIntroPending = trial == 4 || trial == 5 || trial == 6;
+                scenarioIntroPending = trial >= 4;
                 openRealm(4507L, 0, 0, 52, 60, 0, null);
             } else if (payload == null) {
                 SovereignMenus.showCosmogenesisDialog(this,
@@ -367,7 +369,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             return;
         }
         dirty = true;
-        if (trial == 6) {
+        if (trial == 7) {
+            status.setText(flood
+                    ? (running ? "West grove lit. Watch the nearby foliage."
+                            : "West grove lit. Step or Play to watch it spread.")
+                    : "Water added to the break. Wet it before lighting the grove.");
+        } else if (trial == 6) {
             status.setText(flood
                     ? "Crossing flooded. Expedition needs a dry route."
                     : "Drain applied. Step or Play to let the expedition travel.");
@@ -977,6 +984,16 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                                         + "of the starter town. Two existing adults walk there; a new town "
                                         + "does not appear instantly. Use Step or Play to advance their journey, "
                                         + "then Life > Inspect a settlement to check the expedition.")
+                                .setPositiveButton(android.R.string.ok, null).show();
+                    }
+                } else if (trial == 7) {
+                    status.setText("Firebreak: wet the break, ignite the west grove, then Step or Play.");
+                    if (scenarioIntroPending) {
+                        scenarioIntroPending = false;
+                        new AlertDialog.Builder(this).setTitle("Firebreak")
+                                .setMessage("In this sandbox, fire spreads through nearby dry foliage. "
+                                        + "Use Wet the break before Ignite west grove to interrupt its route. "
+                                        + "Then use Step or Play to watch what happens.")
                                 .setPositiveButton(android.R.string.ok, null).show();
                     }
                 }
