@@ -8,7 +8,7 @@
     512,
     512
   ],
-  "sprite_count": 34,
+  "sprite_count": 35,
   "sprites": {
     "walled_citadel": {
       "x": 512,
@@ -581,6 +581,31 @@
         "palette": "Sanctuary",
         "spec_sha256": "242979bb6729cb5b75e5d766d9a75829753c96729329d222e67a87c2528ec98a"
       }
+    },
+    "dusk_prowler_den": {
+      "x": 1532,
+      "y": 476,
+      "slot": null,
+      "px": 1534,
+      "py": 478,
+      "pw": 84,
+      "ph": 68,
+      "aspect": 1.2352941176470589,
+      "uv": [
+        0.7490234375,
+        0.2333984375,
+        0.7900390625,
+        0.2666015625
+      ],
+      "guard_px": 2,
+      "anchor_px": [
+        42,
+        68
+      ],
+      "alpha_mode": "straight",
+      "source": "Original DEMIURGE layered slate, roots and moss brush study; no external inputs",
+      "forge": "tools/bake-dusk-prowler-den.py",
+      "rgba_sha256": "01fa8319f54bdb4b0c37cad255b9fd927a8f215ef5d6977d216e4d185ac2eed9"
     }
   },
   "ethelia_animation_sets": {

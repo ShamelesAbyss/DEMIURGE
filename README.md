@@ -13,25 +13,31 @@ An original god sandbox for Android, built in Rust and rendered natively in Vulk
   <a href="docs/media/branding/apotheosis-banner.jpg">Still banner</a>
 </p>
 
-## Living Kingdoms · Frontiers development track
+## Living Kingdoms · development track
 
-This source track uses [EIDOLITH v0.8.0 ETHELIA](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.8.0).
-For installable public builds go to [GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases);
-the development track is not the public APK.
+One persistent realm connects rivers and wetlands, wildlife, six founder
+cultures, caravans, flood refuge, negotiated truces and paid outpost
+expeditions. It runs on [EIDOLITH v0.8.0 ETHELIA](https://github.com/ShamelesAbyss/EIDOLITH/releases/tag/v0.8.0)
+and keeps one authoritative Rust world behind the native Vulkan view.
 
-- **A world you can read.** Fit the whole map with **World**, pinch into a
-  crossing, and see changing streams, shoreline foam, and terrain relief.
-- **Six founder cultures.** Humans, dwarves, elves, orcs, goblins, and demons
-  have authored silhouettes and different starting roles. Found viable towns,
-  watch residents build, and inspect actual inventories, routes, and events.
-- **River Crossing.** A separate test sandbox lets you flood an active trade
-  route, save and reopen it, clear the crossing, and watch the original shipment
-  finish. It never opens the normal realm save.
-- **God tools.** Grouped powers, scalable brushes and intensity controls, plus
-  read-only site surveys of accessible food, timber, stone, and ore.
+| Try this | What the world does |
+| :--- | :--- |
+| **World → Places** | Open the full Atlas, visit a real town, or pinch back into any spot. **Return** restores your earlier view if you only looked. |
+| **Chronicle** | Read actual deliveries, arrivals, births and accords, then visit an available site. |
+| **Founders’ Road** | Send two existing adults with real food and timber. They cross on foot and build a paid outpost under their original polity. |
+| **River Crossing** | Flood a live caravan route. Drain it and watch the same shipment finish. |
+| **Watercourse / Wetland Nursery** | Send water downhill, or watch real forage keep a shoal alive until you drain its habitat. |
+| **Life → Species / Dusk Prowler Den** | Place suitable wildlife or pay timber for one persistent hunter. A dead resident does not respawn. |
 
-[What to test on Android](docs/LIVING_KINGDOMS_QA.md) ·
-[Worldseed (PROMETHEUS) integration notes](docs/PROMETHEUS_WORLDSEED.md)
+Close-up terrain uses continuous meadow and woodland pigment, softer shore
+corners, foothill overlooks and footpaths from actual resident traffic.
+The [Android test guide](docs/LIVING_KINGDOMS_QA.md) includes exact recipes,
+save-reopen checks and limits for each sandbox.
+
+**Availability:** this is the [development branch](https://github.com/ShamelesAbyss/DEMIURGE/pull/149),
+not the latest signed public APK. Get signed installs from
+[GitHub Releases](https://github.com/ShamelesAbyss/DEMIURGE/releases).
+Host benchmarks and ARM64 package checks are not physical-device results.
 
 ## Apotheosis · The Ascension of Worlds
 

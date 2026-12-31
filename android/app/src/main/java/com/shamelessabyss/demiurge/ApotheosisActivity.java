@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.AtomicFile;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -34,8 +35,6 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final String TAG = "DEMIURGE-REALM";
     private static final int MAX_SAVE_BYTES = 8 * 1024 * 1024;
     private static final long STEP_INTERVAL_MS = 250L;
-    private static final long FRAME_COALESCE_MS = 16L;
-    private static final long PRESENTATION_INTERVAL_MS = 50L;
     private static final long RETRY_INTERVAL_MS = 100L;
     private static final long RENDER_TIMEOUT_MS = 3000L;
     private static final int CHRONICLE_MAX_CHARS = 8 * 1024;
@@ -98,6 +97,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     static native boolean uploadRealmAtlas(long host, int slot, int w, int h, byte[] rgba);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final RealmPresentationCadence cadence = new RealmPresentationCadence();
+    private Choreographer choreographer;
     private AtomicFile worldFile;
     private SurfaceView surface;
     private SurfaceHolder holder;
@@ -110,20 +111,29 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private int width, height, brush = 5, powerIndex = 5, powerIntensity = 1;
     private int tapAction = TAP_POWER;
     private boolean resumed, started, attached, proven, dirty, running, multiTouch, castReady;
-    private boolean drawPosted;
+    private boolean framePosted, idleFramePosted;
     private int trial;
     private boolean scenarioIntroPending;
     private Button floodCrossing, drainCrossing;
-    private final Runnable drawFrame = new Runnable() {
-        @Override public void run() {
-            drawPosted = false;
-            dispatchFrame();
-        }
+    private final Runnable retryFrame = new Runnable() {
+        @Override public void run() { requestDraw(); }
     };
-
-    private final Runnable animatedPresentation = new Runnable() {
-        @Override public void run() {
-            if (ready()) requestDraw();
+    private final Choreographer.FrameCallback presentationFrame = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long frameTimeNanos) {
+            final boolean idle = idleFramePosted;
+            framePosted = idleFramePosted = false;
+            if (!resumed || !attached) return;
+            if (idle && !ready()) return;
+            if (idle && !cadence.idleDue(frameTimeNanos)) {
+                // Ask for the next vsync, rather than repeatedly reposting to the same one.
+                scheduleIdleFrame(1);
+                return;
+            }
+            if (!idle && ready() && !cadence.urgentDue(frameTimeNanos)) {
+                scheduleUrgentFrame(1);
+                return;
+            }
+            dispatchFrame(frameTimeNanos);
         }
     };
 
@@ -143,6 +153,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        choreographer = Choreographer.getInstance();
         // Existing Apotheosis saves stay untouched; populated Living Kingdoms
         // checkpoints belong to this separate slot.
         trial = Math.max(0, Math.min(6, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
@@ -637,13 +648,32 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private void showBrushes() {
         if (!ready()) return;
         new AlertDialog.Builder(this).setTitle("Power controls")
-                .setItems(new String[] {"Brush size", "Intensity: " + INTENSITY_NAMES[powerIntensity]},
+                .setItems(new String[] {"Brush size", "Intensity: " + INTENSITY_NAMES[powerIntensity],
+                        "Motion: " + (cadence.smoothRequested() ? "Smooth" : "Balanced")},
                         new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) chooseBrushSize();
                         else if (which == 1) choosePowerIntensity();
+                        else if (which == 2) chooseMotionMode();
                     }
                 }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void chooseMotionMode() {
+        if (!ready() || atlasOpen) return;
+        new AlertDialog.Builder(this).setTitle("Motion scheduling")
+                .setSingleChoiceItems(new String[] {"Balanced · 30 Hz target",
+                        "Smooth · up to 60 Hz target"}, cadence.smoothRequested() ? 1 : 0,
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int which) {
+                                if (ready() && !atlasOpen && (which == 0 || which == 1)) {
+                                    cadence.setSmooth(which == 1);
+                                    requestDraw();
+                                    message("Motion target changed. Render load can lower the rate; this is not measured FPS.");
+                                }
+                                dialog.dismiss();
+                            }
+                        }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void choosePowerIntensity() {
@@ -778,7 +808,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         cancelSurfaceInput();
         if (!resumed || !started || holder == null || width <= 0 || height <= 0
                 || !holder.getSurface().isValid()) return;
-        ui.removeCallbacks(animatedPresentation);
+        cancelPresentation();
         stopPlaying(); // a new surface needs fresh proof before time can run again
         if (!attachRealm(host, holder.getSurface(), width, height)) {
             attached = false;
@@ -799,15 +829,37 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
 
     private void requestDraw() {
-        if (!resumed || !attached || drawPosted) return;
-        drawPosted = true;
-        // Do not rebuild the complete Rust packet faster than the display callback during pan.
-        ui.postDelayed(drawFrame, FRAME_COALESCE_MS);
+        if (!resumed || !attached) return;
+        ui.removeCallbacks(retryFrame);
+        if (framePosted && !idleFramePosted) return;
+        if (framePosted) choreographer.removeFrameCallback(presentationFrame);
+        scheduleUrgentFrame(0);
     }
 
-    private void dispatchFrame() {
-        // Input and simulation redraws share this path and reset the idle cadence.
-        ui.removeCallbacks(animatedPresentation);
+    private void scheduleUrgentFrame(long minDelayMs) {
+        idleFramePosted = false;
+        framePosted = true;
+        // A press can replace a delayed idle redraw, but a 120 Hz Fold must not
+        // accidentally double packet work during pan or pinch.
+        long delayMs = ready() ? Math.max(minDelayMs, cadence.urgentDelayMs(System.nanoTime())) : 0;
+        choreographer.postFrameCallbackDelayed(presentationFrame, delayMs);
+    }
+
+    private void scheduleIdleFrame(long minDelayMs) {
+        if (!ready() || framePosted) return;
+        framePosted = idleFramePosted = true;
+        long delayMs = Math.max(minDelayMs, cadence.idleDelayMs(System.nanoTime()));
+        choreographer.postFrameCallbackDelayed(presentationFrame, delayMs);
+    }
+
+    private void cancelPresentation() {
+        if (choreographer != null) choreographer.removeFrameCallback(presentationFrame);
+        ui.removeCallbacks(retryFrame);
+        framePosted = idleFramePosted = false;
+        cadence.clearDeadline();
+    }
+
+    private void dispatchFrame(long frameTimeNanos) {
         if (!resumed || !attached) return;
         final long[] result = realmProof(host);
         if (result != null && result[0] != 0 && result[3] > initialPresent) {
@@ -863,6 +915,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             proofDeadline = SystemClock.uptimeMillis() + RENDER_TIMEOUT_MS;
             status.setText("Waiting for Vulkan after surface change…");
         }
+        final long packetStartedNs = System.nanoTime();
         if (!drawRealm(host)) {
             proven = false;
             stopPlaying();
@@ -871,15 +924,15 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         }
         if (!proven) {
             if (SystemClock.uptimeMillis() < proofDeadline) {
-                drawPosted = true;
-                ui.postDelayed(drawFrame, RETRY_INTERVAL_MS);
+                ui.postDelayed(retryFrame, RETRY_INTERVAL_MS);
             } else {
                 status.setText("No fresh Vulkan frame · Return to Pantheon");
             }
         } else {
             // Water stays animated while the simulation is paused. This neither
             // advances the world nor marks the authoritative save as dirty.
-            ui.postDelayed(animatedPresentation, PRESENTATION_INTERVAL_MS - FRAME_COALESCE_MS);
+            cadence.packetPosted(frameTimeNanos, System.nanoTime() - packetStartedNs);
+            scheduleIdleFrame(1);
         }
     }
 
@@ -892,9 +945,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
     @Override public void surfaceDestroyed(SurfaceHolder h) {
         stopPlaying();
-        ui.removeCallbacks(drawFrame);
-        ui.removeCallbacks(animatedPresentation);
-        drawPosted = false;
+        cancelPresentation();
         cancelSurfaceInput();
         attached = proven = false;
         holder = null;
@@ -911,9 +962,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     @Override protected void onPause() {
         resumed = false;
         stopPlaying();
-        ui.removeCallbacks(drawFrame);
-        ui.removeCallbacks(animatedPresentation);
-        drawPosted = false;
+        cancelPresentation();
         cancelSurfaceInput();
         proven = false;
         if (host != 0L) pauseRealm(host, true);
@@ -921,6 +970,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         super.onPause();
     }
     @Override protected void onDestroy() {
+        cancelPresentation();
         ui.removeCallbacksAndMessages(null);
         surface.getHolder().removeCallback(this);
         if (host != 0L) {

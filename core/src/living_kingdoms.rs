@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod survey;
 mod expedition;
+mod prowler_den;
 pub mod river_scenario;
 pub mod refuge_scenario;
 pub mod watercourse_scenario;
@@ -72,11 +73,38 @@ impl Culture {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LairKind {
+    Wisp = 0,
+    ProwlerDen = 1,
+}
+
+impl LairKind {
+    fn from_byte(byte: u8) -> Option<Self> {
+        match byte { 0 => Some(Self::Wisp), 1 => Some(Self::ProwlerDen), _ => None }
+    }
+
+    fn species(self) -> SpeciesId {
+        match self { Self::Wisp => SpeciesId::AetherWisp, Self::ProwlerDen => SpeciesId::DuskProwler }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lair {
     pub x: u16,
     pub y: u16,
     pub active: bool,
-    wisp: u64,
+    pub kind: LairKind,
+    guardian: u64,
+}
+
+impl Lair {
+    pub fn guardian_id(&self) -> u64 { self.guardian }
+
+    pub fn guardian_alive(&self, ecosystem: &BiosphereEcosystem) -> bool {
+        ecosystem.creatures.iter().any(|c|
+            c.id == self.guardian && c.species == self.kind.species() && c.health > 0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,12 +354,34 @@ impl LivingKingdoms {
         x: u16,
         y: u16,
     ) -> Result<(), &'static str> {
+        self.validate_lair_site(world,x,y)?;
+        let cell = realm_tile(world, x, y).ok_or("That site is outside the realm.")?;
+        if !passable(cell) || cell.magic < 32 {
+            return Err("A Wisp Lair needs dry land with 32 magic. Try Celestial Anomaly first.");
+        }
+        let wisp = ecosystem
+            .spawn(SpeciesId::AetherWisp, f32::from(x), f32::from(y), None)
+            .ok_or("The wildlife population limit prevents a lair here.")?;
+        let cell = world.cell_mut(x, y).expect("lair site validated");
+        cell.magic -= MAGIC_COST;
+        self.lairs.push(Lair {
+            x,
+            y,
+            active: true,
+            kind: LairKind::Wisp,
+            guardian: wisp,
+        });
+        self.civilization.tick = world.tick;
+        Ok(())
+    }
+
+    fn validate_lair_site(&self,world:&OmnisphereWorld,x:u16,y:u16) -> Result<(), &'static str> {
         let side = world.side();
         if self.lairs.len() >= MAX_LAIRS {
-            return Err("This realm has reached its Wisp Lair limit.");
+            return Err("This realm has reached its wildlife lair and den limit.");
         }
         if x == 0 || y == 0 || x >= side.saturating_sub(1) || y >= side.saturating_sub(1) {
-            return Err("Choose a site inside the realm for a Wisp Lair.");
+            return Err("Choose a site inside the realm for a lair.");
         }
         if self
             .lairs
@@ -352,22 +402,6 @@ impl LivingKingdoms {
         if pinned.len() > MAX_PINNED_REGIONS {
             return Err("Active region budget reached. Choose a site near an existing realm settlement.");
         }
-        let cell = realm_tile(world, x, y).ok_or("That site is outside the realm.")?;
-        if !passable(cell) || cell.magic < 32 {
-            return Err("A Wisp Lair needs dry land with 32 magic. Try Celestial Anomaly first.");
-        }
-        let wisp = ecosystem
-            .spawn(SpeciesId::AetherWisp, f32::from(x), f32::from(y), None)
-            .ok_or("The wildlife population limit prevents a lair here.")?;
-        let cell = world.cell_mut(x, y).expect("lair site validated");
-        cell.magic -= MAGIC_COST;
-        self.lairs.push(Lair {
-            x,
-            y,
-            active: true,
-            wisp,
-        });
-        self.civilization.tick = world.tick;
         Ok(())
     }
 
@@ -380,13 +414,16 @@ impl LivingKingdoms {
             return CivilizationTickReport::default();
         }
         for lair in &mut self.lairs {
-            let live = ecosystem
-                .creatures
-                .iter()
-                .any(|c| c.id == lair.wisp && c.species == SpeciesId::AetherWisp && c.health > 0);
-            // Once a lair loses its guardian or is drowned/burned, it cannot
-            // restart itself merely because the site dries out later.
-            lair.active &= live && world.sample_or_cached(lair.x, lair.y).is_some_and(passable);
+            let live = lair.guardian_alive(ecosystem);
+            let cell = world.sample_or_cached(lair.x,lair.y);
+            if lair.kind == LairKind::ProwlerDen {
+                // A restored dry den can shelter its original animal only.
+                // The predator always uses the ordinary BIOSPHERE hunt/move loop.
+                lair.active = live && cell.is_some_and(prowler_den::den_habitat);
+                continue;
+            }
+            // Preserve the Wisp lair's permanent shutdown semantics.
+            lair.active &= live && cell.is_some_and(passable);
             if lair.active && world.tick % 4 == 0 {
                 for y in lair.y.saturating_sub(LAIR_RADIUS)..=lair.y.saturating_add(LAIR_RADIUS) {
                     for x in lair.x.saturating_sub(LAIR_RADIUS)..=lair.x.saturating_add(LAIR_RADIUS)
@@ -442,7 +479,8 @@ impl LivingKingdoms {
         let Ok(civ) = self.civilization.to_bytes() else {
             return Vec::new();
         };
-        let mut bytes = if self.expedition.is_some() {b"LKG2"} else {b"LKG1"}.to_vec();
+        let typed = self.lairs.iter().any(|l| l.kind != LairKind::Wisp);
+        let mut bytes = if typed {b"LKG3"} else if self.expedition.is_some() {b"LKG2"} else {b"LKG1"}.to_vec();
         bytes.extend_from_slice(&(civ.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&civ);
         bytes.push(self.cultures.len() as u8);
@@ -455,8 +493,10 @@ impl LivingKingdoms {
             bytes.extend_from_slice(&lair.x.to_le_bytes());
             bytes.extend_from_slice(&lair.y.to_le_bytes());
             bytes.push(u8::from(lair.active));
-            bytes.extend_from_slice(&lair.wisp.to_le_bytes());
+            bytes.extend_from_slice(&lair.guardian.to_le_bytes());
+            if typed { bytes.push(lair.kind as u8); }
         }
+        if typed { bytes.push(u8::from(self.expedition.is_some())); }
         if let Some(e) = &self.expedition { e.encode(&mut bytes); }
         bytes
     }
@@ -468,7 +508,7 @@ impl LivingKingdoms {
             Some(prefix)
         }
         if bytes.len() > MAX_CHECKPOINT { return None; }
-        let new_schema = match take(&mut bytes,4)? { b"LKG1"=>false,b"LKG2"=>true,_=>return None };
+        let schema = match take(&mut bytes,4)? { b"LKG1"=>1,b"LKG2"=>2,b"LKG3"=>3,_=>return None };
         let len = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().ok()?) as usize;
         let civilization = CivilizationState::from_bytes(take(&mut bytes, len)?).ok()?;
         let count = take(&mut bytes, 1)?[0] as usize;
@@ -519,14 +559,15 @@ impl LivingKingdoms {
                 1 => true,
                 _ => return None,
             };
-            let wisp = u64::from_le_bytes(take(&mut bytes, 8)?.try_into().ok()?);
+            let guardian = u64::from_le_bytes(take(&mut bytes, 8)?.try_into().ok()?);
+            let kind = if schema == 3 { LairKind::from_byte(take(&mut bytes,1)?[0])? } else { LairKind::Wisp };
             if x == 0
                 || y == 0
                 || x >= side.saturating_sub(1)
                 || y >= side.saturating_sub(1)
-                || wisp == 0
+                || guardian == 0
                 || lairs.iter().any(|l| {
-                    l.wisp == wisp || distance((l.x, l.y), (x, y)) <= 2 * u32::from(LAIR_RADIUS)
+                    l.guardian == guardian || distance((l.x, l.y), (x, y)) <= 2 * u32::from(LAIR_RADIUS)
                 })
                 || civilization
                     .polis
@@ -535,9 +576,17 @@ impl LivingKingdoms {
             {
                 return None;
             }
-            lairs.push(Lair { x, y, active, wisp });
+            lairs.push(Lair { x, y, active, kind, guardian });
         }
-        let expedition = if new_schema {
+        let has_expedition = match schema {
+            1 => false,
+            2 => true,
+            _ => {
+                if !lairs.iter().any(|l|l.kind == LairKind::ProwlerDen) { return None; }
+                match take(&mut bytes,1)?[0] { 0=>false, 1=>true, _=>return None }
+            }
+        };
+        let expedition = if has_expedition {
             if cultures.len() >= MAX_SETTLEMENTS || side < 64 { return None; }
             let e = expedition::Expedition::decode(take(&mut bytes,29)?,&civilization,side)?;
             if lairs.iter().any(|l|distance((l.x,l.y),e.target())<=u32::from(LAIR_RADIUS)) {return None;}
@@ -921,7 +970,7 @@ mod tests {
             kin.found(&mut world,Culture::Human,x,y).unwrap();
         }
         for (i,(x,y)) in [(96,96),(160,96),(224,96),(32,160),(96,160),(160,160),(224,160)].into_iter().enumerate() {
-            kin.lairs.push(Lair {x,y,active:false,wisp:i as u64+1});
+            kin.lairs.push(Lair {x,y,active:false,kind:LairKind::Wisp,guardian:i as u64+1});
         }
         assert_eq!(kin.pinned_regions(world.side()).len(),MAX_PINNED_REGIONS);
         *world.cell_mut(32,224).unwrap()=RegionCell {

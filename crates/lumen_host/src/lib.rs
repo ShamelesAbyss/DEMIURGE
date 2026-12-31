@@ -16,6 +16,7 @@ mod realm_water;
 mod realm_relief;
 mod realm_footpaths;
 mod realm_shoreline;
+mod realm_cascades;
 pub mod fauna_atlas;
 pub mod fauna_quad;
 pub mod lumen_lighting;

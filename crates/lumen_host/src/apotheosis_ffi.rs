@@ -456,6 +456,14 @@ impl ApotheosisSession {
             );
         }
 
+        if self.painterly && stride == 1 {
+            use crate::realm_cascades::{CascadeGrid, emit_cascades};
+            emit_cascades(CascadeGrid { water:&water, elevation:&elevation, heads:&heads,
+                protected:&protected, terrain:&terrain, cols, rows }, self.world.last_inland_cascades(),
+                [origin_x,origin_y], overview_pitch, [start_x,start_y], phase, atmo.daylight,
+                &mut fg_floats, &mut fg_flags);
+        }
+
         let alpha = if phase <= 0.0 { 1.0 } else {
             ((phase - self.last_visual_tick) / REALM_STEP_SECONDS).clamp(0.0, 1.0)
         };
@@ -982,7 +990,7 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
     let wildlife = (32..48).contains(&action);
-    if world_atlas::is_open(s) || out.is_null() || cap < 768 || (!(0..=9).contains(&action) && !wildlife) ||
+    if world_atlas::is_open(s) || out.is_null() || cap < 768 || (!(0..=10).contains(&action) && !wildlife) ||
         !(1..=8192).contains(&w) || !(1..=8192).contains(&h) ||
         !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
@@ -1002,6 +1010,8 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
         "Zoom in before placing life or a settlement.".to_owned()
     } else if action == 9 {
         s.kingdoms.launch_expedition(&s.world, wx as u16, wy as u16)
+    } else if action == 10 {
+        s.kingdoms.place_prowler_den(&mut s.world,&mut s.ecosystem,wx as u16,wy as u16)
     } else if wildlife {
         let Some(species) = SpeciesId::from_u8((action - 32) as u8) else { return 0; };
         demiurge_core::realm_wildlife_tools::place_wildlife(
@@ -1281,6 +1291,87 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn prowler_den_life_action_spends_timber_draws_shelter_and_reopens_original_resident() {
+        use demiurge_core::living_kingdoms::LairKind;
+        let mut s = ApotheosisSession::new(WorldGenSettings {
+            seed: 4507, size: WorldSizePreset::Tiny, starting_wildlife: 0,
+            ..WorldGenSettings::default()
+        }).unwrap();
+        s.painterly = true;
+        assert!(s.set_camera(128.5,128.5,42.0));
+        let tile = s.world.cell_mut(128,128).unwrap();
+        tile.biome = BiomeKind::TemperateForest;
+        tile.temperature = 140;
+        tile.timber = 12;
+        tile.water = 0;
+        tile.fire = 0;
+        tile.lava = 0;
+        let mut buf = [0 as c_char; 768];
+        assert!(unsafe { dm_apotheosis_life_screen(&mut s,10,400.0,300.0,800,600,
+            buf.as_mut_ptr(),768) } > 0);
+        let den = s.kingdoms.lairs().first().expect("the den was placed");
+        assert_eq!(den.kind,LairKind::ProwlerDen);
+        let id = den.guardian_id();
+        let dwelt = s.ecosystem.creatures.iter().find(|c| c.id==id).unwrap();
+        assert_eq!(dwelt.species,SpeciesId::DuskProwler);
+        assert_eq!(s.world.sample_or_cached(128,128).unwrap().timber,4);
+        assert!(realm_render::inspect(&s,128,128).contains(&format!("#{}",id)));
+
+        let mut pkt = vec![0u8;512*1024];
+        let end = s.build_dmr3_packet(800,600,&mut pkt);
+        let at = |off| u32::from_le_bytes(pkt[off..off+4].try_into().unwrap()) as usize;
+        let start = DMR3_HEADER_BYTES + at(16)*at(20)*3 + at(24)*68;
+        assert!(pkt[start..end].chunks_exact(68).any(|q| {
+            let flag = i32::from_le_bytes(q[64..68].try_into().unwrap());
+            flag == PAINTERLY_ATLAS_SELECTOR && PainterlySprite::DuskProwlerDen.uv().iter().enumerate()
+                .all(|(i,x)| f32::from_le_bytes(q[16+4*i..20+4*i].try_into().unwrap()) == *x)
+        }));
+        let original = s.snapshot().unwrap();
+        let reopened = ApotheosisSession::restore(&original,true).unwrap();
+        assert_eq!(reopened.kingdoms.lairs()[0].guardian_id(),id);
+        assert_eq!(reopened.snapshot().unwrap(), original);
+    }
+
+    #[test]
+    fn watercourse_renders_animated_rapids_only_after_a_real_transfer() {
+        let raw = dm_apotheosis_create_watercourse_scenario();
+        assert!(!raw.is_null());
+        let mut s = unsafe { Box::from_raw(raw) };
+        s.painterly = true;
+        let mut packet = vec![0u8; 512 * 1024];
+        let band = |data: &[u8]| {
+            let u32at = |off| u32::from_le_bytes(data[off..off+4].try_into().unwrap()) as usize;
+            let start = DMR3_HEADER_BYTES + u32at(16)*u32at(20)*3 + u32at(24)*68;
+            data[start..u32at(4)].chunks_exact(68).filter(|q| {
+                let green = f32::from_le_bytes(q[36..40].try_into().unwrap());
+                let blue = f32::from_le_bytes(q[40..44].try_into().unwrap());
+                let red = f32::from_le_bytes(q[32..36].try_into().unwrap());
+                let flag = i32::from_le_bytes(q[64..68].try_into().unwrap());
+                flag == 0 && (red/green - 0.16/0.56).abs()<0.0001 && (blue/green - 0.64/0.56).abs()<0.0001
+            }).count()
+        };
+        assert!(s.build_dmr3_packet_for_display(760,680,0.0,&mut packet) > DMR3_HEADER_BYTES);
+        assert_eq!(band(&packet),0);
+        assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut *s, 1, 3) },1);
+        assert!(s.world.last_inland_cascades().is_empty());
+        let mut seen = false;
+        for _ in 0..12 {
+            s.step_tick();
+            if s.world.last_inland_cascades().is_empty() { continue; }
+            assert!(s.build_dmr3_packet_for_display(760,680,1.1,&mut packet) > DMR3_HEADER_BYTES);
+            if band(&packet) == 0 { continue; }
+            let before = s.snapshot().unwrap();
+            let copy = packet.clone();
+            assert!(s.build_dmr3_packet_for_display(760,680,1.47,&mut packet) > DMR3_HEADER_BYTES);
+            assert_ne!(copy,packet);
+            assert_eq!(s.snapshot().unwrap(),before);
+            seen = true;
+            break;
+        }
+        assert!(seen, "no live accepted Watercourse rapid emitted");
     }
 
     #[test]

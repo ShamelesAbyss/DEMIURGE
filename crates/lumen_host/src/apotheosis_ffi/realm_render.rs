@@ -3,7 +3,7 @@ use super::*;
 use demiurge_core::civilization::architekton::{BuildingKind as B, BuildingStage as S};
 use demiurge_core::civilization::hominis::ActionGoal;
 use demiurge_core::civilization::polis::ResourceKind;
-use demiurge_core::living_kingdoms::Culture;
+use demiurge_core::living_kingdoms::{Culture, LairKind};
 
 type Sprite = (f32, [f32; 16], i32);
 const QUOTA: usize = 512;
@@ -15,6 +15,16 @@ fn label(c: Option<Culture>) -> &'static str {
 pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
     let distance = |at: (u16, u16)| at.0.abs_diff(x).saturating_add(at.1.abs_diff(y));
     if let Some(lair) = s.kingdoms.lairs().iter().find(|l| distance((l.x, l.y)) <= 2) {
+        if lair.kind == LairKind::ProwlerDen {
+            let id = lair.guardian_id();
+            if !lair.guardian_alive(&s.ecosystem) {
+                return format!("Abandoned Dusk Prowler Den at {}, {}. Resident #{} is gone; it will not respawn.", lair.x,lair.y,id);
+            }
+            if !lair.active {
+                return format!("Dormant Dusk Prowler Den at {}, {}. The original resident #{} is alive, but the shelter is unsafe.", lair.x,lair.y,id);
+            }
+            return format!("Dusk Prowler Den at {}, {}. Resident #{} is alive and can hunt existing wildlife nearby.", lair.x,lair.y,id);
+        }
         return if lair.active {
             format!("Aether Wisp lair at {}, {}. Active: its aura drains nearby wild forage.", lair.x, lair.y)
         } else {
@@ -190,8 +200,13 @@ pub(super) fn queue_kingdoms(
     for lair in s.kingdoms.lairs() {
         if sprites.len() - base >= QUOTA { return; }
         if let Some((x,y)) = point(lair.x,lair.y) {
-            atlas_actor(sprites,x,y,(pitch*2.1).clamp(13.0,320.0),1664,1920,false,
-                if lair.active {light.max(0.72)} else {light*0.6});
+            match lair.kind {
+                LairKind::Wisp => atlas_actor(sprites,x,y,(pitch*2.1).clamp(13.0,320.0),1664,1920,false,
+                    if lair.active {light.max(0.72)} else {light*0.6}),
+                LairKind::ProwlerDen => queue_painterly(sprites, PainterlySprite::DuskProwlerDen,
+                    x,y,(pitch*1.65).clamp(12.0,320.0),false,
+                    if lair.active {light} else {light*0.65}),
+            }
         }
     }
     if pitch < 7.0 {

@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 
 use crate::cosmogenesis::{BiomeKind, WorldGenSettings, sample_tile};
 
+use super::InlandCascade;
 use super::region_cache::{REGION_CELLS, REGION_SIDE, RegionCache, RegionCell, RegionCoord};
 
 const MAX_SOURCES: usize = 192;
 const MAX_SAMPLE_CELLS: usize = REGION_CELLS * 48;
 const MAX_CELL_WATER: u16 = 1000;
+const MAX_CASCADES: usize = 96;
 const MAX_EDGE_FLOW: u16 = 16;
 const MAX_SOURCE_FLOW: u16 = 28;
 const DIRS: [(i16, i16); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
@@ -54,7 +56,7 @@ fn eligible(
     })
 }
 
-pub(super) fn step(cache: &mut RegionCache, settings: &WorldGenSettings, tick: u64) -> InlandFlux {
+pub(super) fn step(cache: &mut RegionCache, settings: &WorldGenSettings, tick: u64, cascades: &mut Vec<InlandCascade>) -> InlandFlux {
     let coords: Vec<_> = cache.resident_coords().copied().collect();
     let count = coords.len() * REGION_CELLS;
     if count == 0 {
@@ -128,6 +130,15 @@ pub(super) fn step(cache: &mut RegionCache, settings: &WorldGenSettings, tick: u
                 reserved.entry(from).or_default().outgoing += amount;
                 available -= amount;
                 result.transfers += 1;
+                // Evidence is added after both reservations succeed, from
+                // the same input snapshot as the real transfer. The cap can
+                // drop visual evidence only; it never changes water flow.
+                let drop = i32::from(source.elevation) - i32::from(target.elevation);
+                if cascades.len() < MAX_CASCADES && (7..=20).contains(&drop)
+                    && source_head - target_head >= 5
+                {
+                    cascades.push(InlandCascade { from, to: dest, amount });
+                }
                 if coord != RegionCoord::from_tile(dest.0, dest.1) {
                     result.seam_transfers += 1;
                 }
@@ -201,6 +212,41 @@ mod tests {
     fn resident_water(world: &OmnisphereWorld) -> u64 {
         world.cache.iter_resident().flat_map(|(_, r)| r.cells.iter())
             .map(|c| u64::from(c.water)).sum()
+    }
+
+    #[test]
+    fn accepted_cascade_is_exact_ephemeral_and_never_a_two_hop_tick() {
+        let (mut world, seam, y) = lane_world();
+        world.cell_mut(seam - 2, y).unwrap().water = 140;
+        let initial = resident_water(&world);
+        let lru = |world: &OmnisphereWorld| world.cache.iter_resident()
+            .map(|(coord, region)| (*coord,region.last_access_seq)).collect::<Vec<_>>();
+        world.step_tick_with_inland_flow(None);
+        let order = lru(&world);
+        let expected = InlandCascade { from: (seam - 2,y), to: (seam - 1,y), amount: 16 };
+        assert_eq!(world.last_inland_cascades(), &[expected]);
+        assert_eq!(water(&world,seam-2,y), 140 - expected.amount);
+        assert_eq!(water(&world,seam-1,y), expected.amount);
+        assert_eq!(water(&world,seam,y), 0);
+        assert_eq!(resident_water(&world), initial);
+        assert_eq!(lru(&world), order);
+
+        let persisted = world.export_dme5(vec![],vec![]).unwrap();
+        let (mut reopened, _, _) = OmnisphereWorld::import_dme5(&persisted,8).unwrap();
+        assert!(reopened.last_inland_cascades().is_empty());
+        for coord in world.cache.resident_coords() {
+            reopened.cache.ensure_resident(&reopened.settings,*coord);
+        }
+        assert!(reopened.last_inland_cascades().is_empty());
+        assert_eq!(world.state_hash(), reopened.state_hash());
+        assert_eq!(persisted, reopened.export_dme5(vec![],vec![]).unwrap());
+        world.step_tick_with_inland_flow(None);
+        reopened.step_tick_with_inland_flow(None);
+        assert_eq!(world.last_inland_cascades(), reopened.last_inland_cascades());
+        assert!(reopened.last_inland_cascades().iter().any(|edge| edge.from == (seam-1,y)
+            && edge.to == (seam,y) && edge.amount == water(&reopened,seam,y)));
+        world.step_tick(None);
+        assert!(world.last_inland_cascades().is_empty());
     }
 
     #[test]

@@ -27,7 +27,17 @@ pub struct OmnisphereWorld {
     pub tick: u64,
     pub cache: RegionCache,
     pub seam_transfers: u64,
+    last_inland_cascades: Vec<InlandCascade>,
     overview_baseline: std::sync::Mutex<overview::BaselineGrid>,
+}
+
+/// An accepted local downhill water transfer in the most recent inland tick.
+/// Bounded presentation evidence, not a second simulation or save field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InlandCascade {
+    pub from: (u16, u16),
+    pub to: (u16, u16),
+    pub amount: u16,
 }
 
 enum StoredCell {
@@ -42,6 +52,7 @@ impl OmnisphereWorld {
             tick: 0,
             cache: RegionCache::new(max_resident_regions),
             seam_transfers: 0,
+            last_inland_cascades: Vec::new(),
             overview_baseline: std::sync::Mutex::default(),
         }
     }
@@ -154,7 +165,14 @@ impl OmnisphereWorld {
         self.step_tick_mode(engine, true)
     }
 
+    /// Recent accepted steep transfers; empty before any inland tick, after a
+    /// legacy tick, and after reopening a save.
+    pub fn last_inland_cascades(&self) -> &[InlandCascade] {
+        &self.last_inland_cascades
+    }
+
     fn step_tick_mode(&mut self, engine: Option<&mut TitanheartRuntime>, inland: bool) -> u64 {
+        self.last_inland_cascades.clear();
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let max_r = self.regions_per_side();
@@ -199,7 +217,7 @@ impl OmnisphereWorld {
         }
 
         let seams = if inland {
-            let flux = inland_flow::step(&mut self.cache, &self.settings, tick);
+            let flux = inland_flow::step(&mut self.cache, &self.settings, tick, &mut self.last_inland_cascades);
             let fire = step_cross_region_fire(&mut self.cache, max_r);
             active_updates += flux.transfers - flux.seam_transfers;
             for coord in &coords {

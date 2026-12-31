@@ -273,3 +273,27 @@ bench overlooking the water after its region's small presentation cache
 warms. Flooding the footprint hides the ruin. Overlooks are scenic,
 not settlements or interactable Atlas pins; they do not alter terrain,
 picking, simulation or saves.
+
+## Living Rivers (build 65)
+
+**Watercourse:** release water and Step. A low rapid appears only where the
+solver actually accepted an inland transfer across the qualifying downhill
+edge on the latest tick and both ends are still wet. Pausing freezes the
+simulation but not the animation. This is not tall waterfall geometry.
+Evidence is presentation-only and clears on reload until the next flow tick.
+No extra render pass or unbounded particles are needed.
+
+**Dusk Prowler Den:** in a dry forest with enough timber, select
+**Life → Place a Dusk Prowler Den**. It consumes eight actual timber and
+establishes one identified Dusk Prowler. Its hunt uses existing wildlife and
+live passability; there's no passive forage penalty. Flood the shelter and
+inspect the same resident ID. Drying can bring a living resident's den back
+into service, but will never respawn a dead animal. Save and reopen to
+compare the original ID and den status. Mixed saves preserve existing Wisp
+lairs and in-flight founder expeditions.
+
+**Motion:** open the motion setting from the gameplay tools. Balanced aims
+to schedule 30 native draw packets per second; Smooth opts into a target
+of up to 60. If packet preparation stays expensive, the schedule backs off.
+These are planning targets, not measured display FPS. The authoritative
+simulation remains on its original tick; no paid device session was used.
