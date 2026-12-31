@@ -331,3 +331,18 @@ already traveling. The choice is saved per world, even in an empty realm.
 To test manual controls and interrupted travel without waiting for a city
 to mature, use **Founders' Road**. Paired host tests exercise the autonomous
 flood and drought outcomes, cold-reopened continuation and exact custody.
+
+## River Voice (build 68)
+
+Enable **Tools → River audio** (off by default). Open **Watercourse**,
+release the spring, and let the simulation run while zoomed into the
+wet downstream tiles. A short original rushing-water sound is offered
+only after a nearby, visible cascade actually moved water. It is not
+music and does not play on boot, for static painted water, on the Atlas,
+or in the background. It is rate-limited and skips playback when Android
+denies or removes audio focus. Turn the setting off to silence it.
+
+The PCM shape, Java playback decisions and exact ARM64 packaging are
+testable without a speaker. Actual handset sound, focus interaction
+with other apps and fold/unfold audio behavior require a signed build
+and physical test.

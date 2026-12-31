@@ -79,6 +79,8 @@ std::int32_t dm_apotheosis_atlas_touch(DmApotheosisSession*, float, float, std::
 DmApotheosisSession* dm_apotheosis_create_populated(std::uint64_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t);
 std::int32_t dm_apotheosis_autonomous_outposts(const DmApotheosisSession*);
 std::int32_t dm_apotheosis_set_autonomous_outposts(DmApotheosisSession*, std::int32_t);
+std::int32_t dm_apotheosis_river_rush_pcm(std::int16_t*, std::int32_t);
+std::uint64_t dm_apotheosis_audible_cascade_tick(const DmApotheosisSession*, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_chronicle(const DmApotheosisSession*, char*, std::int32_t);
 std::int32_t dm_apotheosis_focus_chronicle(DmApotheosisSession*, std::uint64_t);
 std::int32_t dm_apotheosis_zoom(DmApotheosisSession*, float, float, float, std::uint32_t, std::uint32_t);
@@ -1107,6 +1109,24 @@ REALM_JNI(jboolean, setAutonomousOutposts)(JNIEnv*, jclass, jlong handle, jboole
     auto* host = from_handle<ApotheosisHost>(handle);
     return jbool(host && host->graphics.drawable() &&
         dm_apotheosis_set_autonomous_outposts(host->session, enabled == JNI_TRUE ? 1 : 0) != 0);
+}
+
+REALM_JNI(jshortArray, riverRushPcm)(JNIEnv* env, jclass) {
+    constexpr jsize kSamples = 16128;
+    static_assert(sizeof(jshort) == sizeof(std::int16_t));
+    std::array<jshort, kSamples> data{};
+    if (dm_apotheosis_river_rush_pcm(data.data(), kSamples) != kSamples) return nullptr;
+    jshortArray out = env->NewShortArray(kSamples);
+    if (!out) return nullptr;
+    env->SetShortArrayRegion(out, 0, kSamples, data.data());
+    return env->ExceptionCheck() ? nullptr : out;
+}
+
+REALM_JNI(jlong, audibleCascadeTick)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host || !host->graphics.drawable()) return 0;
+    const auto tick = dm_apotheosis_audible_cascade_tick(host->session, host->graphics.width, host->graphics.height);
+    return tick <= INT64_MAX ? static_cast<jlong>(tick) : 0;
 }
 
 REALM_JNI(jstring, realmChronicle)(JNIEnv* env, jclass, jlong handle) {

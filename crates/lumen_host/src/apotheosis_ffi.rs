@@ -43,6 +43,7 @@ use crate::sovereign_ui_atlas::{SOVEREIGN_UI_BYTES, build_sovereign_ui_atlas};
 
 mod checkpoint;
 mod chronicle;
+mod cascade_audio;
 mod marble_overlooks;
 mod world_atlas;
 mod realm_render;
@@ -990,6 +991,23 @@ pub unsafe extern "C" fn dm_apotheosis_set_autonomous_outposts(ptr_s: *mut Apoth
     1
 }
 
+/// A bounded non-musical sample, synthesized without an active session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_river_rush_pcm(out: *mut i16, cap: i32) -> i32 {
+    if out.is_null() || cap < cascade_audio::CASCADE_SAMPLES as i32 { return 0; }
+    let buf = unsafe { core::slice::from_raw_parts_mut(out, cascade_audio::CASCADE_SAMPLES) };
+    (cascade_audio::render(cascade_audio::CascadeCue { tick:1, amount:12, pan_q8:0 },buf) * 2) as i32
+}
+
+/// Read on the owning activity thread only. Does not render, advance or
+/// acquire a mutable session on an Android audio thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_audible_cascade_tick(
+    ptr_s: *const ApotheosisSession, view_w: u32, view_h: u32,
+) -> u64 {
+    unsafe { ptr_s.as_ref() }.and_then(|s| cascade_audio::cue(s,view_w,view_h)).map_or(0,|c|c.tick)
+}
+
 /// Read-only chronicle. A zero-length snapshot is valid, -1 rejects an
 /// invalid pointer/capacity. No partial records are written.
 #[unsafe(no_mangle)]
@@ -1325,6 +1343,17 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn river_rush_ffi_returns_stereo_sample_count_and_leaves_tail_intact() {
+        const N: usize = cascade_audio::CASCADE_SAMPLES;
+        let mut pcm = vec![17i16;N+4];
+        assert_eq!(unsafe { dm_apotheosis_river_rush_pcm(pcm.as_mut_ptr(),(N-1) as i32) },0);
+        assert!(pcm.iter().all(|&x| x == 17));
+        assert_eq!(unsafe { dm_apotheosis_river_rush_pcm(pcm.as_mut_ptr(), (N+4) as i32) },N as i32);
+        assert!(pcm[..N].iter().any(|&x|x!=0));
+        assert_eq!(&pcm[N..], &[17;4]);
     }
 
     #[test]

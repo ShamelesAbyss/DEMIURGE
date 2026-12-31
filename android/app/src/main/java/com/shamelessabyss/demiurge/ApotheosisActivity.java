@@ -32,6 +32,7 @@ import java.io.IOException;
 
 /** Optional fresh realm. Android manages the surface and input; Rust owns the world. */
 public final class ApotheosisActivity extends Activity implements SurfaceHolder.Callback {
+    private static final String RIVER_AUDIO_PREF = "river_audio_enabled";
     private static final String TAG = "DEMIURGE-REALM";
     private static final int MAX_SAVE_BYTES = 8 * 1024 * 1024;
     private static final long STEP_INTERVAL_MS = 250L;
@@ -96,12 +97,15 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native boolean focusChronicle(long host, long id);
     private static native boolean autonomousOutposts(long host);
     private static native boolean setAutonomousOutposts(long host, boolean enabled);
+    private static native short[] riverRushPcm();
+    private static native long audibleCascadeTick(long host);
     static native boolean uploadRealmAtlas(long host, int slot, int w, int h, byte[] rgba);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final RealmPresentationCadence cadence = new RealmPresentationCadence();
     private Choreographer choreographer;
     private AtomicFile worldFile;
+    private RealmCascadeAudio riverAudio;
     private SurfaceView surface;
     private SurfaceHolder holder;
     private TextView status;
@@ -142,7 +146,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!running || !ready()) return;
-            if (ApotheosisBridge.stepSession(session)) {
+            if (stepWorld()) {
                 dirty = true;
                 requestDraw();
                 ui.postDelayed(this, STEP_INTERVAL_MS);
@@ -156,6 +160,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         choreographer = Choreographer.getInstance();
+        riverAudio = new RealmCascadeAudio(this, getPreferences(MODE_PRIVATE)
+                .getBoolean(RIVER_AUDIO_PREF, false));
         // Existing Apotheosis saves stay untouched; populated Living Kingdoms
         // checkpoints belong to this separate slot.
         trial = Math.max(0, Math.min(6, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
@@ -230,7 +236,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         });
         stepButton = button(actions, "Step", new Runnable() {
             @Override public void run() {
-                if (ready() && !running && ApotheosisBridge.stepSession(session)) {
+                if (ready() && !running && stepWorld()) {
                     dirty = true;
                     requestDraw();
                 }
@@ -329,6 +335,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private void updateControls() {
         final boolean enabled = ready();
         final boolean editable = enabled && !atlasOpen;
+        updateRiverAudibility();
         powerButton.setEnabled(editable);
         lifeButton.setEnabled(editable);
         worldButton.setEnabled(enabled);
@@ -384,6 +391,20 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                     : "Drought applied. Repeat if water still blocks passage.");
         }
         requestDraw();
+    }
+
+    private boolean stepWorld() {
+        if (!ApotheosisBridge.stepSession(session)) return false;
+        if (!atlasOpen && ready() && hasWindowFocus() && riverAudio.enabled()) {
+            if (riverAudio.beginAcceptedStep(audibleCascadeTick(host))) {
+                riverAudio.play(riverAudio.needsSample() ? riverRushPcm() : null);
+            }
+        }
+        return true;
+    }
+
+    private void updateRiverAudibility() {
+        if (riverAudio != null) riverAudio.setAudible(ready() && hasWindowFocus() && !atlasOpen);
     }
 
     private void stopPlaying() {
@@ -652,13 +673,31 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         new AlertDialog.Builder(this).setTitle("Tools and kingdom settings")
                 .setItems(new String[] {"Brush size", "Intensity: " + INTENSITY_NAMES[powerIntensity],
                         "Motion: " + (cadence.smoothRequested() ? "Smooth" : "Balanced"),
-                        "Autonomous outposts: " + (autonomousOutposts(host) ? "On" : "Off")},
+                        "Autonomous outposts: " + (autonomousOutposts(host) ? "On" : "Off"),
+                        "River audio: " + (riverAudio.enabled() ? "On" : "Off")},
                         new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) chooseBrushSize();
                         else if (which == 1) choosePowerIntensity();
                         else if (which == 2) chooseMotionMode();
                         else if (which == 3) chooseAutonomousOutposts();
+                        else if (which == 4) chooseRiverAudio();
+                    }
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void chooseRiverAudio() {
+        if (!ready() || atlasOpen) return;
+        final boolean enable = !riverAudio.enabled();
+        new AlertDialog.Builder(this).setTitle("River audio")
+                .setMessage("Play a short river rush when a nearby cascade flows on a simulation step. "
+                        + "Off by default. No music or playback while the game is out of focus.")
+                .setPositiveButton(enable ? "Turn on" : "Turn off", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (!ready() || atlasOpen) return;
+                        getPreferences(MODE_PRIVATE).edit().putBoolean(RIVER_AUDIO_PREF, enable).apply();
+                        riverAudio.setEnabled(enable);
+                        updateRiverAudibility();
                     }
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
@@ -843,6 +882,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         if (!resumed || !started || holder == null || width <= 0 || height <= 0
                 || !holder.getSurface().isValid()) return;
         cancelPresentation();
+        proven = false;
+        riverAudio.setAudible(false);
         stopPlaying(); // a new surface needs fresh proof before time can run again
         if (!attachRealm(host, holder.getSurface(), width, height)) {
             attached = false;
@@ -978,6 +1019,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         connectIfReady();
     }
     @Override public void surfaceDestroyed(SurfaceHolder h) {
+        proven = false;
+        riverAudio.setAudible(false);
         stopPlaying();
         cancelPresentation();
         cancelSurfaceInput();
@@ -986,6 +1029,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         width = height = 0;
         if (host != 0L) detachRealm(host);
         updateControls();
+    }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        updateRiverAudibility();
     }
     @Override protected void onResume() {
         super.onResume();
@@ -1005,6 +1052,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
     @Override protected void onDestroy() {
         cancelPresentation();
+        riverAudio.release();
         ui.removeCallbacksAndMessages(null);
         surface.getHolder().removeCallback(this);
         if (host != 0L) {
