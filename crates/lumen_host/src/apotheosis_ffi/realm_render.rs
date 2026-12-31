@@ -1,6 +1,7 @@
 //! Render and inspect authoritative Living Kingdoms records on the same DMR3 scene.
 use super::*;
 use demiurge_core::civilization::architekton::{BuildingKind as B, BuildingStage as S};
+use demiurge_core::civilization::hominis::ActionGoal;
 use demiurge_core::civilization::polis::ResourceKind;
 use demiurge_core::living_kingdoms::Culture;
 
@@ -30,17 +31,30 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
             .min_by_key(|c| (distance((c.x,c.y)),c.id));
         let worker = citizen.map_or_else(String::new, |c| format!(
             "\nNearest resident: {} ({:?}), hunger {}, health {}", c.name.as_str(), c.occupation, c.hunger, c.health));
+        let caravans = civ.inhabitants.iter().filter(|c| c.settlement_id == town.id && c.health != 0)
+            .filter(|c| matches!(c.goal, ActionGoal::TradeOutbound | ActionGoal::TradeReturn));
+        let mut caravan_line = String::new();
+        for carrier in caravans.take(2) {
+            use std::fmt::Write as _;
+            let returning = carrier.goal == ActionGoal::TradeReturn;
+            let destination = if returning { Some(town) } else { carrier.target_settlement.and_then(|id| civ.polis.get(id)) };
+            let cargo = carrier.carry.kind.map_or_else(
+                || "empty".to_owned(), |kind| format!("{} {:?}", carrier.carry.amount, kind));
+            let _ = write!(&mut caravan_line, "\n{} caravan: {} to {}",
+                if returning { "Returning" } else { "Outbound" }, cargo,
+                destination.map_or("unknown destination", |place| place.name.as_str()));
+        }
         let latest = civ.chronicle.recent_events().iter().rev()
             .find(|e| e.primary_settlement == Some(town.id) || e.secondary_settlement == Some(town.id))
             .map_or_else(String::new, |e| format!("\nLatest recorded event: {:?} (tick {})", e.kind, e.tick));
         let hazard = if town.risk.site_flooded { "\nFlooded site: work and growth are at risk." }
             else if town.risk.site_burning || town.risk.site_lava || town.risk.adjacent_heat { "\nHeat hazard near the settlement." }
             else if town.risk.flood_cut_routes { "\nFloodwater is cutting local routes." } else { "" };
-        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}",
+        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}",
             town.name.as_str(), label(s.kingdoms.culture(town.id)), town.tier,
             town.population_count, town.housing_capacity, town.status,
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
-            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest);
+            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line);
     }
     if let Some(c) = s.world.sample_or_cached(x, y) {
         format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}", x, y, c.biome, c.water, c.forage, c.magic)
@@ -104,6 +118,26 @@ pub(super) fn queue_kingdoms(
             } else { (x,y,0) };
             let slot = if dwarf {1344} else {1024};
             atlas_actor(sprites,x,y,(pitch*1.18).clamp(10.0,208.0),slot+64*frame,c.facing_west,light);
+            // The traveling parcel appears only when the real carrier has
+            // cargo, and follows the same interpolated position.
+            if pitch >= 11.0 && !c.carry.is_empty()
+                && matches!(c.goal, ActionGoal::TradeOutbound | ActionGoal::TradeReturn)
+                && sprites.len() - base < QUOTA
+            {
+                let color = match c.carry.kind {
+                    Some(ResourceKind::Food) => [0.88,0.67,0.25,1.0],
+                    Some(ResourceKind::Stone | ResourceKind::Ore) => [0.63,0.76,0.82,1.0],
+                    _ => [0.61,0.42,0.26,1.0],
+                };
+                let d = (pitch * 0.18).clamp(2.5,14.0);
+                let bx = x + (if c.facing_west { 0.27 } else { -0.27 }) * pitch;
+                let by = y - 0.26 * pitch;
+                sprites.push((y + 0.01, [
+                    bx-d, by-d, bx+d, by+d, 0.0,0.0,0.0,0.0,
+                    color[0]*light,color[1]*light,color[2]*light,1.0,
+                    color[0]*light,color[1]*light,color[2]*light,1.0,
+                ],0));
+            }
         }
     }
     for b in civ.buildings.iter() {
