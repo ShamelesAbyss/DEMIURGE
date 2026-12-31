@@ -44,6 +44,8 @@ use crate::sovereign_ui_atlas::{SOVEREIGN_UI_BYTES, build_sovereign_ui_atlas};
 mod checkpoint;
 mod chronicle;
 mod realm_render;
+#[cfg(test)]
+mod overview_cache_tests;
 
 pub const DMR3_MAGIC: &[u8; 4] = b"DMR3";
 pub const DMR3_HEADER_BYTES: usize = 64;
@@ -274,6 +276,12 @@ impl ApotheosisSession {
     }
 
     fn build_dmr3_packet_for_display(&self, view_w: u32, view_h: u32, phase: f32, out: &mut [u8]) -> usize {
+        self.build_dmr3_packet_inner(view_w, view_h, phase, out, true)
+    }
+
+    fn build_dmr3_packet_inner(
+        &self, view_w: u32, view_h: u32, phase: f32, out: &mut [u8], use_overview_cache: bool,
+    ) -> usize {
         if view_w == 0 || view_h == 0 || view_w > 8192 || view_h > 8192 {
             return 0;
         }
@@ -309,13 +317,22 @@ impl ApotheosisSession {
         let mut elevation = vec![0u8; cell_count];
         let mut protected = vec![true; cell_count];
         let mut sprites = Vec::new();
+        let mut overview = if use_overview_cache && stride > 1 {
+            self.world.overview_sampler([start_x, start_y], cols, rows, stride)
+        } else {
+            None
+        };
         let light_rgb = (atmo.daylight * 0.55 + 0.45).clamp(0.45, 1.0);
         for r in 0..rows {
             for c in 0..cols {
                 // Sample the cell at the center of each aligned overview block.
                 // At native detail the same sampler reads every visible tile.
                 let (wx, wy) = (start_x + c * stride + stride / 2, start_y + r * stride + stride / 2);
-                if let Some(cell) = self.world.sample_or_cached(wx as u16, wy as u16) {
+                let sampled = match overview.as_mut() {
+                    Some(cache) => cache.sample(c, r),
+                    None => self.world.sample_or_cached(wx as u16, wy as u16),
+                };
+                if let Some(cell) = sampled {
                     let i = r * cols + c;
                     let thin_runoff = stride == 1 && cell.modified && (5..=15).contains(&cell.water)
                         && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake);
@@ -405,6 +422,8 @@ impl ApotheosisSession {
             }
         }
 
+        drop(overview);
+
         let bg_floats: Vec<f32> = Vec::new();
         let bg_flags: Vec<i32> = Vec::new();
         let mut fg_floats: Vec<f32> = Vec::new();
@@ -414,10 +433,23 @@ impl ApotheosisSession {
             &water, &elevation, &protected, &mut lights, cols, rows, [origin_x, origin_y],
             overview_pitch, stride, &mut fg_floats, &mut fg_flags,
         );
+        if self.painterly && stride == 1 {
+            crate::realm_footpaths::emit_footpaths(
+                &self.world, self.kingdoms.civilization(), cols, rows, [start_x,start_y],
+                [origin_x,origin_y], overview_pitch, stride, &mut fg_floats, &mut fg_flags,
+            );
+        }
         crate::realm_water::emit_realm_water(
             &water, &heads, cols, rows, [origin_x, origin_y], overview_pitch, [start_x / stride, start_y / stride],
             phase, atmo.daylight, &mut fg_floats, &mut fg_flags,
         );
+
+        if self.painterly && stride == 1 {
+            crate::realm_shoreline::emit_rounded_shores(
+                &water, &elevation, &protected, &terrain, cols, rows, [origin_x, origin_y],
+                overview_pitch, atmo.daylight, &mut fg_floats, &mut fg_flags,
+            );
+        }
 
         let alpha = if phase <= 0.0 { 1.0 } else {
             ((phase - self.last_visual_tick) / REALM_STEP_SECONDS).clamp(0.0, 1.0)
@@ -1167,6 +1199,29 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn real_fjord_coast_emits_guarded_atlas_corners_without_an_edit() {
+        let mut s = ApotheosisSession::new(WorldGenSettings {
+            seed: 4507, size: WorldSizePreset::Tiny, archetype: WorldArchetype::Fjordlands,
+            starting_wildlife: 0, ..WorldGenSettings::default()
+        }).unwrap();
+        s.painterly = true;
+        assert!(s.set_camera(149.0, 192.0, 20.0));
+        let before = s.snapshot().unwrap();
+        let mut packet = vec![0u8; 512 * 1024];
+        let size = s.build_dmr3_packet(1000, 720, &mut packet);
+        let u32at = |off| u32::from_le_bytes(packet[off..off + 4].try_into().unwrap()) as usize;
+        let start = DMR3_HEADER_BYTES + u32at(16) * u32at(20) * 3 + u32at(24) * 68;
+        let corners = packet[start..size].chunks_exact(68).filter(|quad| {
+            let flag = i32::from_le_bytes(quad[64..68].try_into().unwrap());
+            let u = f32::from_le_bytes(quad[16..20].try_into().unwrap()) * 2048.0;
+            let v = f32::from_le_bytes(quad[20..24].try_into().unwrap()) * 2048.0;
+            flag == PAINTERLY_ATLAS_SELECTOR && (1514.0..=1618.0).contains(&u) && (2.0..=34.0).contains(&v)
+        }).count();
+        assert!((1..=128).contains(&corners), "coast corner count: {corners}");
+        assert_eq!(s.snapshot().unwrap(), before);
     }
 
     #[test]

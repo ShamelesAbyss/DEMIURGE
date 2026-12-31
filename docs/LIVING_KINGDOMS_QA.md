@@ -203,3 +203,31 @@ your selected power or changing region residency. Old entries whose
 settlements no longer exist show **No map location**. Save and reopen:
 recorded events remain visible. Host checks cover exact DME5 listing parity,
 deduplication, rejected/stale jumps, and camera-only mutation.
+
+## Living Coast (build 62)
+
+Use **Fjordlands**, **Tiny**, seed **4507**, and zoom in near (149,192).
+Rounded wet-silt and water edges soften opposing land/sea corners on the
+native Vulkan atlas. Ice, hazards, runoff, steep ledges and diagonal
+saddles remain unrounded. This is a visual layer: the same brush tile is
+picked and the same water simulation applies. Docks now show pier art
+rather than using a house sprite.
+
+At **World** zoom, one bounded, per-world presentation cache reuses only
+sampled procedural baselines. Resident and archived edits still take
+precedence. A warm/cold/uncached full-packet comparison is byte-exact;
+folded, unfolded and landscape-sized packet tests check layout, not
+physical hardware. The optional benchmark is:
+```sh
+cargo test --locked --offline --release -p demiurge-lumen-host overview_cache_host_benchmark -- --ignored --nocapture
+```
+On the cloud host, a Titanic 1076×1635 overview benchmark (24 interleaved
+samples per mode) measured 3.358 ms median uncached and 0.179 ms median
+warm cached. This is **CPU frame packet construction only**, not GPU,
+panel timing, or a prediction of Pixel Fold frame rate.
+
+Run **River Crossing** and let a loaded caravan cross. Close-up footpath
+marks appear only where people actually traveled; repeated traffic darkens
+them and only a completed road adds pavement. Flooding hides the mark
+without deleting its recorded wear, and draining reveals it again. No
+wildlife tracks or projected route lines are generated.

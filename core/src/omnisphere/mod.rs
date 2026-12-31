@@ -9,6 +9,8 @@
 //! - Chunked `DME5` persistence with CRC-32 validation & lossless `DME1..DME4` migration.
 
 mod inland_flow;
+mod overview;
+pub use overview::OverviewSampler;
 pub mod persistence;
 pub mod region_cache;
 pub mod seam_physics;
@@ -25,6 +27,12 @@ pub struct OmnisphereWorld {
     pub tick: u64,
     pub cache: RegionCache,
     pub seam_transfers: u64,
+    overview_baseline: std::sync::Mutex<overview::BaselineGrid>,
+}
+
+enum StoredCell {
+    Authoritative(Option<RegionCell>),
+    Pristine,
 }
 
 impl OmnisphereWorld {
@@ -34,6 +42,7 @@ impl OmnisphereWorld {
             tick: 0,
             cache: RegionCache::new(max_resident_regions),
             seam_transfers: 0,
+            overview_baseline: std::sync::Mutex::default(),
         }
     }
 
@@ -75,33 +84,45 @@ impl OmnisphereWorld {
         if !self.in_bounds(tx, ty) {
             return None;
         }
+        match self.stored_cell(tx, ty) {
+            StoredCell::Authoritative(cell) => cell,
+            StoredCell::Pristine => Some(self.baseline_cell(tx, ty)),
+        }
+    }
+
+    fn stored_cell(&self, tx: u16, ty: u16) -> StoredCell {
         let coord = RegionCoord::from_tile(tx, ty);
+        let index = RegionCoord::local_index(tx, ty);
         if let Some(region) = self.cache.get(coord) {
-            Some(region.cells[RegionCoord::local_index(tx, ty)])
+            StoredCell::Authoritative(Some(region.cells[index]))
         } else if let Some(raw) = self.cache.archived_dirty.get(&coord) {
-            persistence::archived_cell(raw, RegionCoord::local_index(tx, ty))
+            StoredCell::Authoritative(persistence::archived_cell(raw, index))
         } else {
-            let s = crate::cosmogenesis::sample_tile(&self.settings, tx, ty);
-            Some(RegionCell {
-                biome: s.biome,
-                elevation: s.elevation,
-                moisture: s.moisture,
-                temperature: s.temperature,
-                water: match s.biome {
-                    BiomeKind::DeepOcean => 600,
-                    BiomeKind::Shallows => 200,
-                    _ if s.river_flow >= 120 => 100,
-                    _ => 0,
-                },
-                forage: 8,
-                timber: if matches!(s.biome, BiomeKind::TemperateForest | BiomeKind::DenseJungle) {
-                    14
-                } else {
-                    0
-                },
-                fertility: 128,
-                ..RegionCell::default()
-            })
+            StoredCell::Pristine
+        }
+    }
+
+    fn baseline_cell(&self, tx: u16, ty: u16) -> RegionCell {
+        let s = crate::cosmogenesis::sample_tile(&self.settings, tx, ty);
+        RegionCell {
+            biome: s.biome,
+            elevation: s.elevation,
+            moisture: s.moisture,
+            temperature: s.temperature,
+            water: match s.biome {
+                BiomeKind::DeepOcean => 600,
+                BiomeKind::Shallows => 200,
+                _ if s.river_flow >= 120 => 100,
+                _ => 0,
+            },
+            forage: 8,
+            timber: if matches!(s.biome, BiomeKind::TemperateForest | BiomeKind::DenseJungle) {
+                14
+            } else {
+                0
+            },
+            fertility: 128,
+            ..RegionCell::default()
         }
     }
 

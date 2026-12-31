@@ -1674,5 +1674,51 @@
       "source_atlas_sha256": "81de1fe3fe5f3d44493498433e60ff6bbf302097f60a0f3cef4915a1c480db76",
       "source_manifest_sha256": "f05b7a37d8fcb9a1cecf6aad3ebf7ef884e7c11eb94b8b7db83afd87d5df1a3c"
     }
+  },
+  "rounded_shoreline_sprites": {
+    "schema": "demiurge.shoreline_sprite_masks.v1",
+    "origin": "top_left",
+    "alpha_mode": "straight",
+    "corner_anchor_px": [
+      0,
+      0
+    ],
+    "forge": "tools/bake-rounded-shoreline.py",
+    "provenance": "Original DEMIURGE source pigment with authored quarter-arc wet banks",
+    "sprites": {
+      "shallow": {
+        "rect": [
+          1514,
+          2,
+          32,
+          32
+        ],
+        "guard_px": 2,
+        "source_terrain_slot": 33,
+        "source_tile_rgba_sha256": "22fdf27cd7d7472de6be1739c30fcf30eb45e6b39890678720ae9eb5d8655ac8"
+      },
+      "deep": {
+        "rect": [
+          1550,
+          2,
+          32,
+          32
+        ],
+        "guard_px": 2,
+        "source_terrain_slot": 32,
+        "source_tile_rgba_sha256": "8c0cc0c76048757f829536897be7d85ecbba84160838a64758b3fdcf5cb1f957"
+      },
+      "silt": {
+        "rect": [
+          1586,
+          2,
+          32,
+          32
+        ],
+        "guard_px": 2,
+        "source_terrain_slot": 62,
+        "source_tile_rgba_sha256": "ed343ae60dd0959587df397bfae5bfd3f368e28064d4fb3d978b5b14cec0af24"
+      }
+    }
   }
 }

@@ -264,6 +264,7 @@ pub(super) fn queue_kingdoms(
                 B::Campfire => PainterlySprite::MarbleObelisk,
                 B::Farm => PainterlySprite::Farmstead,
                 B::Bridge => PainterlySprite::StoneBridge,
+                B::Dock => PainterlySprite::HarborPier,
                 B::Workshop => PainterlySprite::Blacksmith,
                 B::Market => PainterlySprite::MarketSquare,
                 B::GuardTower => PainterlySprite::Watchtower,
