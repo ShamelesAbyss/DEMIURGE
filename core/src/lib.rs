@@ -14,6 +14,7 @@ pub mod divinity;
 pub mod engine_bridge;
 pub mod euphonia;
 pub mod lab_snapshot;
+pub mod living_kingdoms;
 pub mod omnisphere;
 pub mod settlement;
 pub mod settlement_snapshot;

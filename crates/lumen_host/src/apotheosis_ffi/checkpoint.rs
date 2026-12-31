@@ -1,5 +1,5 @@
 use super::*;
-use demiurge_core::omnisphere::region_cache::RegionCoord;
+use demiurge_core::{living_kingdoms::LivingKingdoms, omnisphere::region_cache::RegionCoord};
 use std::collections::BTreeSet;
 
 const MAGIC: &[u8; 4] = b"APH1";
@@ -26,8 +26,9 @@ impl ApotheosisSession {
     pub fn snapshot(&self) -> Option<Vec<u8>> {
         let brain = self.anthropos.export_brains_and_memories();
         let ecosystem = self.ecosystem.encode_checkpoint();
-        // The core bundle's extensible session/brain payload keeps the legacy
-        // civilization payload reserved for actual Pantheon saves.
+        // Keep the established APH1 runtime payload byte-compatible. The
+        // separate civilization payload is empty for pre-Kingdoms realms or
+        // contains the LivingKingdoms codec's distinct versioned schema.
         let mut runtime = Vec::with_capacity(256 + brain.len() + ecosystem.len());
         runtime.extend_from_slice(MAGIC);
         for f in [self.camera_x, self.camera_y, self.tile_pitch.clamp(24.0, 120.0), self.storm_intensity] {
@@ -47,13 +48,17 @@ impl ApotheosisSession {
         runtime.extend_from_slice(&(brain.len() as u32).to_le_bytes());
         runtime.extend_from_slice(&brain);
         runtime.extend_from_slice(&ecosystem);
-        self.world.export_dme5(Vec::new(), runtime).ok()
+        // Pristine realms still produce the exact pre-Kingdoms payload.
+        let kingdoms = if self.kingdoms.is_pristine() {
+            Vec::new()
+        } else {
+            self.kingdoms.encode_checkpoint()
+        };
+        self.world.export_dme5(kingdoms, runtime).ok()
     }
 
     pub fn restore(bytes: &[u8], painterly: bool) -> Option<Self> {
         let (mut world, civ, runtime) = OmnisphereWorld::import_dme5(bytes, RESIDENT_CAP).ok()?;
-        // No implicit migration: a Pantheon payload must never be silently discarded.
-        if !civ.is_empty() { return None; }
         let mut r = Reader(&runtime);
         if r.take(4)? != MAGIC { return None; }
         let (camera_x, camera_y, tile_pitch, storm_intensity) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
@@ -89,6 +94,18 @@ impl ApotheosisSession {
         let brain = r.take(size)?;
         let seed = world.settings.seed;
         let side = world.side();
+        let mut kingdoms = if civ.is_empty() {
+            LivingKingdoms::new(seed)
+        } else {
+            // Only the branded codec is accepted here. In particular, never
+            // interpret a Pantheon DME4 payload as a newly seeded kingdom.
+            let kingdoms = LivingKingdoms::decode_checkpoint(&civ, seed, side)?;
+            if kingdoms.is_pristine() || kingdoms.civilization().tick > world.tick ||
+                kingdoms.encode_checkpoint() != civ {
+                return None;
+            }
+            kingdoms
+        };
         let ecosystem = BiosphereEcosystem::decode_checkpoint(r.0, seed, side)?;
         if ecosystem.tick != world.tick { return None; }
         let mut anthropos = AnthroposEngine::new(seed, 256).ok()?;
@@ -96,14 +113,92 @@ impl ApotheosisSession {
         // The engine's importer is intentionally tolerant; require a canonical
         // round trip here so partial restoration cannot overwrite a good session.
         if anthropos.export_brains_and_memories() != brain { return None; }
+        kingdoms.refresh_territory(&world);
         let engine = TitanheartRuntime::new(seed, i32::from(side), i32::from(side), GovernorMode::AutoAdaptive).ok()?;
         Some(Self {
-            world, ecosystem, anthropos, euphonia: EuphoniaEngine::new(), engine,
+            world, ecosystem, kingdoms, anthropos, euphonia: EuphoniaEngine::new(), engine,
             morphos: MorphosInterpolator::new(), vfx_events: Vec::new(),
             hud: SovereignHudState { selected_power, active_category: selected_power.meta().category,
                 brush, intensity, ..SovereignHudState::default() },
             day_night_enabled, eclipse_active, storm_intensity, snow_mode, camera_x, camera_y,
-            tile_pitch, painterly, season_offset,
+            tile_pitch, painterly, season_offset, last_visual_tick: 0.0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use demiurge_core::omnisphere::persistence::{decode_dme5_bundle, encode_dme5_bundle};
+
+    #[test]
+    fn living_kingdoms_reads_legacy_empty_payload_without_rewriting_it() {
+        let seed = 1234;
+        let mut s = ApotheosisSession::new(WorldGenSettings { seed, ..WorldGenSettings::default() }).unwrap();
+        for _ in 0..3 { s.step_tick(); }
+        // Reproduce the old writer after a nonzero world tick: APH1 runtime
+        // and ecosystem state exist, but there was no Kingdoms payload.
+        let mut bundle = decode_dme5_bundle(&s.snapshot().unwrap()).unwrap();
+        assert_eq!(bundle.tick, 3);
+        bundle.embedded_civ_dme4.clear();
+        let original = encode_dme5_bundle(&bundle).unwrap();
+        s.kingdoms = LivingKingdoms::new(seed);
+        let mut reopened = ApotheosisSession::restore(&original, true).unwrap();
+        assert_eq!(reopened.kingdoms.encode_checkpoint(), LivingKingdoms::new(seed).encode_checkpoint());
+        assert_eq!(reopened.snapshot().unwrap(), original);
+
+        let mut uninterrupted = s;
+        reopened.step_tick();
+        uninterrupted.step_tick();
+        assert_eq!(reopened.snapshot(), uninterrupted.snapshot());
+    }
+
+    #[test]
+    fn living_kingdoms_populated_dme5_cold_reopen_replays_next_tick() {
+        use demiurge_core::living_kingdoms::Culture;
+
+        let mut active = ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        let (x, y) = (active.world.side() / 2, active.world.side() / 2);
+        let tile = active.world.cell_mut(x, y).unwrap();
+        tile.biome = BiomeKind::Grassland;
+        tile.water = 0;
+        tile.fire = 0;
+        tile.lava = 0;
+        tile.ash = 0;
+        tile.forage = 20;
+        active.kingdoms.found(&mut active.world, Culture::Human, x, y).unwrap();
+        for _ in 0..3 { active.step_tick(); }
+        let original = active.snapshot().unwrap();
+        let bundle = decode_dme5_bundle(&original).unwrap();
+        assert!(!bundle.embedded_civ_dme4.is_empty());
+
+        let mut reopened = ApotheosisSession::restore(&original, true).unwrap();
+        assert_eq!(reopened.kingdoms.encode_checkpoint(), active.kingdoms.encode_checkpoint());
+        assert_eq!(reopened.snapshot().unwrap(), original);
+        active.step_tick();
+        reopened.step_tick();
+        assert_eq!(reopened.snapshot(), active.snapshot());
+    }
+
+    #[test]
+    fn living_kingdoms_rejects_corrupt_or_unrelated_civ_payload_transactionally() {
+        let s = ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        let original = s.snapshot().unwrap();
+        let valid = s.kingdoms.encode_checkpoint();
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        for malformed in [b"DME4".to_vec(), valid[..valid.len() - 1].to_vec(), trailing, valid] {
+            let mut bundle = decode_dme5_bundle(&original).unwrap();
+            bundle.embedded_civ_dme4 = malformed;
+            let corrupted = encode_dme5_bundle(&bundle).unwrap();
+            // This is a well-formed outer bundle, not a CRC failure.
+            assert!(decode_dme5_bundle(&corrupted).is_ok());
+            let mut active = ApotheosisSession::restore(&original, true).unwrap();
+            let result = unsafe {
+                dm_apotheosis_load_dme5(&mut active, corrupted.as_ptr(), corrupted.len() as i32)
+            };
+            assert_eq!(result, 0);
+            assert_eq!(active.snapshot().unwrap(), original);
+        }
     }
 }

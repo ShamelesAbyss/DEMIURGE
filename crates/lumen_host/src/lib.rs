@@ -12,6 +12,7 @@ pub mod celestial_fx;
 pub mod climate_view;
 pub mod diorama_scene;
 mod ethelia_atlas;
+mod realm_water;
 pub mod fauna_atlas;
 pub mod fauna_quad;
 pub mod lumen_lighting;

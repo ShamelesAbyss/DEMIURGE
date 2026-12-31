@@ -1,0 +1,731 @@
+//! A bounded projection lets Pantheon's existing civilization ledger operate on
+//! Apotheosis' real realm, without embedding a second surface or clock.
+use crate::{
+    WADE_MAX,
+    biome_field::Biome,
+    biosphere::{BiosphereEcosystem, SpeciesId},
+    civilization::{
+        CivilizationState, CivilizationTickReport, FoundError,
+        ids::SettlementId,
+        surface_access::{RegionCoord as SurfaceRegion, WorldSurfaceAccess},
+    },
+    cosmogenesis::BiomeKind,
+    omnisphere::{
+        OmnisphereWorld,
+        region_cache::{RegionCell, RegionCoord},
+    },
+    surface_dynamics::SurfaceTile,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_SETTLEMENTS: usize = 4;
+const MAX_LAIRS: usize = 8;
+const RADIUS: u16 = 12;
+const LAIR_RADIUS: u16 = 2;
+const MAGIC_COST: u8 = 24;
+const MAX_CHECKPOINT: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Culture {
+    Human = 0,
+    Dwarf = 1,
+}
+impl Culture {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Human => "Human",
+            Self::Dwarf => "Dwarf",
+        }
+    }
+    fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::Human),
+            1 => Some(Self::Dwarf),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lair {
+    pub x: u16,
+    pub y: u16,
+    pub active: bool,
+    wisp: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LivingKingdoms {
+    civilization: CivilizationState,
+    cultures: BTreeMap<SettlementId, Culture>,
+    lairs: Vec<Lair>,
+}
+impl LivingKingdoms {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            civilization: CivilizationState::new(seed),
+            cultures: BTreeMap::new(),
+            lairs: Vec::new(),
+        }
+    }
+    pub fn civilization(&self) -> &CivilizationState {
+        &self.civilization
+    }
+    pub fn culture(&self, id: SettlementId) -> Option<Culture> {
+        self.cultures.get(&id).copied()
+    }
+    pub fn lairs(&self) -> &[Lair] {
+        &self.lairs
+    }
+    pub fn is_pristine(&self) -> bool {
+        self.cultures.is_empty() && self.lairs.is_empty()
+    }
+
+    fn sites(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
+        self.civilization.polis.iter().map(|p| p.site)
+    }
+
+    /// Pin the bounded working set for this tick regardless of viewport.
+    /// Do this before environmental physics, not just before civilization.
+    pub fn refresh_residency(&self, world: &mut OmnisphereWorld) {
+        let mut regions = BTreeSet::new();
+        for site in self.sites() {
+            insert_regions(&mut regions, site, RADIUS, world.side());
+        }
+        for lair in &self.lairs {
+            insert_regions(&mut regions, (lair.x, lair.y), LAIR_RADIUS, world.side());
+        }
+        for coord in regions {
+            world.cache.ensure_resident(&world.settings, coord);
+        }
+    }
+
+    pub fn found(
+        &mut self,
+        world: &mut OmnisphereWorld,
+        culture: Culture,
+        x: u16,
+        y: u16,
+    ) -> Result<SettlementId, FoundError> {
+        if self.cultures.len() >= MAX_SETTLEMENTS {
+            return Err(FoundError::CapacityReached);
+        }
+        if self.sites().any(|site| {
+            distance(site, (x, y)) < u32::from(crate::civilization::polis::MIN_SETTLEMENT_SPACING)
+        }) {
+            return Err(FoundError::TooCloseToExisting);
+        }
+        let Some(cell) = realm_tile(world, x, y) else {
+            return Err(FoundError::OutsideLoadedRegion);
+        };
+        if !passable(cell)
+            || self
+                .lairs
+                .iter()
+                .any(|l| distance((l.x, l.y), (x, y)) <= u32::from(LAIR_RADIUS))
+        {
+            return Err(FoundError::Impassable);
+        }
+        self.refresh_residency(world);
+        let mut extra = BTreeSet::new();
+        insert_regions(&mut extra, (x, y), RADIUS, world.side());
+        for coord in extra {
+            world.cache.ensure_resident(&world.settings, coord);
+        }
+        let surface = RealmSurface::new(world, self.sites().chain([(x, y)]));
+        let founders = match culture {
+            Culture::Human => 3,
+            Culture::Dwarf => 5,
+        };
+        let id = self
+            .civilization
+            .found_settlement(&surface, x, y, founders)?;
+        if culture == Culture::Dwarf {
+            let site = self
+                .civilization
+                .polis
+                .get_mut(id)
+                .expect("founder registered");
+            site.priorities.stone_weight = 55;
+            site.priorities.build_weight = 55;
+        }
+        self.cultures.insert(id, culture);
+        Ok(id)
+    }
+
+    pub fn action(
+        &mut self,
+        world: &mut OmnisphereWorld,
+        ecosystem: &mut BiosphereEcosystem,
+        action: u8,
+        x: u16,
+        y: u16,
+    ) -> String {
+        if let Some(culture) = Culture::from_byte(action) {
+            return match self.found(world, culture, x, y) {
+                Ok(id) => {
+                    let site = self
+                        .civilization
+                        .polis
+                        .get(id)
+                        .expect("founder is registered");
+                    format!(
+                        "{} founded {} at ({x}, {y}) with {} residents.",
+                        culture.label(),
+                        std::str::from_utf8(site.name.as_bytes()).unwrap_or("Settlement"),
+                        site.population_count
+                    )
+                }
+                Err(FoundError::Impassable) => {
+                    "Founders need dry land away from fire and lairs.".into()
+                }
+                Err(FoundError::OutsideLoadedRegion) => "That site is outside the realm.".into(),
+                Err(FoundError::TooCloseToExisting) => {
+                    "That site is too close to another settlement.".into()
+                }
+                Err(FoundError::CapacityReached) => {
+                    "This realm has reached its settlement limit.".into()
+                }
+            };
+        }
+        if action != 2 {
+            return "Unknown kingdom action.".into();
+        }
+        match self.place_lair(world, ecosystem, x, y) {
+            Ok(()) => format!(
+                "Wisp Lair at ({x}, {y}): spent {MAGIC_COST} magic; nearby forage feeds the lair."
+            ),
+            Err(reason) => reason.into(),
+        }
+    }
+
+    fn place_lair(
+        &mut self,
+        world: &mut OmnisphereWorld,
+        ecosystem: &mut BiosphereEcosystem,
+        x: u16,
+        y: u16,
+    ) -> Result<(), &'static str> {
+        let side = world.side();
+        if self.lairs.len() >= MAX_LAIRS {
+            return Err("This realm has reached its Wisp Lair limit.");
+        }
+        if x == 0 || y == 0 || x >= side.saturating_sub(1) || y >= side.saturating_sub(1) {
+            return Err("Choose a site inside the realm for a Wisp Lair.");
+        }
+        if self
+            .lairs
+            .iter()
+            .any(|l| distance((l.x, l.y), (x, y)) <= 2 * u32::from(LAIR_RADIUS))
+        {
+            return Err("Choose a site farther from the other lair.");
+        }
+        if self
+            .sites()
+            .any(|site| distance(site, (x, y)) <= u32::from(LAIR_RADIUS))
+        {
+            return Err("Choose a site farther from the settlement center.");
+        }
+        let cell = world
+            .sample_or_cached(x, y)
+            .ok_or("That site is outside the realm.")?;
+        if !passable(cell) || cell.magic < 32 {
+            return Err("A Wisp Lair needs dry land with 32 magic. Try Celestial Anomaly first.");
+        }
+        let wisp = ecosystem
+            .spawn(SpeciesId::AetherWisp, f32::from(x), f32::from(y), None)
+            .ok_or("The wildlife population limit prevents a lair here.")?;
+        let cell = world.cell_mut(x, y).expect("lair site validated");
+        cell.magic -= MAGIC_COST;
+        self.lairs.push(Lair {
+            x,
+            y,
+            active: true,
+            wisp,
+        });
+        self.civilization.tick = world.tick;
+        Ok(())
+    }
+
+    pub fn step(
+        &mut self,
+        world: &mut OmnisphereWorld,
+        ecosystem: &BiosphereEcosystem,
+    ) -> CivilizationTickReport {
+        if self.is_pristine() {
+            return CivilizationTickReport::default();
+        }
+        for lair in &mut self.lairs {
+            let live = ecosystem
+                .creatures
+                .iter()
+                .any(|c| c.id == lair.wisp && c.species == SpeciesId::AetherWisp && c.health > 0);
+            // Once a lair loses its guardian or is drowned/burned, it cannot
+            // restart itself merely because the site dries out later.
+            lair.active &= live && world.sample_or_cached(lair.x, lair.y).is_some_and(passable);
+            if lair.active && world.tick % 4 == 0 {
+                for y in lair.y.saturating_sub(LAIR_RADIUS)..=lair.y.saturating_add(LAIR_RADIUS) {
+                    for x in lair.x.saturating_sub(LAIR_RADIUS)..=lair.x.saturating_add(LAIR_RADIUS)
+                    {
+                        if distance((lair.x, lair.y), (x, y)) > u32::from(LAIR_RADIUS) {
+                            continue;
+                        }
+                        if world
+                            .sample_or_cached(x, y)
+                            .is_some_and(|c| passable(c) && c.forage > 0)
+                            && let Some(cell) = world.cell_mut(x, y)
+                        {
+                            cell.forage -= 1;
+                            if let Some(mut stock) = self.civilization.ledger.get(x, y).copied()
+                                && stock.food_remaining() > 0
+                            {
+                                stock.food_lost += 1;
+                                self.civilization.ledger.insert_exact(x, y, stock);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let surface = RealmSurface::new(world, self.sites());
+        self.civilization.refresh_territory(&surface);
+        let report = self.civilization.step(&surface);
+        self.civilization.refresh_territory(&surface);
+        report
+    }
+
+    /// Rebuild derived data deliberately omitted by the DMCV codec.
+    pub fn refresh_territory(&mut self, world: &OmnisphereWorld) {
+        let surface = RealmSurface::new(world, self.sites());
+        self.civilization.refresh_territory(&surface);
+    }
+
+    /// Canonical local envelope; the outer DME5 chunk and inner DMCV each
+    /// retain their existing integrity checks.
+    pub fn encode_checkpoint(&self) -> Vec<u8> {
+        let Ok(civ) = self.civilization.to_bytes() else {
+            return Vec::new();
+        };
+        let mut bytes = b"LKG1".to_vec();
+        bytes.extend_from_slice(&(civ.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&civ);
+        bytes.push(self.cultures.len() as u8);
+        for (&id, &culture) in &self.cultures {
+            bytes.extend_from_slice(&id.0.to_le_bytes());
+            bytes.push(culture as u8);
+        }
+        bytes.push(self.lairs.len() as u8);
+        for lair in &self.lairs {
+            bytes.extend_from_slice(&lair.x.to_le_bytes());
+            bytes.extend_from_slice(&lair.y.to_le_bytes());
+            bytes.push(u8::from(lair.active));
+            bytes.extend_from_slice(&lair.wisp.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn decode_checkpoint(mut bytes: &[u8], seed: u64, side: u16) -> Option<Self> {
+        fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            let (prefix, rest) = bytes.split_at_checked(n)?;
+            *bytes = rest;
+            Some(prefix)
+        }
+        if bytes.len() > MAX_CHECKPOINT || take(&mut bytes, 4)? != b"LKG1" {
+            return None;
+        }
+        let len = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().ok()?) as usize;
+        let civilization = CivilizationState::from_bytes(take(&mut bytes, len)?).ok()?;
+        let count = take(&mut bytes, 1)?[0] as usize;
+        if civilization.seed != seed
+            || count > MAX_SETTLEMENTS
+            || civilization.polis.len() != count
+            || !civilization.validate()
+        {
+            return None;
+        }
+        let in_bounds = |(x, y): (u16, u16)| x < side && y < side;
+        if civilization.polis.iter().any(|p| !in_bounds(p.site))
+            || civilization
+                .inhabitants
+                .iter()
+                .any(|c| !in_bounds((c.x, c.y)))
+            || civilization
+                .buildings
+                .iter()
+                .any(|b| !in_bounds((b.x, b.y)))
+            || civilization.ledger.iter().any(|(pos, _)| !in_bounds(*pos))
+        {
+            return None;
+        }
+        let mut cultures = BTreeMap::new();
+        let mut prev = 0;
+        for _ in 0..count {
+            let id = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().ok()?);
+            if id <= prev || civilization.polis.get(SettlementId(id)).is_none() {
+                return None;
+            }
+            prev = id;
+            cultures.insert(
+                SettlementId(id),
+                Culture::from_byte(take(&mut bytes, 1)?[0])?,
+            );
+        }
+        let count = take(&mut bytes, 1)?[0] as usize;
+        if count > MAX_LAIRS {
+            return None;
+        }
+        let mut lairs: Vec<Lair> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let x = u16::from_le_bytes(take(&mut bytes, 2)?.try_into().ok()?);
+            let y = u16::from_le_bytes(take(&mut bytes, 2)?.try_into().ok()?);
+            let active = match take(&mut bytes, 1)?[0] {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            let wisp = u64::from_le_bytes(take(&mut bytes, 8)?.try_into().ok()?);
+            if x == 0
+                || y == 0
+                || x >= side.saturating_sub(1)
+                || y >= side.saturating_sub(1)
+                || wisp == 0
+                || lairs.iter().any(|l| {
+                    l.wisp == wisp || distance((l.x, l.y), (x, y)) <= 2 * u32::from(LAIR_RADIUS)
+                })
+                || civilization
+                    .polis
+                    .iter()
+                    .any(|p| distance(p.site, (x, y)) <= u32::from(LAIR_RADIUS))
+            {
+                return None;
+            }
+            lairs.push(Lair { x, y, active, wisp });
+        }
+        if !bytes.is_empty() {
+            return None;
+        }
+        Some(Self {
+            civilization,
+            cultures,
+            lairs,
+        })
+    }
+}
+
+fn realm_tile(world: &OmnisphereWorld, x: u16, y: u16) -> Option<RegionCell> {
+    let coord = RegionCoord::from_tile(x, y);
+    if !world.in_bounds(x, y) {
+        return None;
+    }
+    if world.cache.get(coord).is_none() && !world.cache.archived_dirty.contains_key(&coord) {
+        // Use the same pristine tile recipe as a real load, without changing
+        // LRU order or archive membership for a rejected command.
+        return Some(
+            crate::omnisphere::region_cache::ResidentRegion::generate(&world.settings, coord, 0)
+                .cells[RegionCoord::local_index(x, y)],
+        );
+    }
+    world.sample_or_cached(x, y)
+}
+fn passable(cell: RegionCell) -> bool {
+    !cell.biome.is_water() && cell.water <= u16::from(WADE_MAX) && cell.fire == 0 && cell.lava == 0
+}
+fn distance(a: (u16, u16), b: (u16, u16)) -> u32 {
+    u32::from(a.0.abs_diff(b.0)) + u32::from(a.1.abs_diff(b.1))
+}
+fn insert_regions(regions: &mut BTreeSet<RegionCoord>, (x, y): (u16, u16), radius: u16, side: u16) {
+    let min = RegionCoord::from_tile(x.saturating_sub(radius), y.saturating_sub(radius));
+    let max = RegionCoord::from_tile(
+        x.saturating_add(radius).min(side - 1),
+        y.saturating_add(radius).min(side - 1),
+    );
+    for ry in min.ry..=max.ry {
+        for rx in min.rx..=max.rx {
+            regions.insert(RegionCoord { rx, ry });
+        }
+    }
+}
+
+struct RealmSurface {
+    seed: u64,
+    tick: u64,
+    tiles: BTreeMap<(u16, u16), (SurfaceTile, Biome)>,
+}
+impl RealmSurface {
+    fn new(world: &OmnisphereWorld, sites: impl Iterator<Item = (u16, u16)>) -> Self {
+        let mut tiles = BTreeMap::new();
+        for (wx, wy) in sites {
+            for y in wy.saturating_sub(RADIUS)..=wy.saturating_add(RADIUS).min(world.side() - 1) {
+                for x in wx.saturating_sub(RADIUS)..=wx.saturating_add(RADIUS).min(world.side() - 1)
+                {
+                    if let Some(cell) = world.sample_or_cached(x, y) {
+                        let biome = match cell.biome {
+                            BiomeKind::DeepOcean => Biome::DeepOcean,
+                            BiomeKind::Shallows | BiomeKind::FrozenLake => Biome::Shallows,
+                            BiomeKind::Beach | BiomeKind::Desert => Biome::Sand,
+                            BiomeKind::TemperateForest | BiomeKind::DenseJungle => Biome::Forest,
+                            BiomeKind::RockyFoothills | BiomeKind::CrystalSteppe => Biome::Hills,
+                            BiomeKind::Mountain => Biome::Mountain,
+                            BiomeKind::SnowPeak => Biome::Snow,
+                            BiomeKind::VolcanicWasteland => Biome::Lava,
+                            _ => Biome::Grass,
+                        };
+                        let tile = SurfaceTile {
+                            elevation: i16::from(cell.elevation),
+                            water: if cell.biome.is_water() {
+                                cell.water.max(u16::from(WADE_MAX) + 1)
+                            } else {
+                                cell.water
+                            },
+                            lava: u16::from(cell.lava),
+                            burning: cell.fire > 0,
+                            fuel: if biome == Biome::Forest {
+                                (u16::from(cell.timber) * 3).min(u16::from(cell.forage) * 8)
+                            } else {
+                                u16::from(cell.forage) * 3
+                            },
+                            stone: u16::from(cell.elevation.saturating_sub(120)) / 3,
+                        };
+                        tiles.entry((x, y)).or_insert((tile, biome));
+                    }
+                }
+            }
+        }
+        Self {
+            seed: world.settings.seed,
+            tick: world.tick,
+            tiles,
+        }
+    }
+}
+impl WorldSurfaceAccess for RealmSurface {
+    fn world_seed(&self) -> u64 {
+        self.seed
+    }
+    fn tick_count(&self) -> u64 {
+        self.tick
+    }
+    fn is_loaded(&self, x: u16, y: u16) -> bool {
+        self.tiles.contains_key(&(x, y))
+    }
+    fn live_tile(&self, x: u16, y: u16) -> Option<&SurfaceTile> {
+        self.tiles.get(&(x, y)).map(|t| &t.0)
+    }
+    // Pantheon snapshots a finite stock on first access; later calls use its
+    // conserved ledger, never recreate stock because the camera moved.
+    fn baseline_tile(&self, x: u16, y: u16) -> Option<&SurfaceTile> {
+        self.live_tile(x, y)
+    }
+    fn baseline_biome(&self, x: u16, y: u16) -> Option<Biome> {
+        self.tiles.get(&(x, y)).map(|t| t.1)
+    }
+    fn loaded_regions(&self) -> Vec<SurfaceRegion> {
+        self.tiles
+            .keys()
+            .map(|&(x, y)| SurfaceRegion::containing(x, y))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        civilization::polis::ResourceKind,
+        cosmogenesis::{WorldGenSettings, WorldSizePreset},
+    };
+
+    fn realm() -> OmnisphereWorld {
+        let settings = WorldGenSettings {
+            seed: 4507,
+            size: WorldSizePreset::Tiny,
+            ..WorldGenSettings::default()
+        };
+        let mut world = OmnisphereWorld::new(settings, 48);
+        for y in 95..154 {
+            for x in 95..154 {
+                let cell = world.cell_mut(x, y).unwrap();
+                *cell = RegionCell {
+                    biome: if (x + y) % 3 == 0 {
+                        BiomeKind::TemperateForest
+                    } else {
+                        BiomeKind::Grassland
+                    },
+                    elevation: 128,
+                    moisture: 128,
+                    temperature: 128,
+                    water: 0,
+                    fire: 0,
+                    lava: 0,
+                    forage: 70,
+                    timber: 65,
+                    fertility: 128,
+                    magic: 80,
+                    modified: true,
+                    ..RegionCell::default()
+                };
+            }
+        }
+        world
+    }
+
+    #[test]
+    fn founders_live_on_one_surface_and_round_trip() {
+        let mut world = realm();
+        let mut kin = LivingKingdoms::new(world.settings.seed);
+        let human = kin.found(&mut world, Culture::Human, 112, 112).unwrap();
+        let dwarf = kin.found(&mut world, Culture::Dwarf, 140, 140).unwrap();
+        assert_eq!(kin.culture(human), Some(Culture::Human));
+        assert_eq!(kin.culture(dwarf), Some(Culture::Dwarf));
+        assert_eq!(
+            kin.civilization()
+                .polis
+                .get(human)
+                .unwrap()
+                .population_count,
+            3
+        );
+        assert_eq!(
+            kin.civilization()
+                .polis
+                .get(dwarf)
+                .unwrap()
+                .population_count,
+            5
+        );
+        assert!(
+            kin.civilization()
+                .polis
+                .get(human)
+                .unwrap()
+                .inventory
+                .get(ResourceKind::Food)
+                > 0
+        );
+        assert_eq!(
+            kin.found(&mut world, Culture::Dwarf, 113, 113),
+            Err(FoundError::TooCloseToExisting)
+        );
+        world.cell_mut(141, 112).unwrap().water = 90;
+        assert_eq!(
+            kin.found(&mut world, Culture::Human, 141, 112),
+            Err(FoundError::Impassable)
+        );
+        let eco = BiosphereEcosystem::new(world.settings.seed, world.side(), 64);
+        let mut gathered = 0;
+        for _ in 0..20 {
+            kin.refresh_residency(&mut world);
+            world.tick += 1;
+            let report = kin.step(&mut world, &eco);
+            gathered += report.food_delivered + report.wood_delivered;
+        }
+        assert!(gathered > 0, "workers never brought real stock home");
+        assert!(kin.civilization().validate());
+        let packed = kin.encode_checkpoint();
+        let saved =
+            LivingKingdoms::decode_checkpoint(&packed, world.settings.seed, world.side()).unwrap();
+        assert!(saved.encode_checkpoint() == kin.encode_checkpoint());
+        let mut trailing = packed.clone();
+        trailing.push(0);
+        assert!(
+            LivingKingdoms::decode_checkpoint(&trailing, world.settings.seed, world.side())
+                .is_none()
+        );
+        assert!(LivingKingdoms::decode_checkpoint(&packed, 123, world.side()).is_none());
+        assert!(LivingKingdoms::decode_checkpoint(&packed, world.settings.seed, 128).is_none());
+    }
+
+    #[test]
+    fn wisp_lair_spends_magic_drains_real_forage_then_goes_dormant_in_flood() {
+        let mut world = realm();
+        let mut kin = LivingKingdoms::new(world.settings.seed);
+        let mut eco = BiosphereEcosystem::new(world.settings.seed, world.side(), 64);
+        let site = (128, 128);
+        kin.place_lair(&mut world, &mut eco, site.0, site.1)
+            .unwrap();
+        assert_eq!(eco.creatures.len(), 1);
+        assert_eq!(world.sample_or_cached(site.0, site.1).unwrap().magic, 56);
+        let before = world.sample_or_cached(130, 128).unwrap().forage;
+        let far = world.sample_or_cached(131, 128).unwrap().forage;
+        world.tick = 4;
+        kin.step(&mut world, &eco);
+        assert_eq!(world.sample_or_cached(130, 128).unwrap().forage, before - 1);
+        assert_eq!(world.sample_or_cached(131, 128).unwrap().forage, far);
+        world.cell_mut(site.0, site.1).unwrap().water = 80;
+        world.tick = 8;
+        kin.step(&mut world, &eco);
+        assert!(!kin.lairs()[0].active);
+        assert_eq!(world.sample_or_cached(130, 128).unwrap().forage, before - 1);
+        let saved = LivingKingdoms::decode_checkpoint(
+            &kin.encode_checkpoint(),
+            world.settings.seed,
+            world.side(),
+        )
+        .unwrap();
+        assert!(saved.encode_checkpoint() == kin.encode_checkpoint());
+    }
+
+    #[test]
+    fn seed_4507_has_actually_buildable_native_sites() {
+        let settings = WorldGenSettings {
+            seed: 4507,
+            size: WorldSizePreset::Tiny,
+            ..WorldGenSettings::default()
+        };
+        let mut world = OmnisphereWorld::new(settings, 48);
+        world.stream_around_camera(128, 128, 2);
+        let mut kin = LivingKingdoms::new(4507);
+        let eco = BiosphereEcosystem::new(4507, world.side(), 64);
+        let mut places = Vec::new();
+        for culture in [Culture::Human, Culture::Dwarf] {
+            'search: for dist in 0..=52u16 {
+                for y in 128 - dist..=128 + dist {
+                    for x in 128 - dist..=128 + dist {
+                        if (x.abs_diff(128).max(y.abs_diff(128))) != dist {
+                            continue;
+                        }
+                        if places
+                            .iter()
+                            .any(|&(px, py)| distance((px, py), (x, y)) < 12)
+                        {
+                            continue;
+                        }
+                        if let Some(c) = world.sample_or_cached(x, y)
+                            && passable(c)
+                            && c.forage >= 8
+                            && (-2..=2i16).any(|dy| {
+                                (-2..=2i16).any(|dx| {
+                                    world
+                                        .sample_or_cached(
+                                            x.checked_add_signed(dx).unwrap(),
+                                            y.checked_add_signed(dy).unwrap(),
+                                        )
+                                        .is_some_and(|n| passable(n) && n.timber >= 8)
+                                })
+                            })
+                            && let Ok(id) = kin.found(&mut world, culture, x, y)
+                        {
+                            assert_eq!(kin.culture(id), Some(culture));
+                            places.push((x, y));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(places.len(), 2);
+        let start = std::time::Instant::now();
+        for _ in 0..16 {
+            kin.refresh_residency(&mut world);
+            world.tick += 1;
+            kin.step(&mut world, &eco);
+        }
+        eprintln!(
+            "Native seed 4507 Tiny sites: {places:?}; projected civ timings for 16 synthetic clock ticks: {:?}",
+            start.elapsed()
+        );
+    }
+}

@@ -1,0 +1,31 @@
+# Living Kingdoms test gate
+
+**Status:** test checklist, not a pass report. Run against the exact APK handed to the owner. Rust state, DMR3 packets, Android installation, and pixels on a physical Fold are different verification gates.
+
+## Candidate and rollout isolation
+
+1. Use the combined Living Kingdoms development branch. Freeze the full game SHA, engine tag and resolved commit, Android package/version/build, atlas digests, unsigned digest, and signed digest before handoff. The engine is EIDOLITH v0.8.0 at e35589df9d6f43b42ec987c7b088bde65bf0afd4.
+2. Keep build 50 and main unchanged. Use a fresh version code above 50 for the changed APK. Never use force-push or publish a release as part of this gate.
+3. Run the exact commit from a clean **Linux filesystem** checkout with a separate build-output directory. Preserve the completed build 50 output. Use Rust 1.100.1, Android Platform and Build Tools 35, NDK r27c, JDK 21, and the clean pinned engine checkout.
+4. Stop on a provenance, package, signature, upgrade, or save failure. No key material belongs in a checkout, CI workflow, upload, or artifact. Copy only the production-signed verified APK to the owner's private Drive after the local signing ceremony.
+5. Prefer a separate file for experimental world saves on first test, or a restorable user-visible backup before any new-format write. Build 50's older DME5 reader refuses a nonempty civilization payload; an app downgrade is **not** a save migration. A newer APK can be an in-place app update and still need a separate world-save rollback plan.
+
+## Automated gates
+
+- cargo test --locked --workspace. Keep existing legacy saves, engine identity, and build 50 world overview tests. New tests must drive native founder/lair actions and world ticks rather than pre-seeding a render fixture.
+- Test the exact native sequence: place valid founders while paused; assert meaningful result, unchanged tick, founder identities, and settlement ownership; reject water/lava, bad coordinates, duplicate/overlap, and over-cap placement without mutating the authoritative settlement data. Verify inspect does not mutate it either.
+- Compare human/dwarf development under documented comparable sites. Verify food consumption and losses, construction resource debits, and growth/failure conditions from state; no timer-only tier increment. Verify a lair changes a valid decision or route relative to an identical no-lair control. Every behavior claim needs an observable, reproducible state change.
+- Compare resources, owners, founder kinds, citizen positions, lair state, and exact continuation across cold DME5 reopen. Test build 50 empty-civ archives, unrelated and malformed nonempty payloads, truncation, caps, and a rejected reload leaving the current session unchanged. Bringing the camera to a distant region must not alone starve, duplicate, or stop an existing settlement.
+- Verify each portrait/settlement/lair draws from real authoritative records through the DMR3 packet and native decoder. Check finite positions, atlas slot and UV bounds, visibility under vegetation/particle load, and renderer cap (2,048 background / 4,096 foreground). At a distant zoom, avoid tiny duplicated art or a disappearing settlement: use bounded markers if the build ships them.
+- Run python3 -m unittest discover -s android/tools -p test_verify_engine_apk.py under Linux with Info-ZIP installed. Run the repository's Android build script with DEMIURGE_ANDROID_OUT aimed at the new candidate directory. Verify production app ID, ARM64-only, no debug flag, exact embedded SPIR-V provenance, signed-to-unsigned content equivalence, and zipalign -c -P 16 4.
+
+## Physical Android: one focused test route
+
+Use a signed candidate and a fresh disposable Apotheosis world. Record APK build, Android version, device, seed, world size, archetype and initial generation settings. Never clear the user's existing app data just to obtain a fixture.
+
+1. **Placement:** Pause the realm. Open Life; select Human Founders and tap viable dry ground. Record the confirmation and a close-up. Select Dwarf Founders at a second dry site far enough away. Inspect both and record their actual initial people, stage and inventory. Try a duplicate placement in the first site and then a water tile; neither may create a new settlement.
+2. **Viewport:** Tap World. Capture the four terrain edges, then pinch directly onto each town and confirm the same site stays under the gesture. Fold, unfold and rotate while zoomed out, then pinch toward a settlement again. The map should remain interactive and a pinch/drag must not inadvertently cast or place founders.
+3. **Consequence:** Place a monster lair near a relevant land route, without overlapping either town. Record the inspector before and after ticks. Advance only as far as the fixture calls for. Capture native evidence of the affected decision and correlate it with visible motion or status; compare a separate control world with the same seed and no lair. If trade, wars or migration aren't in the candidate, record them as untested/not shipped rather than passing them from icons.
+4. **Persistence:** Save, return Home, then cold-reopen the realm. Reinspect both settlements and lair. Compare IDs, populations, stage/inventory, and visible location to the pre-close notes. Resume the world and show it continues normally rather than resetting. Separately confirm the previous release's world opens or stays intact via the intended compatibility path.
+5. **Evidence:** Report per gate as PASS, FAIL, or UNMEASURED, with build number and exact reproduction steps. A host-generated PNG or a successful APK package is not proof of device rendering. No FPS claims without device telemetry.
+

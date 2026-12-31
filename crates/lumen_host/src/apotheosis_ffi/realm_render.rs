@@ -1,0 +1,166 @@
+//! Render and inspect authoritative Living Kingdoms records on the same DMR3 scene.
+use super::*;
+use demiurge_core::civilization::architekton::{BuildingKind as B, BuildingStage as S};
+use demiurge_core::civilization::polis::ResourceKind;
+use demiurge_core::living_kingdoms::Culture;
+
+type Sprite = (f32, [f32; 16], i32);
+const QUOTA: usize = 512;
+
+fn label(c: Option<Culture>) -> &'static str {
+    match c { Some(Culture::Human) => "Human", Some(Culture::Dwarf) => "Dwarf", _ => "Settlement" }
+}
+
+pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
+    let distance = |at: (u16, u16)| at.0.abs_diff(x).saturating_add(at.1.abs_diff(y));
+    if let Some(lair) = s.kingdoms.lairs().iter().find(|l| distance((l.x, l.y)) <= 2) {
+        return if lair.active {
+            format!("Aether Wisp lair at {}, {}. Active: its aura drains nearby wild forage.", lair.x, lair.y)
+        } else {
+            format!("Dormant wisp lair at {}, {}. It is not draining forage.", lair.x, lair.y)
+        };
+    }
+    let civ = s.kingdoms.civilization();
+    if let Some(town) = civ.polis.iter().filter(|t| distance(t.site) <= t.influence_radius.max(6))
+        .min_by_key(|t| (distance(t.site), t.id))
+    {
+        let built = civ.buildings.iter().filter(|b| b.settlement_id == town.id && b.stage == S::Complete).count();
+        let pending = civ.buildings.iter().filter(|b| b.settlement_id == town.id && matches!(b.stage, S::Foundation | S::Framing)).count();
+        let citizen = civ.inhabitants.iter().filter(|c| c.settlement_id == town.id)
+            .min_by_key(|c| (distance((c.x,c.y)),c.id));
+        let worker = citizen.map_or_else(String::new, |c| format!(
+            "\nNearest resident: {} ({:?}), hunger {}, health {}", c.name.as_str(), c.occupation, c.hunger, c.health));
+        let latest = civ.chronicle.recent_events().iter().rev()
+            .find(|e| e.primary_settlement == Some(town.id) || e.secondary_settlement == Some(town.id))
+            .map_or_else(String::new, |e| format!("\nLatest recorded event: {:?} (tick {})", e.kind, e.tick));
+        let hazard = if town.risk.site_flooded { "\nFlooded site: work and growth are at risk." }
+            else if town.risk.site_burning || town.risk.site_lava || town.risk.adjacent_heat { "\nHeat hazard near the settlement." }
+            else if town.risk.flood_cut_routes { "\nFloodwater is cutting local routes." } else { "" };
+        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}",
+            town.name.as_str(), label(s.kingdoms.culture(town.id)), town.tier,
+            town.population_count, town.housing_capacity, town.status,
+            town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
+            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest);
+    }
+    if let Some(c) = s.world.sample_or_cached(x, y) {
+        format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}", x, y, c.biome, c.water, c.forage, c.magic)
+    } else { "No tile at this point.".to_owned() }
+}
+
+fn atlas_actor(sprites: &mut Vec<Sprite>, x: f32, y: f32, size: f32, slot_x: u16, flip: bool, light: f32) {
+    let left = f32::from(slot_x + 2) / 2048.0;
+    let right = f32::from(slot_x + 62) / 2048.0;
+    let (u0,u1) = if flip { (right,left) } else { (left,right) };
+    let top = y - size * (52.0 / 60.0);
+    sprites.push((y, [x - size * 0.5, top, x + size * 0.5, top + size,
+        u0, 1922.0 / 2048.0, u1, 1982.0 / 2048.0,
+        light, light, light, 1.0, light, light, light, 1.0], PAINTERLY_ATLAS_SELECTOR));
+}
+
+pub(super) fn queue_kingdoms(
+    s: &ApotheosisSession, view: [f32; 2], origin: [f32; 2], pitch: f32,
+    light: f32, alpha: f32, sprites: &mut Vec<Sprite>,
+) {
+    if !s.painterly { return; }
+    let base = sprites.len();
+    let point = |tx: u16, ty: u16| -> Option<(f32, f32)> {
+        let (x,y) = (origin[0] + (f32::from(tx) + 0.5) * pitch,
+            origin[1] + (f32::from(ty) + 0.68) * pitch);
+        let margin = (pitch * 3.0).max(22.0);
+        (x >= -margin && y >= -margin && x < view[0] + margin && y < view[1] + margin).then_some((x,y))
+    };
+    let civ = s.kingdoms.civilization();
+    for lair in s.kingdoms.lairs() {
+        if sprites.len() - base >= QUOTA { return; }
+        if let Some((x,y)) = point(lair.x,lair.y) {
+            atlas_actor(sprites,x,y,(pitch*2.1).clamp(13.0,320.0),1664,false,
+                if lair.active {light.max(0.72)} else {light*0.6});
+        }
+    }
+    if pitch < 7.0 {
+        for t in civ.polis.iter() {
+            if sprites.len() - base >= QUOTA { return; }
+            if let Some((x,y)) = point(t.site.0,t.site.1) {
+                let dwarf = s.kingdoms.culture(t.id) == Some(Culture::Dwarf);
+                let icon = if dwarf { PainterlySprite::CobaltCottage } else { PainterlySprite::TerracottaCottage };
+                queue_painterly(sprites,icon,x,y,11.0 + f32::from(t.population_count.min(20))*0.36,false,light.max(0.82));
+            }
+        }
+        return;
+    }
+    // Draw inhabitants before construction décor enters the capped batch. A
+    // second depth sort at the caller restores correct front-to-back order.
+    for c in civ.inhabitants.iter().filter(|c| c.health != 0).take(256) {
+        if sprites.len() - base >= QUOTA { return; }
+        if let Some((x,y)) = point(c.x,c.y) {
+            let dwarf = s.kingdoms.culture(c.settlement_id) == Some(Culture::Dwarf);
+            let track = c.id.0 | CITIZEN_TRACK;
+            let pose = s.morphos.sample(track, alpha, pitch);
+            let changed = s.morphos.sample(track, 0.0, pitch)
+                .is_some_and(|p| p.x != f32::from(c.x) || p.y != f32::from(c.y));
+            let (x,y,frame) = if let Some(p) = pose {
+                (x + (p.x - f32::from(c.x)) * pitch, y + (p.y - f32::from(c.y)) * pitch + p.bob_px,
+                 if changed { 1 + u16::from(p.frame & 3) } else { 0 })
+            } else { (x,y,0) };
+            let slot = if dwarf {1344} else {1024};
+            atlas_actor(sprites,x,y,(pitch*1.18).clamp(10.0,208.0),slot+64*frame,c.facing_west,light);
+        }
+    }
+    for b in civ.buildings.iter() {
+        if sprites.len() - base >= QUOTA { return; }
+        if let Some((x,y)) = point(b.x,b.y) {
+            let dwarf = s.kingdoms.culture(b.settlement_id) == Some(Culture::Dwarf);
+            let house = if dwarf {PainterlySprite::CobaltCottage} else {PainterlySprite::TerracottaCottage};
+            let sprite = if b.stage == S::Abandoned { PainterlySprite::MarbleRuins } else { match b.kind {
+                B::Campfire => PainterlySprite::MarbleObelisk,
+                B::Farm => PainterlySprite::Farmstead,
+                B::Bridge => PainterlySprite::StoneBridge,
+                B::Workshop => PainterlySprite::Blacksmith,
+                B::Market => PainterlySprite::MarketSquare,
+                B::GuardTower => PainterlySprite::Watchtower,
+                B::Fortress | B::CivicHall => PainterlySprite::WalledCitadel,
+                B::Road | B::DefensiveWall => continue,
+                _ => house,
+            }};
+            let scale = match b.stage { S::Foundation => 0.48, S::Framing => 0.72, _ => 1.0 };
+            let kind_scale = match b.kind {
+                B::Campfire => 0.45, B::Tent => 0.95, B::Farm => 1.35,
+                B::Fortress | B::CivicHall => 2.25, _ => 1.7,
+            };
+            queue_painterly(sprites,sprite,x,y,pitch*scale*kind_scale,false,light);
+        }
+    }
+}
+
+/// Color the actual settlement boundary, not a radius approximation or a
+/// separate map. A marker remains readable at whole-world zoom instead.
+pub(super) fn emit_borders(
+    s: &ApotheosisSession, view: [f32; 2], origin: [f32; 2], pitch: f32,
+    floats: &mut Vec<f32>, flags: &mut Vec<i32>,
+) {
+    if pitch < 4.0 || pitch > 95.0 { return; }
+    let civ = s.kingdoms.civilization();
+    let start = flags.len();
+    let thickness = (pitch * 0.08).clamp(1.5, 3.0);
+    for (&(tx,ty), claim) in civ.territory.iter() {
+        let (x,y)=(origin[0]+f32::from(tx)*pitch,origin[1]+f32::from(ty)*pitch);
+        if x + pitch < 0.0 || y + pitch < 0.0 || x > view[0] || y > view[1] { continue; }
+        let color = match s.kingdoms.culture(claim.owner) {
+            Some(Culture::Dwarf) => [0.40,0.70,0.97,0.59],
+            _ => [0.98,0.73,0.36,0.59],
+        };
+        for (dx,dy,rect) in [
+            (-1,0,[x,y,x+thickness,y+pitch]),(1,0,[x+pitch-thickness,y,x+pitch,y+pitch]),
+            (0,-1,[x,y,x+pitch,y+thickness]),(0,1,[x,y+pitch-thickness,x+pitch,y+pitch]),
+        ] {
+            if flags.len() - start >= 256 { return; }
+            if tx.checked_add_signed(dx).zip(ty.checked_add_signed(dy))
+                .and_then(|(nx,ny)| civ.territory.owner_at(nx,ny)) == Some(claim.owner) { continue; }
+            floats.extend_from_slice(&rect);
+            floats.extend_from_slice(&[0.0,0.0,0.0,0.0]);
+            floats.extend_from_slice(&color);
+            floats.extend_from_slice(&color);
+            flags.push(0);
+        }
+    }
+}

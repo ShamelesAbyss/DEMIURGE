@@ -28,6 +28,7 @@ use demiurge_core::divinity::{
 use demiurge_core::engine_bridge::{GovernorMode, SubsystemTimingsUs, ThermalState, TitanheartRuntime};
 use demiurge_core::euphonia::{EuphoniaEngine, SoundEvent};
 use demiurge_core::omnisphere::OmnisphereWorld;
+use demiurge_core::living_kingdoms::LivingKingdoms;
 
 use crate::aesthera_atlas::{AESTHERA_BYTES, build_aesthera_atlas};
 use crate::aesthera_terrain::compose_apotheosis_terrain_atlas;
@@ -39,11 +40,19 @@ use crate::sovereign_ui::{SovereignDrawer, SovereignHudState, emit_sovereign_hud
 use crate::sovereign_ui_atlas::{SOVEREIGN_UI_BYTES, build_sovereign_ui_atlas};
 
 mod checkpoint;
+mod realm_render;
 
 pub const DMR3_MAGIC: &[u8; 4] = b"DMR3";
 pub const DMR3_HEADER_BYTES: usize = 64;
 const MIN_REALM_PITCH: f32 = 0.125;
 const MAX_REALM_PITCH: f32 = 320.0;
+const CITIZEN_TRACK: u64 = 1 << 63;
+const REALM_STEP_SECONDS: f32 = 0.25;
+
+fn presentation_time() -> f32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
+}
 
 pub const DMR3_MAX_BG_QUADS: usize = 2048;
 pub const DMR3_MAX_FG_QUADS: usize = 4096;
@@ -52,6 +61,7 @@ pub const DMR3_MAX_FG_QUADS: usize = 4096;
 pub struct ApotheosisSession {
     pub world: OmnisphereWorld,
     pub ecosystem: BiosphereEcosystem,
+    pub kingdoms: LivingKingdoms,
     pub anthropos: AnthroposEngine,
     pub euphonia: EuphoniaEngine,
     pub engine: TitanheartRuntime,
@@ -67,6 +77,7 @@ pub struct ApotheosisSession {
     pub tile_pitch: f32,
     painterly: bool,
     season_offset: u64,
+    last_visual_tick: f32,
 }
 
 impl ApotheosisSession {
@@ -83,6 +94,7 @@ impl ApotheosisSession {
         let mut session = Self {
             world,
             ecosystem,
+            kingdoms: LivingKingdoms::new(s.seed),
             anthropos,
             euphonia: EuphoniaEngine::new(),
             engine,
@@ -98,6 +110,7 @@ impl ApotheosisSession {
             tile_pitch: 24.0,
             painterly: false,
             season_offset: 0,
+            last_visual_tick: 0.0,
         };
         session.world.stream_around_camera(side / 2, side / 2, 2);
         Ok(session)
@@ -105,12 +118,18 @@ impl ApotheosisSession {
 
     pub fn step_tick(&mut self) {
         let start = std::time::Instant::now();
+        self.kingdoms.refresh_residency(&mut self.world);
         let _ = self.world.step_tick(Some(&mut self.engine));
         let season_shift = ((self.world.tick / 120 + self.season_offset) % 2) as i16 * 12 - 6;
         self.ecosystem.step_tick(season_shift);
+        let _ = self.kingdoms.step(&mut self.world, &self.ecosystem);
         for c in self.ecosystem.creatures.iter().take(256) {
             self.morphos.update_authoritative(c.id, c.x, c.y);
         }
+        for c in self.kingdoms.civilization().inhabitants.iter().filter(|c| c.health != 0).take(256) {
+            self.morphos.update_authoritative(c.id.0 | CITIZEN_TRACK, f32::from(c.x), f32::from(c.y));
+        }
+        self.last_visual_tick = presentation_time();
         self.morphos.prune_to(512);
         for ev in &mut self.vfx_events {
             ev.ttl_ticks = ev.ttl_ticks.saturating_sub(1);
@@ -214,6 +233,10 @@ impl ApotheosisSession {
 
     /// Build a complete `DMR3` wire frame ready for native Vulkan submission.
     pub fn build_dmr3_packet(&self, view_w: u32, view_h: u32, out: &mut [u8]) -> usize {
+        self.build_dmr3_packet_for_display(view_w, view_h, 0.0, out)
+    }
+
+    fn build_dmr3_packet_for_display(&self, view_w: u32, view_h: u32, phase: f32, out: &mut [u8]) -> usize {
         if view_w == 0 || view_h == 0 || view_w > 8192 || view_h > 8192 {
             return 0;
         }
@@ -244,6 +267,7 @@ impl ApotheosisSession {
         let cell_count = cols * rows;
         let mut terrain = vec![35u8; cell_count];
         let mut lights = vec![base_light; cell_count];
+        let mut water = vec![0u8; cell_count];
         let mut sprites = Vec::new();
         let light_rgb = (atmo.daylight * 0.55 + 0.45).clamp(0.45, 1.0);
         for r in 0..rows {
@@ -258,6 +282,12 @@ impl ApotheosisSession {
                     } else {
                         cell.biome
                     };
+                    water[i] = if cell.lava != 0 { 0 } else { match visual_biome {
+                        BiomeKind::DeepOcean => 2,
+                        BiomeKind::Shallows if cell.biome == BiomeKind::Shallows => 1,
+                        BiomeKind::Shallows => 3,
+                        _ => 0,
+                    }};
                     terrain[i] = if self.painterly {
                         let seed = self.world.settings.seed ^ ((wx as u64) << 32) ^ wy as u64;
                         let variation = demiurge_core::engine_bridge::DeterministicRng::new(seed)
@@ -325,9 +355,20 @@ impl ApotheosisSession {
         let mut fg_floats: Vec<f32> = Vec::new();
         let mut fg_flags: Vec<i32> = Vec::new();
 
+        crate::realm_water::emit_realm_water(
+            &water, cols, rows, [origin_x, origin_y], overview_pitch, [start_x / stride, start_y / stride],
+            phase, atmo.daylight, &mut fg_floats, &mut fg_flags,
+        );
+
+        let alpha = if phase <= 0.0 { 1.0 } else {
+            ((phase - self.last_visual_tick) / REALM_STEP_SECONDS).clamp(0.0, 1.0)
+        };
+        realm_render::emit_borders(self, [view_w as f32, view_h as f32],
+            [origin_x - start_x as f32 * pitch, origin_y - start_y as f32 * pitch],
+            pitch, &mut fg_floats, &mut fg_flags);
         // Populate visible creatures with MORPHOS interpolation
         for cr in self.ecosystem.creatures.iter().filter(|_| pitch >= 4.0) {
-            let pose = self.morphos.sample(cr.id, 1.0, pitch);
+            let pose = self.morphos.sample(cr.id, alpha, pitch);
             let (wx, wy, flip, frame) = match pose {
                 Some(p) => (p.x, p.y, p.facing_x < 0, p.frame),
                 None => (cr.x, cr.y, cr.facing_x < 0, cr.anim_phase & 3),
@@ -380,6 +421,14 @@ impl ApotheosisSession {
                     light_rgb, light_rgb, light_rgb, 1.0], crate::celestial_atlas::CELESTIAL_TEX_SELECTOR));
             }
         }
+        // Reserve a bounded foreground budget for actual settlements, independent
+        // of the number of nearby cosmetic trees and critters.
+        sprites.truncate(1536);
+        realm_render::queue_kingdoms(
+            self, [view_w as f32, view_h as f32],
+            [origin_x - start_x as f32 * pitch, origin_y - start_y as f32 * pitch],
+            pitch, light_rgb, alpha, &mut sprites,
+        );
         sprites.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, floats, flag) in sprites.into_iter().take(2048) {
             fg_floats.extend_from_slice(&floats);
@@ -640,6 +689,36 @@ pub unsafe extern "C" fn dm_apotheosis_fit_world(ptr_s: *mut ApotheosisSession) 
     i32::from(s.set_camera(center, center, MIN_REALM_PITCH))
 }
 
+/// Read or act on the exact world tile under a physical Android surface pixel.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_life_screen(
+    ptr_s: *mut ApotheosisSession, action: i32, x: f32, y: f32, w: u32, h: u32,
+    out: *mut c_char, cap: i32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
+    if out.is_null() || cap < 768 || !(0..=3).contains(&action) ||
+        !(1..=8192).contains(&w) || !(1..=8192).contains(&h) ||
+        !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
+    let (wx, wy) = s.screen_to_world(x, y, w, h);
+    let limit = f32::from(s.world.side());
+    let message = if !(0.0..limit).contains(&wx) || !(0.0..limit).contains(&wy) {
+        "That point is outside the world.".to_owned()
+    } else if action == 0 {
+        realm_render::inspect(s, wx as u16, wy as u16)
+    } else if s.view_pitch(w, h) < 5.0 {
+        "Zoom in before placing a settlement or lair.".to_owned()
+    } else {
+        s.kingdoms.action(&mut s.world, &mut s.ecosystem, action as u8 - 1, wx as u16, wy as u16)
+    };
+    // Fixed ASCII for JNI's NewStringUTF status lane, never a partial code point.
+    let len = message.len().min(767);
+    for (i, b) in message.bytes().take(len).enumerate() {
+        unsafe { *out.add(i) = if b.is_ascii() && b != 0 { b } else { b'?' } as c_char };
+    }
+    unsafe { *out.add(len) = 0; }
+    len as i32
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_cast_screen(
     ptr_s: *mut ApotheosisSession, x: f32, y: f32, w: u32, h: u32,
@@ -685,7 +764,10 @@ pub unsafe extern "C" fn dm_apotheosis_scene_v3(
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_ref() }) else { return 0 };
     if out.is_null() || cap <= 0 { return 0; }
-    s.build_dmr3_packet(view_w, view_h, unsafe { core::slice::from_raw_parts_mut(out, cap as usize) }) as i32
+    let phase = presentation_time();
+    s.build_dmr3_packet_for_display(view_w, view_h, phase, unsafe {
+        core::slice::from_raw_parts_mut(out, cap as usize)
+    }) as i32
 }
 
 #[unsafe(no_mangle)]
@@ -831,6 +913,75 @@ pub unsafe extern "C" fn dm_apotheosis_search_powers(query: *const c_char, out_i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn life_taps_render_real_residents_and_lair_and_inspect_without_edits() {
+        let mut s = ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        s.painterly = true;
+        let (w,h) = (1200,900);
+        let center = (s.camera_x as u16, s.camera_y as u16);
+        for dy in -15..=15 {
+            for dx in -20..=20 {
+                let c = s.world.cell_mut(center.0.checked_add_signed(dx).unwrap(),
+                    center.1.checked_add_signed(dy).unwrap()).unwrap();
+                c.biome = BiomeKind::Grassland;
+                c.water = 0;
+                c.fire = 0;
+                c.lava = 0;
+                c.forage = 20;
+                c.magic = 96;
+            }
+        }
+        let mut status = [0 as c_char; 768];
+        let mut tap = |session: &mut ApotheosisSession, action, x, y| {
+            let n = unsafe { dm_apotheosis_life_screen(session, action, x, y, w, h,
+                status.as_mut_ptr(), status.len() as i32) };
+            assert!(n > 0);
+            unsafe { CStr::from_ptr(status.as_ptr()) }.to_str().unwrap().to_owned()
+        };
+        assert!(tap(&mut s,1,600.0 - 9.0*24.0,450.0).contains("Human founded"));
+        assert!(tap(&mut s,2,600.0 + 9.0*24.0,450.0).contains("Dwarf founded"));
+        assert!(tap(&mut s,3,600.0,450.0 + 6.0*24.0).starts_with("Wisp Lair"));
+        let before = s.snapshot().unwrap();
+        let status = tap(&mut s,0,600.0 - 9.0*24.0,450.0);
+        assert!(status.contains("Population 3/") && status.contains("Food"));
+        assert_eq!(before,s.snapshot().unwrap(), "inspect must not mutate authoritative state");
+        let mut packet=vec![0u8;512*1024];
+        let len=s.build_dmr3_packet(w,h,&mut packet);
+        let u32_at=|off|u32::from_le_bytes(packet[off..off+4].try_into().unwrap()) as usize;
+        let start=DMR3_HEADER_BYTES+u32_at(16)*u32_at(20)*3+u32_at(24)*68;
+        for lesser in [1026.0,1346.0,1666.0] {
+            assert!(packet[start..len].chunks_exact(68).any(|raw| {
+                let f=|n| f32::from_le_bytes(raw[n..n+4].try_into().unwrap());
+                let u=2048.0*f(16);
+                (u == lesser || u == lesser+60.0) && 2048.0*f(20) == 1922.0
+            }), "missing placed actor atlas UV {lesser}");
+        }
+    }
+
+    #[test]
+    fn presentation_phase_animates_water_without_simulation_or_checkpoint_changes() {
+        let mut s=ApotheosisSession::new(WorldGenSettings::default()).unwrap();
+        let (wx,wy)=(s.camera_x as u16,s.camera_y as u16);
+        for dy in -10..=10 {
+            for dx in -10..=10 {
+                let c=s.world.cell_mut(wx.checked_add_signed(dx).unwrap(),wy.checked_add_signed(dy).unwrap()).unwrap();
+                c.biome = if dx < 2 { BiomeKind::Shallows } else { BiomeKind::Beach };
+                c.water=if dx < 2 {120} else {0};
+                c.lava=0;
+                c.fire=0;
+            }
+        }
+        let saved=s.snapshot().unwrap();
+        let mut a=vec![0;512*1024];
+        let mut b=vec![0;512*1024];
+        let n=s.build_dmr3_packet_for_display(480,360,0.0,&mut a);
+        let m=s.build_dmr3_packet_for_display(480,360,0.84,&mut b);
+        assert!(n>64 && m>64);
+        assert_ne!(&a[..n],&b[..m]);
+        assert_eq!(&a[56..64],&b[56..64]);
+        assert_eq!(saved,s.snapshot().unwrap());
+    }
 
     #[test]
     fn painterly_packets_follow_real_edited_tiles_and_camera() {
