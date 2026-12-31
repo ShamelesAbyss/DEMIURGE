@@ -47,6 +47,7 @@ mod chronicle;
 mod cascade_audio;
 mod marble_overlooks;
 mod world_atlas;
+mod political_atlas;
 mod realm_render;
 #[cfg(test)]
 mod overview_cache_tests;
@@ -85,6 +86,7 @@ pub struct ApotheosisSession {
     pub camera_y: f32,
     pub tile_pitch: f32,
     atlas_open: bool,
+    atlas_claims: bool,
     painterly: bool,
     season_offset: u8,
     last_visual_tick: f32,
@@ -120,6 +122,7 @@ impl ApotheosisSession {
             camera_y: center,
             tile_pitch: 24.0,
             atlas_open: false,
+            atlas_claims: false,
             painterly: false,
             season_offset: 0,
             last_visual_tick: 0.0,
@@ -638,6 +641,9 @@ impl ApotheosisSession {
         }
 
         let bg_q = bg_flags.len().min(DMR3_MAX_BG_QUADS);
+        if self.atlas_claims {
+            political_atlas::emit(self, view_w, view_h, &mut fg_floats, &mut fg_flags);
+        }
         world_atlas::emit(self, view_w, view_h, &mut fg_floats, &mut fg_flags);
         let fg_q = fg_flags.len().min(DMR3_MAX_FG_QUADS);
         let total = DMR3_HEADER_BYTES + cell_count * 3 + (bg_q + fg_q) * 68;
@@ -1024,6 +1030,31 @@ pub unsafe extern "C" fn dm_apotheosis_fit_world(ptr_s: *mut ApotheosisSession) 
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
     let center = f32::from(s.world.side()) * 0.5;
     i32::from(s.set_camera(center, center, MIN_REALM_PITCH))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_atlas_claims(ptr_s: *const ApotheosisSession) -> i32 {
+    unsafe { ptr_s.as_ref() }.map_or(0, |s| i32::from(s.atlas_claims && world_atlas::is_open(s)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_set_atlas_claims(ptr_s: *mut ApotheosisSession, enabled: i32) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
+    if !world_atlas::is_open(s) || !matches!(enabled,0|1) { return 0; }
+    s.atlas_claims = enabled != 0;
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_atlas_claim_summary(
+    ptr_s: *const ApotheosisSession, view_w:u32, view_h:u32, out:*mut c_char, cap:i32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_ref() }) else { return 0; };
+    if !world_atlas::is_open(s) || out.is_null() || cap <= 0 { return 0; }
+    let summary = political_atlas::summary(s,view_w,view_h);
+    if summary.len() >= cap as usize { return 0; }
+    unsafe { ptr::copy_nonoverlapping(summary.as_ptr(),out.cast::<u8>(),summary.len()); *out.add(summary.len())=0; }
+    summary.len() as i32
 }
 
 #[unsafe(no_mangle)]
@@ -1443,6 +1474,28 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn political_atlas_ffi_is_transient_and_keeps_pins_above_claim_geometry() {
+        let raw = dm_apotheosis_create_river_scenario();
+        assert!(!raw.is_null());
+        let mut s = unsafe { Box::from_raw(raw) };
+        let before = s.snapshot().unwrap();
+        assert_eq!(unsafe { dm_apotheosis_set_atlas_claims(&mut *s,1) },0);
+        assert_eq!(unsafe { dm_apotheosis_atlas_toggle(&mut *s) },1);
+        let mut pkt = vec![0;512*1024];
+        let normal = s.build_dmr3_packet(900,700,&mut pkt);
+        assert_eq!(unsafe { dm_apotheosis_set_atlas_claims(&mut *s,1) },1);
+        assert_eq!(unsafe { dm_apotheosis_atlas_claims(&*s) },1);
+        let political = s.build_dmr3_packet(900,700,&mut pkt);
+        assert!(political > normal);
+        let mut status = [0 as c_char;512];
+        assert!(unsafe { dm_apotheosis_atlas_claim_summary(&*s,900,700,status.as_mut_ptr(),512) } > 0);
+        assert_eq!(s.snapshot().unwrap(),before);
+        assert_eq!(unsafe { dm_apotheosis_atlas_toggle(&mut *s) },0);
+        assert_eq!(unsafe { dm_apotheosis_atlas_claims(&*s) },0);
+        assert_eq!(s.snapshot().unwrap(),before);
     }
 
     #[test]

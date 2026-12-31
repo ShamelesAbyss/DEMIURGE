@@ -74,6 +74,9 @@ std::int32_t dm_apotheosis_select_power(DmApotheosisSession*, std::uint8_t, std:
 std::int32_t dm_apotheosis_cast_at(DmApotheosisSession*, std::uint16_t, std::uint16_t);
 std::int32_t dm_apotheosis_pan(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
 std::int32_t dm_apotheosis_fit_world(DmApotheosisSession*);
+std::int32_t dm_apotheosis_atlas_claims(const DmApotheosisSession*);
+std::int32_t dm_apotheosis_set_atlas_claims(DmApotheosisSession*,std::int32_t);
+std::int32_t dm_apotheosis_atlas_claim_summary(const DmApotheosisSession*,std::uint32_t,std::uint32_t,char*,std::int32_t);
 std::int32_t dm_apotheosis_atlas_open(const DmApotheosisSession*);
 std::int32_t dm_apotheosis_atlas_toggle(DmApotheosisSession*);
 std::int32_t dm_apotheosis_atlas_places(const DmApotheosisSession*, char*, std::int32_t);
@@ -1073,6 +1076,26 @@ REALM_JNI(jboolean, zoomRealm)(JNIEnv*, jclass, jlong handle, jfloat f, jfloat x
     auto* host = from_handle<ApotheosisHost>(handle);
     return jbool(host && host->graphics.drawable()
         && dm_apotheosis_zoom(host->session, f, x, y, host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, atlasClaims)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && dm_apotheosis_atlas_claims(host->session) != 0);
+}
+
+REALM_JNI(jboolean, setAtlasClaims)(JNIEnv*, jclass, jlong handle, jboolean enabled) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable()
+        && dm_apotheosis_set_atlas_claims(host->session, enabled == JNI_TRUE ? 1 : 0) != 0);
+}
+
+REALM_JNI(jstring, atlasClaimSummary)(JNIEnv* env, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    if (!host || !host->graphics.drawable()) return nullptr;
+    std::array<char, 512> result{};
+    const auto n = dm_apotheosis_atlas_claim_summary(host->session,host->graphics.width,host->graphics.height,
+        result.data(),static_cast<std::int32_t>(result.size()));
+    return n > 0 && static_cast<std::size_t>(n) < result.size() ? env->NewStringUTF(result.data()) : nullptr;
 }
 
 REALM_JNI(jboolean, worldAtlasOpen)(JNIEnv*, jclass, jlong handle) {

@@ -395,3 +395,19 @@ At detail zoom, actual temperate oak canopies change palette with the
 calendar and drop a few autumn leaf flecks. Jungle, snow peaks, terrain,
 picking and resources are unchanged by that dressing. Winter color does
 not imply the ground froze or snow fell.
+
+## Crownlands (build 71)
+
+Open **World → Places → Show claims**. Colors follow actual political
+heraldry. A tile contributes color only when the simulation assigns it to
+a settlement; gaps between settlements remain unpainted. Small neutral
+pips mark real cardinal contacts between distinct polities. They do not
+mark war, alliances, or a claim to all the surrounding land. Neighboring
+towns within the same polity do not count as international contact.
+
+On Titanic worlds thin subpixel ownership stays faint; use **Places** or
+tap a marker to close in. A fixed draw budget prioritizes bounded use
+of the Vulkan packet and retains room for town pins. The summary reports
+the layer's standard budget and notes if marks are omitted. Showing and
+hiding the layer does not change ownership, advance time, stream any
+terrain, or alter saves. No physical render timings were measured.

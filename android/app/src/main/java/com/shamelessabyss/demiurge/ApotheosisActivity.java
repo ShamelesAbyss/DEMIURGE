@@ -88,6 +88,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native boolean panRealm(long host, float dx, float dy);
     private static native boolean toggleWorldAtlas(long host);
     private static native boolean worldAtlasOpen(long host);
+    private static native boolean atlasClaims(long host);
+    private static native boolean setAtlasClaims(long host,boolean enabled);
+    private static native String atlasClaimSummary(long host);
     private static native String worldAtlasPlaces(long host);
     private static native boolean focusWorldAtlas(long host, long settlementId);
     private static native boolean touchWorldAtlas(long host, float x, float y);
@@ -531,6 +534,21 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         final long atlasHost = host;
         final ChronicleRow[] rows = parseSiteRows(worldAtlasPlaces(atlasHost), ATLAS_MAX_CHARS);
         AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("World Atlas places");
+        final boolean layerOn = atlasClaims(atlasHost);
+        dialog.setNeutralButton(layerOn ? "Hide claims" : "Show claims", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface ignored, int which) {
+                if (!ready() || host != atlasHost || !atlasOpen || !worldAtlasOpen(atlasHost)) return;
+                cancelSurfaceInput();
+                if (!setAtlasClaims(atlasHost, !layerOn)) return;
+                if (layerOn) {
+                    selectedToolStatus();
+                } else {
+                    String summary = atlasClaimSummary(atlasHost);
+                    status.setText(summary == null ? "Atlas: political claims visible" : summary);
+                }
+                requestDraw();
+            }
+        });
         if (rows == null || rows.length == 0) {
             dialog.setMessage(rows == null ? "Places are unavailable right now." : "No settlements to visit yet.")
                     .setPositiveButton(android.R.string.ok, null).show();
