@@ -18,6 +18,7 @@ pub mod living_kingdoms;
 pub mod omnisphere;
 pub mod realm_habitat;
 pub mod realm_wildlife_seed;
+pub mod realm_wildlife_tools;
 pub mod settlement;
 pub mod settlement_snapshot;
 pub mod sim_clock;

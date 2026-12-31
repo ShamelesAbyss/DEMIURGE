@@ -106,3 +106,16 @@ Use a signed candidate and a fresh disposable Apotheosis world. Record APK build
 4. **Persistence:** Save, return Home, then cold-reopen the realm. Reinspect both settlements and lair. Compare IDs, populations, stage/inventory, and visible location to the pre-close notes. Resume the world and show it continues normally rather than resetting. Separately confirm the previous release's world opens or stays intact via the intended compatibility path.
 5. **Evidence:** Report per gate as PASS, FAIL, or UNMEASURED, with build number and exact reproduction steps. A host-generated PNG or a successful APK package is not proof of device rendering. No FPS claims without device telemetry.
 
+## Bestiary (build 56)
+
+Choose a new Living Kingdoms world to set land balance and starting wildlife.
+The preview shows terrain only. Set starting wildlife to 0 for a controlled
+empty start, or leave it on for habitat-selected populations.
+
+Pause and zoom into the coast. Choose **Life → Species → Water → Shoal Glimmer**.
+A tap on dry soil must reject placement without editing the world; a suitable
+shallow tile should accept it. Resume to watch the articulated swim frames,
+then save and reopen to verify the same population survives the round trip.
+Abyss Leviathan requires deep water and uses a distinct serpentine swim cycle.
+The same placement menu provides land, bird and mystic species with their own
+habitat checks. Device visual and performance validation remain open.

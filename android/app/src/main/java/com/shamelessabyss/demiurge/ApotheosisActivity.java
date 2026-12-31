@@ -42,6 +42,14 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final int TAP_POWER = -1;
     private static final int TAP_INSPECT = 0;
     private static final int TAP_WILDLIFE = 8;
+    private static final int TAP_SPAWN_BASE = 32;
+    // Indices mirror the stable Rust SpeciesId wire IDs.
+    private static final String[] SPECIES_NAMES = {
+            "Veldt Grazer", "Canopy Stag", "Tundra Elk", "Dusk Prowler",
+            "Crag Viper", "Glacier Fang", "Briar Boar", "Mire Bear",
+            "Shoal Glimmer", "Abyss Leviathan", "Gale Swift", "Sun Hawk",
+            "Amber Pollinator", "Ash Vulture", "Aether Wisp", "Ember Drake"
+    };
     private static final String[] LIFE_ACTIONS = {
             "Inspect a settlement or survey land", "Found a human settlement",
             "Found a dwarf settlement", "Place a Wisp Lair",
@@ -63,7 +71,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     static { System.loadLibrary("demiurge"); }
     static final String EXTRA_LIVING_TRIAL = "com.shamelessabyss.demiurge.LIVING_TRIAL";
-    private static native long createRealm(long seed, int size, int archetype, int scenario);
+    private static native long createRealm(long seed, int size, int archetype, int scenario, int land, int wildlife);
     private static native boolean trialPower(long host, boolean flood, boolean refuge);
     private static native void destroyRealm(long host);
     private static native long realmSession(long host);
@@ -215,17 +223,17 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         try {
             byte[] payload = readWorld();
             if (payload == null && trial != 0) {
-                openRealm(4507L, 0, 0, null);
+                openRealm(4507L, 0, 0, 52, 60, null);
             } else if (payload == null) {
                 SovereignMenus.showCosmogenesisDialog(this,
                         new SovereignMenus.OnCreateWorld() {
-                            @Override public void create(long seed, int size, int archetype) {
-                                openRealm(seed, size, archetype, null);
+                            @Override public void create(long seed, int size, int archetype, int land, int wildlife) {
+                                openRealm(seed, size, archetype, land, wildlife, null);
                             }
                         });
             } else {
                 // The validated DME5 header replaces the placeholder seed and settings.
-                openRealm(0L, 0, 0, payload);
+                openRealm(0L, 0, 0, 52, 0, payload);
             }
         } catch (IOException e) {
             Log.w(TAG, "Separate realm checkpoint could not be read", e);
@@ -244,9 +252,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         return result;
     }
 
-    private void openRealm(long seed, int size, int archetype, byte[] saved) {
+    private void openRealm(long seed, int size, int archetype, int land, int wildlife, byte[] saved) {
         if (started || isFinishing() || isDestroyed()) return;
-        host = createRealm(seed, size, archetype, saved == null ? trial : 0);
+        host = createRealm(seed, size, archetype, saved == null ? trial : 0, land, wildlife);
         session = host == 0L ? 0L : realmSession(host);
         if (session == 0L || (saved != null && !ApotheosisBridge.loadDme5(session, saved))) {
             failStart("Living Kingdoms world unavailable · Files unchanged");
@@ -283,7 +291,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         lifeButton.setSelected(tapAction != TAP_POWER);
         lifeButton.setContentDescription(tapAction == TAP_POWER
                 ? "Life. Found settlements, place a lair or inspect."
-                : "Life. Selected: " + LIFE_ACTIONS[tapAction]);
+                : "Life. Selected: " + lifeActionName());
         toolsButton.setEnabled(enabled && tapAction == TAP_POWER);
         runButton.setEnabled(enabled);
         runButton.setText(running ? "Pause" : "Play");
@@ -325,7 +333,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         if (tapAction == TAP_POWER) {
             status.setText(POWER_NAMES[powerIndex] + " / " + brush + "x" + brush + " / " + INTENSITY_NAMES[powerIntensity]);
         } else {
-            status.setText(LIFE_ACTIONS[tapAction] + ". Tap the world.");
+            status.setText(lifeActionName() + ". Tap the world.");
         }
         updateControls();
     }
@@ -365,10 +373,17 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
+    private String lifeActionName() {
+        int index = tapAction - TAP_SPAWN_BASE;
+        if (index >= 0 && index < SPECIES_NAMES.length) return "Place " + SPECIES_NAMES[index];
+        return tapAction >= 0 && tapAction < LIFE_ACTIONS.length ? LIFE_ACTIONS[tapAction] : "Life";
+    }
+
     private void showLife() {
         if (!ready()) return;
+        int checked = tapAction >= 0 && tapAction < LIFE_ACTIONS.length ? tapAction : -1;
         new AlertDialog.Builder(this).setTitle("Life")
-                .setSingleChoiceItems(LIFE_ACTIONS, tapAction, new DialogInterface.OnClickListener() {
+                .setSingleChoiceItems(LIFE_ACTIONS, checked, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (ready() && which >= 0 && which < LIFE_ACTIONS.length) {
                             tapAction = which;
@@ -377,7 +392,35 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                         }
                         dialog.dismiss();
                     }
+                }).setNeutralButton("Species", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        chooseWildlifeFamily();
+                    }
                 }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void chooseWildlifeFamily() {
+        if (!ready()) return;
+        String[] titles = {"Land animals", "Water creatures", "Birds and pollinators", "Mystical creatures"};
+        final int[] bounds = {0, 8, 10, 14, 16};
+        new AlertDialog.Builder(this).setTitle("Place wildlife").setItems(titles, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface family, int which) {
+                if (!ready() || which < 0 || which + 1 >= bounds.length) return;
+                final int first = bounds[which];
+                final int last = bounds[which+1];
+                String[] animals = java.util.Arrays.copyOfRange(SPECIES_NAMES, first, last);
+                new AlertDialog.Builder(ApotheosisActivity.this).setTitle(titles[which]).setItems(animals,
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface species, int choice) {
+                                if (ready() && choice >= 0 && first + choice < last) {
+                                    tapAction = TAP_SPAWN_BASE + first + choice;
+                                    castReady = false;
+                                    selectedToolStatus();
+                                }
+                            }
+                        }).setNegativeButton(android.R.string.cancel, null).show();
+            }
+        }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void useLifeTool(float x, float y) {

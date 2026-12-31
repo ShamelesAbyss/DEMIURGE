@@ -670,10 +670,20 @@ pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dm_apotheosis_create(seed: u64, size_preset: u8, archetype: u8) -> *mut ApotheosisSession {
+    let defaults = WorldGenSettings::default();
+    dm_apotheosis_create_configured(seed, size_preset, archetype, defaults.land_water_ratio, defaults.starting_wildlife)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_configured(
+    seed: u64, size_preset: u8, archetype: u8, land: u8, wildlife: u8,
+) -> *mut ApotheosisSession {
     let s = WorldGenSettings {
         seed,
         size: WorldSizePreset::from_u8(size_preset).unwrap_or_default(),
         archetype: WorldArchetype::from_u8(archetype).unwrap_or_default(),
+        land_water_ratio: land,
+        starting_wildlife: wildlife,
         ..WorldGenSettings::default()
     };
     match ApotheosisSession::new(s) {
@@ -778,7 +788,8 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
     out: *mut c_char, cap: i32,
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
-    if out.is_null() || cap < 768 || !(0..=8).contains(&action) ||
+    let wildlife = (32..48).contains(&action);
+    if out.is_null() || cap < 768 || (!(0..=8).contains(&action) && !wildlife) ||
         !(1..=8192).contains(&w) || !(1..=8192).contains(&h) ||
         !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
@@ -795,7 +806,12 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
     } else if action == 0 {
         realm_render::inspect(s, wx as u16, wy as u16)
     } else if s.view_pitch(w, h) < 5.0 {
-        "Zoom in before placing a settlement or lair.".to_owned()
+        "Zoom in before placing life or a settlement.".to_owned()
+    } else if wildlife {
+        let Some(species) = SpeciesId::from_u8((action - 32) as u8) else { return 0; };
+        demiurge_core::realm_wildlife_tools::place_wildlife(
+            &s.world, &mut s.ecosystem, species, wx as u16, wy as u16,
+        )
     } else {
         s.kingdoms.action(&mut s.world, &mut s.ecosystem, action as u8 - 1, wx as u16, wy as u16)
     };
@@ -1056,6 +1072,49 @@ mod tests {
                 (u == lesser || u == lesser+60.0) && 2048.0*f(20) == row
             }), "missing placed actor atlas UV {lesser}");
         }
+    }
+
+    #[test]
+    fn custom_creation_settings_reach_realm_and_checkpoint() {
+        let ptr = dm_apotheosis_create_configured(4507, 0, 1, 24, 0);
+        assert!(!ptr.is_null());
+        let s = unsafe { Box::from_raw(ptr) };
+        assert_eq!(s.world.settings.land_water_ratio, 24);
+        assert_eq!(s.world.settings.starting_wildlife, 0);
+        assert!(s.ecosystem.creatures.is_empty());
+        let saved = s.snapshot().unwrap();
+        let reopened = ApotheosisSession::restore(&saved, false).unwrap();
+        assert_eq!(reopened.world.settings, s.world.settings);
+        assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn bestiary_tap_is_species_exact_and_rejects_dry_waterlife_without_editing() {
+        let mut s = ApotheosisSession::new(WorldGenSettings {
+            starting_wildlife: 0, ..WorldGenSettings::default()
+        }).unwrap();
+        let at = (s.camera_x as u16, s.camera_y as u16);
+        let cell = s.world.cell_mut(at.0,at.1).unwrap();
+        cell.biome = BiomeKind::Grassland;
+        cell.water = 0;
+        cell.fire = 0;
+        cell.lava = 0;
+        cell.temperature = 130;
+        let mut receipt = [0 as c_char; 768];
+        let before = s.snapshot().unwrap();
+        let tap = |s: &mut ApotheosisSession, buf: &mut [c_char;768]| {
+            assert!(unsafe { dm_apotheosis_life_screen(s, 40, 400.0, 300.0, 800, 600, buf.as_mut_ptr(), 768) } > 0);
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap().to_owned()
+        };
+        assert!(tap(&mut s,&mut receipt).contains("not placed"));
+        assert_eq!(s.snapshot().unwrap(),before);
+        let tile = s.world.cell_mut(at.0,at.1).unwrap();
+        tile.biome = BiomeKind::Shallows;
+        tile.water = 140;
+        assert!(tap(&mut s,&mut receipt).starts_with("Spawned Shoal Glimmer"));
+        assert_eq!(s.ecosystem.creatures.len(),1);
+        assert_eq!(s.ecosystem.creatures[0].species,SpeciesId::ShoalGlimmer);
+        assert_eq!(s.world.tick,0);
     }
 
     #[test]

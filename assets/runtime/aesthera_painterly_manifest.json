@@ -1494,5 +1494,185 @@
         }
       ]
     }
+  },
+  "ethelia_aquatic_sprite_sets": {
+    "shoal_glimmer": {
+      "generator": "ethelia-0.8.0",
+      "species_code": "ETH-SP-A282D55D",
+      "source_kinematics": "Pelagic Swim",
+      "bauplan": "Aquatic Pelagic",
+      "origin": "top_left",
+      "alpha_mode": "straight",
+      "guard_px": 2,
+      "facing": "east; mirror about center for west",
+      "frames": [
+        {
+          "name": "idle",
+          "rect": [
+            1026,
+            1250,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "idle",
+          "source_frame": 0
+        },
+        {
+          "name": "swim0",
+          "rect": [
+            1070,
+            1250,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 0
+        },
+        {
+          "name": "swim1",
+          "rect": [
+            1114,
+            1250,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 2
+        },
+        {
+          "name": "swim2",
+          "rect": [
+            1158,
+            1250,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 4
+        },
+        {
+          "name": "swim3",
+          "rect": [
+            1202,
+            1250,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 6
+        }
+      ],
+      "source_atlas_sha256": "8510b42cffc014cf4bbfbc2c9a6b6aaae06e4b60866740a26f71596adb83c962",
+      "source_manifest_sha256": "7d4bc45a1adbfe957d00c7aa539c225cc632e9404f0a8a7a36abfb996bc5b08d"
+    },
+    "abyss_leviathan": {
+      "generator": "ethelia-0.8.0",
+      "species_code": "ETH-SP-C82F41CA",
+      "source_kinematics": "Serpentine Slither",
+      "bauplan": "Serpentine Segmented",
+      "origin": "top_left",
+      "alpha_mode": "straight",
+      "guard_px": 2,
+      "facing": "east; mirror about center for west",
+      "frames": [
+        {
+          "name": "idle",
+          "rect": [
+            514,
+            1790,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "idle",
+          "source_frame": 0
+        },
+        {
+          "name": "swim0",
+          "rect": [
+            558,
+            1790,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 0
+        },
+        {
+          "name": "swim1",
+          "rect": [
+            602,
+            1790,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 2
+        },
+        {
+          "name": "swim2",
+          "rect": [
+            646,
+            1790,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 4
+        },
+        {
+          "name": "swim3",
+          "rect": [
+            690,
+            1790,
+            40,
+            40
+          ],
+          "pivot_px": [
+            20,
+            20
+          ],
+          "source_clip": "walk",
+          "source_frame": 6
+        }
+      ],
+      "source_atlas_sha256": "81de1fe3fe5f3d44493498433e60ff6bbf302097f60a0f3cef4915a1c480db76",
+      "source_manifest_sha256": "f05b7a37d8fcb9a1cecf6aad3ebf7ef884e7c11eb94b8b7db83afd87d5df1a3c"
+    }
   }
 }
