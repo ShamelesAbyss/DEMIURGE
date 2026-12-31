@@ -251,3 +251,25 @@ The normal realm supports one active expedition at a time, within 5–10
 tiles of a prosperous, provisioned town; demon outposts are not enabled
 in this pass. Active expedition state is added to the optional Living
 Kingdoms checkpoint without changing DME5 or the DMCV citizen schema.
+
+## Living Atlas (build 64)
+
+Tap **World** to open the full-world Atlas. Gold pins are existing occupied
+settlements; grey pins are retained abandoned sites. **Places** lists real
+sites even when nearby pins overlap. Tap a pin, tap an unmarked spot on the
+map, or pinch in to inspect that location. **Return** restores your exact
+previous detail view when you haven't chosen a destination.
+
+World edits are disabled in Atlas; a letterbox tap does nothing. Opening,
+returning and listing do not alter saved state or region residency. The map
+mode itself is transient: reloading starts in the previously saved detail
+view. On a Fold, begin a pinch or cast gesture, fold/unfold or rotate
+mid-gesture, and verify the old touch cannot cast on the rebuilt surface.
+These gestures on real hardware are unmeasured.
+
+For a scenic test, choose **Fjordlands**, **Tiny**, seed **4507**, and zoom
+to about (107,156). A terrain-qualified Marble Overlook appears on a dry
+bench overlooking the water after its region's small presentation cache
+warms. Flooding the footprint hides the ruin. Overlooks are scenic,
+not settlements or interactable Atlas pins; they do not alter terrain,
+picking, simulation or saves.

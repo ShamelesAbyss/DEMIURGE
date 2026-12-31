@@ -121,7 +121,8 @@ impl ApotheosisSession {
             hud: SovereignHudState { selected_power, active_category: selected_power.meta().category,
                 brush, intensity, ..SovereignHudState::default() },
             day_night_enabled, eclipse_active, storm_intensity, snow_mode, camera_x, camera_y,
-            tile_pitch, painterly, season_offset, last_visual_tick: 0.0,
+            tile_pitch, atlas_open: false, painterly, season_offset, last_visual_tick: 0.0,
+            marble_overlooks: Default::default(),
         })
     }
 }

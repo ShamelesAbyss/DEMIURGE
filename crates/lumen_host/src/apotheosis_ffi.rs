@@ -43,6 +43,8 @@ use crate::sovereign_ui_atlas::{SOVEREIGN_UI_BYTES, build_sovereign_ui_atlas};
 
 mod checkpoint;
 mod chronicle;
+mod marble_overlooks;
+mod world_atlas;
 mod realm_render;
 #[cfg(test)]
 mod overview_cache_tests;
@@ -80,9 +82,11 @@ pub struct ApotheosisSession {
     pub camera_x: f32,
     pub camera_y: f32,
     pub tile_pitch: f32,
+    atlas_open: bool,
     painterly: bool,
     season_offset: u64,
     last_visual_tick: f32,
+    marble_overlooks: std::sync::Mutex<marble_overlooks::MarbleOverlooks>,
 }
 
 impl ApotheosisSession {
@@ -113,9 +117,11 @@ impl ApotheosisSession {
             camera_x: center,
             camera_y: center,
             tile_pitch: 24.0,
+            atlas_open: false,
             painterly: false,
             season_offset: 0,
             last_visual_tick: 0.0,
+            marble_overlooks: Default::default(),
         };
         session.world.stream_around_camera(side / 2, side / 2, 2);
         Ok(session)
@@ -193,7 +199,7 @@ impl ApotheosisSession {
     }
 
     fn set_camera(&mut self, x: f32, y: f32, pitch: f32) -> bool {
-        if !x.is_finite() || !y.is_finite() || !pitch.is_finite() || pitch <= 0.0 {
+        if world_atlas::is_open(self) || !x.is_finite() || !y.is_finite() || !pitch.is_finite() || pitch <= 0.0 {
             return false;
         }
         let old = (self.camera_x as u16 / 32, self.camera_y as u16 / 32);
@@ -213,11 +219,11 @@ impl ApotheosisSession {
     }
 
     fn view_pitch(&self, w: u32, h: u32) -> f32 {
-        if self.tile_pitch == MIN_REALM_PITCH { self.fit_pitch(w, h) } else { self.tile_pitch.max(self.fit_pitch(w, h)) }
+        if world_atlas::is_open(self) || self.tile_pitch == MIN_REALM_PITCH { self.fit_pitch(w, h) } else { self.tile_pitch.max(self.fit_pitch(w, h)) }
     }
 
     fn view_center(&self, w: u32, h: u32) -> (f32, f32) {
-        if self.tile_pitch <= self.fit_pitch(w, h) || self.tile_pitch == MIN_REALM_PITCH {
+        if world_atlas::is_open(self) || self.tile_pitch <= self.fit_pitch(w, h) || self.tile_pitch == MIN_REALM_PITCH {
             let center = f32::from(self.world.side()) * 0.5;
             (center, center)
         } else {
@@ -233,7 +239,7 @@ impl ApotheosisSession {
     }
 
     pub fn cast_selected_at(&mut self, wx: u16, wy: u16) -> bool {
-        if !self.world.in_bounds(wx, wy) {
+        if world_atlas::is_open(self) || !self.world.in_bounds(wx, wy) {
             return false;
         }
         let p = self.hud.selected_power;
@@ -393,7 +399,6 @@ impl ApotheosisSession {
                             BiomeKind::Marshland if cell.timber > 3 && n < 13 => Some((PainterlySprite::RiverWillow, 1.7)),
                             BiomeKind::SnowPeak if n < 8 => Some((PainterlySprite::SnowPeaks, 2.9)),
                             BiomeKind::Mountain if n < 10 => Some((PainterlySprite::AlpineSpruce, 1.7)),
-                            BiomeKind::RockyFoothills if n < 3 => Some((PainterlySprite::MarbleRuins, 1.8)),
                             BiomeKind::RockyFoothills if n < 10 => Some((PainterlySprite::AlpineSpruce, 1.5)),
                             BiomeKind::FlowerMeadow if n < 19 => Some((PainterlySprite::MeadowFlowers, 0.7)),
                             BiomeKind::Grassland if n < 3 => Some((PainterlySprite::MeadowFlowers, 0.6)),
@@ -514,7 +519,34 @@ impl ApotheosisSession {
         }
         // Reserve a bounded foreground budget for actual settlements, independent
         // of the number of nearby cosmetic trees and critters.
-        sprites.truncate(1536);
+        sprites.truncate(1524);
+        if self.painterly && stride == 1 && pitch >= 14.0
+            && let Ok(mut cache) = self.marble_overlooks.try_lock()
+        {
+            use marble_overlooks::{Ground, HEIGHT_TILES};
+            let bounds = [start_x as u16, start_y as u16,
+                (start_x + cols - 1) as u16, (start_y + rows - 1) as u16];
+            let occupied = std::cell::OnceCell::<BTreeSet<(u16,u16)>>::new();
+            let anchors = cache.visible(self.world.settings.settings_hash(), self.world.side(), bounds,
+                |x, y| {
+                    let base = demiurge_core::cosmogenesis::sample_tile(&self.world.settings, x, y);
+                    Ground { elevation: base.elevation, rocky_foothill: base.biome == BiomeKind::RockyFoothills,
+                        wet: base.biome.is_water() || base.biome == BiomeKind::FrozenLake || base.river_flow >= 120 }
+                },
+                |x,y| self.world.sample_or_cached(x, y).is_some_and(|c| {
+                    let dry = !c.biome.is_water() && c.biome != BiomeKind::FrozenLake && c.water <= u16::from(demiurge_core::WADE_MAX)
+                        && c.fire == 0 && c.lava == 0;
+                    dry && !occupied.get_or_init(|| self.kingdoms.civilization().buildings.iter()
+                        .map(|b| (b.x,b.y)).collect()).contains(&(x,y))
+                }),
+            );
+            for a in anchors {
+                let x = origin_x + (f32::from(a.x) - start_x as f32 + 0.5) * pitch;
+                let y = origin_y + (f32::from(a.y) - start_y as f32 + 0.78) * pitch;
+                queue_painterly(&mut sprites, PainterlySprite::MarbleRuins, x, y, HEIGHT_TILES * pitch, false, light_rgb);
+            }
+        }
+
         realm_render::queue_kingdoms(
             self, [view_w as f32, view_h as f32],
             [origin_x - start_x as f32 * pitch, origin_y - start_y as f32 * pitch],
@@ -556,6 +588,7 @@ impl ApotheosisSession {
         }
 
         let bg_q = bg_flags.len().min(DMR3_MAX_BG_QUADS);
+        world_atlas::emit(self, view_w, view_h, &mut fg_floats, &mut fg_flags);
         let fg_q = fg_flags.len().min(DMR3_MAX_FG_QUADS);
         let total = DMR3_HEADER_BYTES + cell_count * 3 + (bg_q + fg_q) * 68;
         if out.len() < total {
@@ -864,6 +897,7 @@ pub unsafe extern "C" fn dm_apotheosis_zoom(
     if !factor.is_finite() || factor <= 0.0 || w == 0 || h == 0 { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
     if !(0.0..=w as f32).contains(&x) || !(0.0..=h as f32).contains(&y) { return 0; }
+    if world_atlas::is_open(s) { return i32::from(world_atlas::pinch(s, factor, x, y, w, h)); }
     let p = (s.view_pitch(w, h) * factor).min(MAX_REALM_PITCH);
     if p <= s.fit_pitch(w, h).max(MIN_REALM_PITCH) {
         return unsafe { dm_apotheosis_fit_world(ptr_s) };
@@ -877,6 +911,41 @@ pub unsafe extern "C" fn dm_apotheosis_fit_world(ptr_s: *mut ApotheosisSession) 
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
     let center = f32::from(s.world.side()) * 0.5;
     i32::from(s.set_camera(center, center, MIN_REALM_PITCH))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_atlas_open(ptr_s: *const ApotheosisSession) -> i32 {
+    unsafe { ptr_s.as_ref() }.map_or(0, |s| i32::from(world_atlas::is_open(s)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_atlas_toggle(ptr_s: *mut ApotheosisSession) -> i32 {
+    unsafe { ptr_s.as_mut() }.map_or(0, |s| i32::from(world_atlas::toggle(s)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_atlas_places(
+    ptr_s: *const ApotheosisSession, out: *mut c_char, cap: i32,
+) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_ref() }) else { return -1; };
+    if out.is_null() || cap <= 0 { return -1; }
+    let listing = world_atlas::snapshot(s);
+    let len = listing.len();
+    if len >= cap as usize || len > 6144 { return -1; }
+    unsafe { ptr::copy_nonoverlapping(listing.as_ptr(), out.cast::<u8>(), len); *out.add(len) = 0; }
+    len as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_atlas_focus(ptr_s: *mut ApotheosisSession, id: u32) -> i32 {
+    unsafe { ptr_s.as_mut() }.map_or(0, |s| i32::from(world_atlas::focus(s, id)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_atlas_touch(
+    ptr_s: *mut ApotheosisSession, x: f32, y: f32, w: u32, h: u32,
+) -> i32 {
+    unsafe { ptr_s.as_mut() }.map_or(0, |s| i32::from(world_atlas::focus_screen(s, x, y, w, h)))
 }
 
 /// Read-only chronicle. A zero-length snapshot is valid, -1 rejects an
@@ -902,7 +971,7 @@ pub unsafe extern "C" fn dm_apotheosis_focus_chronicle(
     ptr_s: *mut ApotheosisSession, event_id: u64,
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
-    i32::from(chronicle::focus(s, event_id))
+    i32::from(!world_atlas::is_open(s) && chronicle::focus(s, event_id))
 }
 
 /// Read or act on the exact world tile under a physical Android surface pixel.
@@ -913,7 +982,7 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
     let wildlife = (32..48).contains(&action);
-    if out.is_null() || cap < 768 || (!(0..=9).contains(&action) && !wildlife) ||
+    if world_atlas::is_open(s) || out.is_null() || cap < 768 || (!(0..=9).contains(&action) && !wildlife) ||
         !(1..=8192).contains(&w) || !(1..=8192).contains(&h) ||
         !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
@@ -1212,6 +1281,40 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn real_marble_overlook_warms_up_without_editing_and_hides_on_flood() {
+        let mut s = ApotheosisSession::new(WorldGenSettings {
+            seed: 4507, size: WorldSizePreset::Tiny, archetype: WorldArchetype::Fjordlands,
+            starting_wildlife: 0, ..WorldGenSettings::default()
+        }).unwrap();
+        s.painterly = true;
+        assert!(s.set_camera(107.5, 156.5, 24.0));
+        let before = s.snapshot().unwrap();
+        let mut packet = vec![0u8; 512 * 1024];
+        let ruin = |pkt: &[u8]| {
+            let u32at = |off| u32::from_le_bytes(pkt[off..off+4].try_into().unwrap()) as usize;
+            let begin = DMR3_HEADER_BYTES + u32at(16) * u32at(20) * 3 + u32at(24) * 68;
+            let uv = PainterlySprite::MarbleRuins.uv();
+            pkt[begin..u32at(4)].chunks_exact(68).any(|q| {
+                let f = |off| f32::from_le_bytes(q[off..off+4].try_into().unwrap());
+                let at_x = (f(0) + f(8)) * 0.5;
+                let at_y = f(12);
+                let mark = i32::from_le_bytes(q[64..68].try_into().unwrap());
+                mark == PAINTERLY_ATLAS_SELECTOR && (at_x-380.0).abs() < 1.0 &&
+                    (at_y-(340.0 + 0.28 * 24.0)).abs() < 1.0 &&
+                    (0..4).all(|j| f(16+j*4) == uv[j])
+            })
+        };
+        assert!(s.build_dmr3_packet(760,680,&mut packet) > DMR3_HEADER_BYTES);
+        assert!(!ruin(&packet));
+        for _ in 0..32 { s.build_dmr3_packet(760,680,&mut packet); }
+        assert!(ruin(&packet));
+        assert_eq!(s.snapshot().unwrap(), before);
+        s.world.cell_mut(107,156).unwrap().water = 90;
+        assert!(s.build_dmr3_packet(760,680,&mut packet) > DMR3_HEADER_BYTES);
+        assert!(!ruin(&packet));
     }
 
     #[test]

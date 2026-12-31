@@ -40,6 +40,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final long RENDER_TIMEOUT_MS = 3000L;
     private static final int CHRONICLE_MAX_CHARS = 8 * 1024;
     private static final int CHRONICLE_MAX_ROWS = 24;
+    private static final int ATLAS_MAX_CHARS = 6144;
     // Native lifeRealm action numbers; -1 keeps the existing terrain power active.
     private static final int TAP_POWER = -1;
     private static final int TAP_INSPECT = 0;
@@ -84,7 +85,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native boolean drawRealm(long host);
     private static native long[] realmProof(long host);
     private static native boolean panRealm(long host, float dx, float dy);
-    private static native boolean fitWorld(long host);
+    private static native boolean toggleWorldAtlas(long host);
+    private static native boolean worldAtlasOpen(long host);
+    private static native String worldAtlasPlaces(long host);
+    private static native boolean focusWorldAtlas(long host, long settlementId);
+    private static native boolean touchWorldAtlas(long host, float x, float y);
     private static native boolean zoomRealm(long host, float factor, float x, float y);
     private static native boolean castRealm(long host, float x, float y);
     private static native String lifeRealm(long host, int action, float x, float y);
@@ -97,8 +102,10 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private SurfaceView surface;
     private SurfaceHolder holder;
     private TextView status;
-    private Button chronicleButton, lifeButton, powerButton, runButton, stepButton, saveButton, toolsButton;
+    private Button worldButton, chronicleButton, lifeButton, powerButton, runButton, stepButton, saveButton, toolsButton;
     private long host, session;
+    private boolean atlasOpen, surfaceGesture, atlasAtDown;
+    private long gestureEpoch, gestureGeneration;
     private long initialPresent, proofDeadline;
     private int width, height, brush = 5, powerIndex = 5, powerIntensity = 1;
     private int tapAction = TAP_POWER;
@@ -169,19 +176,20 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 ? "Flood Refuge · Test sandbox" : trial == 1 ? "River Crossing · Test sandbox" : "Living Kingdoms");
         status.setMaxLines(2);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        Button worldView = new Button(this);
-        worldView.setText("World");
-        worldView.setContentDescription("Fit the entire world");
-        worldView.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (ready() && fitWorld(host)) requestDraw();
+        worldButton = button(heading, "World", new Runnable() {
+            @Override public void run() {
+                if (!ready()) return;
+                cancelSurfaceInput();
+                setAtlasOpen(toggleWorldAtlas(host));
+                requestDraw();
             }
         });
-        heading.addView(worldView, new LinearLayout.LayoutParams(0, -2, 1f));
         chronicleButton = button(heading, "Chronicle", new Runnable() {
-            @Override public void run() { showChronicle(); }
+            @Override public void run() {
+                if (atlasOpen) showAtlasPlaces();
+                else showChronicle();
+            }
         });
-        chronicleButton.setContentDescription("World Chronicle. Read events and visit their locations.");
         lifeButton = new Button(this);
         lifeButton.setText("Life");
         lifeButton.setOnClickListener(new View.OnClickListener() {
@@ -307,26 +315,33 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
 
     private void updateControls() {
         final boolean enabled = ready();
-        powerButton.setEnabled(enabled);
-        lifeButton.setEnabled(enabled);
+        final boolean editable = enabled && !atlasOpen;
+        powerButton.setEnabled(editable);
+        lifeButton.setEnabled(editable);
+        worldButton.setEnabled(enabled);
+        worldButton.setText(atlasOpen ? "Return" : "World");
+        worldButton.setContentDescription(atlasOpen ? "Return from World Atlas to the local map" : "Open World Atlas");
         chronicleButton.setEnabled(enabled);
+        chronicleButton.setText(atlasOpen ? "Places" : "Chronicle");
+        chronicleButton.setContentDescription(atlasOpen ? "World Atlas places. Choose a settlement to visit."
+                : "World Chronicle. Read events and visit their locations.");
         lifeButton.setSelected(tapAction != TAP_POWER);
         lifeButton.setContentDescription(tapAction == TAP_POWER
                 ? "Life. Found settlements, place a lair or inspect."
                 : "Life. Selected: " + lifeActionName());
-        toolsButton.setEnabled(enabled && tapAction == TAP_POWER);
+        toolsButton.setEnabled(editable && tapAction == TAP_POWER);
         runButton.setEnabled(enabled);
         runButton.setText(running ? "Pause" : "Play");
         stepButton.setEnabled(enabled && !running);
         saveButton.setEnabled(started);
-        if (floodCrossing != null) floodCrossing.setEnabled(enabled);
-        if (drainCrossing != null) drainCrossing.setEnabled(enabled);
+        if (floodCrossing != null) floodCrossing.setEnabled(editable);
+        if (drainCrossing != null) drainCrossing.setEnabled(editable);
         powerButton.setContentDescription("Powers. Selected: " + POWER_NAMES[powerIndex]);
         toolsButton.setContentDescription("Brush. Current: " + brush + " by " + brush);
     }
 
     private void changeCrossing(boolean flood) {
-        if (trial == 0 || !ready()) return;
+        if (trial == 0 || !ready() || atlasOpen) return;
         if (!trialPower(host, flood, trial)) {
             status.setText("Power could not be applied.");
             return;
@@ -373,7 +388,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
 
     private void selectedToolStatus() {
-        if (tapAction == TAP_POWER) {
+        if (atlasOpen) {
+            status.setText("World Atlas: tap or pinch to zoom in; use Places for settlements.");
+        } else if (tapAction == TAP_POWER) {
             status.setText(POWER_NAMES[powerIndex] + " / " + brush + "x" + brush + " / " + INTENSITY_NAMES[powerIntensity]);
         } else if (tapAction == TAP_OUTPOST) {
             status.setText("Tap dry land near a supplied town. Two existing adults travel there.");
@@ -424,12 +441,53 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         return tapAction >= 0 && tapAction < LIFE_ACTIONS.length ? LIFE_ACTIONS[tapAction] : "Life";
     }
 
+    private void setAtlasOpen(boolean open) {
+        if (atlasOpen == open) return;
+        atlasOpen = open;
+        castReady = false;
+        surface.setContentDescription(open
+                ? "World Atlas. Tap a place or pinch to zoom toward it."
+                : "Living Kingdoms Vulkan world. Drag to pan, pinch to zoom, tap to use the selected tool.");
+        selectedToolStatus();
+    }
+
+    private void showAtlasPlaces() {
+        if (!ready() || !atlasOpen || host == 0L) return;
+        cancelSurfaceInput();
+        final long atlasHost = host;
+        final ChronicleRow[] rows = parseSiteRows(worldAtlasPlaces(atlasHost), ATLAS_MAX_CHARS);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("World Atlas places");
+        if (rows == null || rows.length == 0) {
+            dialog.setMessage(rows == null ? "Places are unavailable right now." : "No settlements to visit yet.")
+                    .setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        String[] labels = new String[rows.length];
+        for (int i = 0; i < rows.length; i++) {
+            labels[i] = rows[i].label + (rows[i].jumpable ? "\nInhabited settlement" : "\nAbandoned site") + " · Tap to visit";
+        }
+        dialog.setItems(labels, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface ignored, int which) {
+                if (!ready() || host != atlasHost || !atlasOpen || !worldAtlasOpen(atlasHost)
+                        || which < 0 || which >= rows.length) return;
+                cancelSurfaceInput();
+                ChronicleRow row = rows[which];
+                if (focusWorldAtlas(atlasHost, row.id)) {
+                    setAtlasOpen(worldAtlasOpen(atlasHost));
+                    requestDraw();
+                } else {
+                    message("That settlement location is not available.");
+                }
+            }
+        }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
     private void showChronicle() {
         if (!ready() || host == 0L) return;
         castReady = false;
         final long chronicleHost = host;
         String raw = realmChronicle(chronicleHost);
-        final ChronicleRow[] rows = parseChronicle(raw);
+        final ChronicleRow[] rows = parseSiteRows(raw, CHRONICLE_MAX_CHARS);
         AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("World Chronicle");
         if (rows == null) {
             dialog.setMessage("The chronicle is unavailable right now.")
@@ -463,9 +521,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
-    private static ChronicleRow[] parseChronicle(String raw) {
+    private static ChronicleRow[] parseSiteRows(String raw, int maxChars) {
         // JNI promises bounded ASCII with one ID, flag and label per line.
-        if (raw == null || raw.length() > CHRONICLE_MAX_CHARS) return null;
+        if (raw == null || raw.length() > maxChars) return null;
         if (raw.isEmpty()) return new ChronicleRow[0];
         String[] lines = raw.split("\n", -1);
         int count = lines.length;
@@ -624,9 +682,12 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         ScaleGestureDetector scaling = new ScaleGestureDetector(this,
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override public boolean onScale(ScaleGestureDetector detector) {
-                        if (!ready()) return false;
+                        if (!sameSurfaceGesture()) return false;
                         if (zoomRealm(host, detector.getScaleFactor(),
-                                detector.getFocusX() * sx(), detector.getFocusY() * sy())) requestDraw();
+                                detector.getFocusX() * sx(), detector.getFocusY() * sy())) {
+                            setAtlasOpen(worldAtlasOpen(host));
+                            requestDraw();
+                        }
                         return true;
                     }
                 });
@@ -635,13 +696,21 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onScroll(MotionEvent start, MotionEvent end, float dx, float dy) {
                 castReady = false;
-                if (ready() && !multiTouch && panRealm(host, -dx * sx(), -dy * sy())) requestDraw();
+                if (sameSurfaceGesture() && !atlasOpen && !multiTouch
+                        && panRealm(host, -dx * sx(), -dy * sy())) requestDraw();
                 return true;
             }
             @Override public boolean onSingleTapUp(MotionEvent e) {
-                if (!ready() || !castReady || multiTouch) return true;
+                if (!castReady || multiTouch || !sameSurfaceGesture()) return true;
+                final boolean nativeAtlas = worldAtlasOpen(host);
+                setAtlasOpen(nativeAtlas);
+                if (nativeAtlas != atlasAtDown) return true;
                 final float x = e.getX() * sx(), y = e.getY() * sy();
-                if (tapAction != TAP_POWER) {
+                if (nativeAtlas) {
+                    if (touchWorldAtlas(host, x, y)) requestDraw();
+                    setAtlasOpen(worldAtlasOpen(host));
+                    return true; // Never cast when the gesture began in Atlas.
+                } else if (tapAction != TAP_POWER) {
                     useLifeTool(x, y);
                 } else if (castRealm(host, x, y)) {
                     dirty = true;
@@ -655,7 +724,14 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 int action = e.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
                     multiTouch = false;
-                    castReady = ready();
+                    long[] proof = ready() ? realmProof(host) : null;
+                    surfaceGesture = proof != null && proof.length >= 4 && proof[0] != 0L;
+                    castReady = surfaceGesture;
+                    atlasAtDown = atlasOpen;
+                    if (surfaceGesture) {
+                        gestureEpoch = proof[1];
+                        gestureGeneration = proof[2];
+                    }
                 }
                 if (e.getPointerCount() > 1 && !multiTouch) {
                     multiTouch = true;
@@ -667,16 +743,39 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                 }
                 scaling.onTouchEvent(e);
                 if (!multiTouch) gestures.onTouchEvent(e);
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) castReady = false;
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) cancelSurfaceInput();
                 return true;
             }
         });
+        surface.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                    int oldL, int oldT, int oldR, int oldB) {
+                if (l != oldL || t != oldT || r != oldR || b != oldB) cancelSurfaceInput();
+            }
+        });
+    }
+
+    private void cancelSurfaceInput() {
+        castReady = false;
+        surfaceGesture = false;
+    }
+
+    private boolean sameSurfaceGesture() {
+        if (!ready() || !surfaceGesture) return false;
+        long[] proof = realmProof(host);
+        if (proof == null || proof.length < 4 || proof[0] == 0L
+                || proof[1] != gestureEpoch || proof[2] != gestureGeneration) {
+            cancelSurfaceInput();
+            return false;
+        }
+        return true;
     }
 
     private float sx() { return (float) width / Math.max(1, surface.getWidth()); }
     private float sy() { return (float) height / Math.max(1, surface.getHeight()); }
 
     private void connectIfReady() {
+        cancelSurfaceInput();
         if (!resumed || !started || holder == null || width <= 0 || height <= 0
                 || !holder.getSurface().isValid()) return;
         ui.removeCallbacks(animatedPresentation);
@@ -714,8 +813,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         if (result != null && result[0] != 0 && result[3] > initialPresent) {
             if (!proven) {
                 proven = true;
+                setAtlasOpen(worldAtlasOpen(host));
                 selectedToolStatus();
-                if (trial == 3) {
+                if (atlasOpen) {
+                    // The restored presentation may already be in Atlas.
+                } else if (trial == 3) {
                     status.setText("Watercourse: add water once at the source, then Step to watch it flow downhill.");
                 } else if (trial == 4) {
                     status.setText("Border Accord: keep the ford dry. Step, then inspect towns.");
@@ -756,7 +858,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             }
         } else if (proven) {
             proven = false;
-            castReady = false;
+            cancelSurfaceInput();
             stopPlaying();
             proofDeadline = SystemClock.uptimeMillis() + RENDER_TIMEOUT_MS;
             status.setText("Waiting for Vulkan after surface change…");
@@ -793,7 +895,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         ui.removeCallbacks(drawFrame);
         ui.removeCallbacks(animatedPresentation);
         drawPosted = false;
-        castReady = false;
+        cancelSurfaceInput();
         attached = proven = false;
         holder = null;
         width = height = 0;
@@ -812,7 +914,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         ui.removeCallbacks(drawFrame);
         ui.removeCallbacks(animatedPresentation);
         drawPosted = false;
-        castReady = false;
+        cancelSurfaceInput();
         proven = false;
         if (host != 0L) pauseRealm(host, true);
         if (started && dirty) saveWorld();
