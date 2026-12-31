@@ -27,7 +27,9 @@ use demiurge_core::divinity::{
 };
 use demiurge_core::engine_bridge::{GovernorMode, SubsystemTimingsUs, ThermalState, TitanheartRuntime};
 use demiurge_core::euphonia::{EuphoniaEngine, SoundEvent};
-use demiurge_core::omnisphere::OmnisphereWorld;
+use demiurge_core::omnisphere::{OmnisphereWorld, region_cache::RegionCoord};
+use demiurge_core::realm_habitat::RealmHabitat;
+use std::collections::BTreeSet;
 use demiurge_core::living_kingdoms::LivingKingdoms;
 
 use crate::aesthera_atlas::{AESTHERA_BYTES, build_aesthera_atlas};
@@ -87,7 +89,7 @@ impl ApotheosisSession {
         let world = OmnisphereWorld::new(s.clone(), 48);
         let mut ecosystem = BiosphereEcosystem::new(s.seed, side, 2048);
         let center = (side / 2) as f32;
-        ecosystem.seed_starter_biome(center, center, 16.0, s.starting_wildlife);
+        demiurge_core::realm_wildlife_seed::seed_natural(&world, &mut ecosystem, s.starting_wildlife);
         let mut anthropos = AnthroposEngine::new(s.seed, 256).map_err(|e| format!("{e:?}"))?;
         let _ = anthropos.ensure_agent(1, CognitiveTier::SovereignMind, [550; 6], true);
         let engine = TitanheartRuntime::new(s.seed, i32::from(side), i32::from(side), GovernorMode::AutoAdaptive)?;
@@ -119,9 +121,18 @@ impl ApotheosisSession {
     pub fn step_tick(&mut self) {
         let start = std::time::Instant::now();
         self.kingdoms.refresh_residency(&mut self.world);
+        let wildlife_regions = self.schedule_wildlife_regions();
         let _ = self.world.step_tick(Some(&mut self.engine));
         let season_shift = ((self.world.tick / 120 + self.season_offset) % 2) as i16 * 12 - 6;
-        self.ecosystem.step_tick(season_shift);
+        let forage_used = {
+            let mut habitat = RealmHabitat::restricted(&mut self.world, wildlife_regions);
+            habitat.grow_coastal_forage();
+            self.ecosystem.step_tick_with_habitat(season_shift, &mut habitat);
+            habitat.into_forage_debits()
+        };
+        for ((x,y), amount) in forage_used {
+            self.kingdoms.record_ecological_food_loss(x, y, amount);
+        }
         let _ = self.kingdoms.step(&mut self.world, &self.ecosystem);
         for c in self.ecosystem.creatures.iter().take(256) {
             self.morphos.update_authoritative(c.id, c.x, c.y);
@@ -151,6 +162,24 @@ impl ApotheosisSession {
             self.engine.governor.last_gpu_us(),
             self.engine.governor.last_present_fps(),
         );
+    }
+
+    /// Camera residency is never a wildlife tick eligibility rule.
+    /// Preserve the village working set, then rotate a capped wildlife frontier.
+    fn schedule_wildlife_regions(&mut self) -> BTreeSet<RegionCoord> {
+        let mut pinned = self.kingdoms.pinned_regions(self.world.side());
+        let occupied: BTreeSet<_> = self.ecosystem.creatures.iter().filter(|c| c.health > 0)
+            .map(|c| RegionCoord::from_tile(c.x as u16,c.y as u16))
+            .filter(|coord| !pinned.contains(coord)).collect();
+        let extra = (self.world.cache.max_resident().saturating_sub(pinned.len())).min(12).min(occupied.len());
+        if extra > 0 {
+            let start = ((self.world.tick / 6) as usize).wrapping_mul(extra) % occupied.len();
+            for coord in occupied.iter().cycle().skip(start).take(extra) {
+                self.world.cache.ensure_resident(&self.world.settings, *coord);
+                pinned.insert(*coord);
+            }
+        }
+        pinned
     }
 
     fn set_camera(&mut self, x: f32, y: f32, pitch: f32) -> bool {
@@ -280,7 +309,12 @@ impl ApotheosisSession {
                 let (wx, wy) = (start_x + c * stride + stride / 2, start_y + r * stride + stride / 2);
                 if let Some(cell) = self.world.sample_or_cached(wx as u16, wy as u16) {
                     let i = r * cols + c;
-                    let visual_biome = if cell.water > 75 && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake) {
+                    let visual_biome = if cell.biome == BiomeKind::Shallows
+                        && cell.water <= u16::from(demiurge_core::WADE_MAX)
+                    {
+                        // A drained river bed should not keep drawing waves.
+                        BiomeKind::Beach
+                    } else if cell.water > u16::from(demiurge_core::WADE_MAX) && !matches!(cell.biome, BiomeKind::DeepOcean | BiomeKind::FrozenLake) {
                         BiomeKind::Shallows
                     } else {
                         cell.biome
@@ -732,13 +766,20 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
     out: *mut c_char, cap: i32,
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
-    if out.is_null() || cap < 768 || !(0..=7).contains(&action) ||
+    if out.is_null() || cap < 768 || !(0..=8).contains(&action) ||
         !(1..=8192).contains(&w) || !(1..=8192).contains(&h) ||
         !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
     let limit = f32::from(s.world.side());
     let message = if !(0.0..limit).contains(&wx) || !(0.0..limit).contains(&wy) {
         "That point is outside the world.".to_owned()
+    } else if action == 8 {
+        if s.view_pitch(w,h) < 7.0 {
+            "Zoom in to inspect individual wildlife.".to_owned()
+        } else {
+            realm_render::inspect_creature(s, (wx,wy), 1.2)
+                .unwrap_or_else(|| "No wildlife close to that spot.".to_owned())
+        }
     } else if action == 0 {
         realm_render::inspect(s, wx as u16, wy as u16)
     } else if s.view_pitch(w, h) < 5.0 {
@@ -1003,6 +1044,40 @@ mod tests {
                 (u == lesser || u == lesser+60.0) && 2048.0*f(20) == row
             }), "missing placed actor atlas UV {lesser}");
         }
+    }
+
+    #[test]
+    fn realm_wildlife_feeds_from_finite_stock_and_flood_removes_that_access() {
+        fn fixture(flooded: bool) -> ApotheosisSession {
+            let mut s = ApotheosisSession::new(WorldGenSettings {
+                starting_wildlife: 0, ..WorldGenSettings::default()
+            }).unwrap();
+            let (x,y) = (s.camera_x as u16,s.camera_y as u16);
+            for dy in -6..=6 { for dx in -6..=6 {
+                let cell = s.world.cell_mut(x.checked_add_signed(dx).unwrap(),y.checked_add_signed(dy).unwrap()).unwrap();
+                cell.biome = BiomeKind::FlowerMeadow;
+                cell.forage = 22;
+                cell.temperature = 150;
+                cell.fire = 0;
+                cell.lava = 0;
+                cell.water = if flooded { 160 } else { 0 };
+            }}
+            assert!(s.ecosystem.spawn(SpeciesId::AmberPollinator, f32::from(x)+0.5, f32::from(y)+0.5, None).is_some());
+            s
+        }
+        let mut dry = fixture(false);
+        let mut wet = fixture(true);
+        let start = dry.ecosystem.creatures[0].energy;
+        for _ in 0..4 { dry.step_tick(); wet.step_tick(); }
+        assert_eq!(dry.ecosystem.pollination_events, 4);
+        assert_eq!(wet.ecosystem.pollination_events, 0);
+        assert_eq!(dry.ecosystem.creatures[0].energy, start+8);
+        assert_eq!(wet.ecosystem.creatures[0].energy, start-4);
+        let checkpoint = dry.snapshot().unwrap();
+        let mut reopened = ApotheosisSession::restore(&checkpoint, false).unwrap();
+        dry.step_tick();
+        reopened.step_tick();
+        assert_eq!(dry.snapshot().unwrap(),reopened.snapshot().unwrap());
     }
 
     #[test]

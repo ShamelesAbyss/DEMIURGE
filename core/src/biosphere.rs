@@ -265,6 +265,19 @@ impl BiosphereEcosystem {
     /// Advance one full ecosystem tick (foraging, pollination, predation, scavenging,
     /// disease, aging, reproduction with HEREDITAS traits, and Observatory sampling).
     pub fn step_tick(&mut self, season_temp_shift: i16) {
+        self.step_tick_inner(season_temp_shift, None);
+    }
+
+    pub fn step_tick_with_habitat(
+        &mut self, season_temp_shift: i16, habitat: &mut crate::realm_habitat::RealmHabitat<'_>,
+    ) {
+        self.step_tick_inner(season_temp_shift, Some(habitat));
+    }
+
+    fn step_tick_inner(
+        &mut self, season_temp_shift: i16,
+        mut habitat: Option<&mut crate::realm_habitat::RealmHabitat<'_>>,
+    ) {
         self.tick = self.tick.wrapping_add(1);
         let max_coord = (self.world_side - 2) as f32;
         let len = self.creatures.len();
@@ -272,9 +285,13 @@ impl BiosphereEcosystem {
         // Movement, aging, metabolism, disease
         let mut newborns: Vec<(SpeciesId, f32, f32, InheritedTraits)> = Vec::new();
         let mut killed_indices: Vec<usize> = Vec::new();
+        let mut dead_this_tick = habitat.is_some().then(|| vec![false; len]);
 
         for i in 0..len {
-            let desc = self.creatures[i].species.descriptor();
+            let origin = (self.creatures[i].x, self.creatures[i].y);
+            if habitat.as_ref().is_some_and(|h| !h.locally_simulated(origin)) { continue; }
+            let species = self.creatures[i].species;
+            let desc = species.descriptor();
             self.creatures[i].age = self.creatures[i].age.saturating_add(1);
             self.creatures[i].anim_phase = self.creatures[i].anim_phase.wrapping_add(1);
 
@@ -287,12 +304,15 @@ impl BiosphereEcosystem {
             } else {
                 0.0
             };
-            self.creatures[i].vx = dx;
-            self.creatures[i].vy = dy + mig_y;
-            self.creatures[i].x = (self.creatures[i].x + dx).clamp(1.0, max_coord);
-            self.creatures[i].y = (self.creatures[i].y + dy + mig_y).clamp(1.0, max_coord);
-            if dx.abs() > 0.02 {
-                self.creatures[i].facing_x = if dx >= 0.0 { 1 } else { -1 };
+            let proposed = ((origin.0 + dx).clamp(1.0, max_coord), (origin.1 + dy + mig_y).clamp(1.0, max_coord));
+            let pos = habitat.as_ref().map_or(proposed, |h| h.route(species, origin, proposed, season_temp_shift));
+            let (vx,vy) = if habitat.is_some() { (pos.0 - origin.0,pos.1 - origin.1) } else { (dx,dy+mig_y) };
+            self.creatures[i].vx = vx;
+            self.creatures[i].vy = vy;
+            self.creatures[i].x = pos.0;
+            self.creatures[i].y = pos.1;
+            if vx.abs() > 0.02 {
+                self.creatures[i].facing_x = if vx >= 0.0 { 1 } else { -1 };
             }
 
             // Metabolic tick
@@ -302,8 +322,11 @@ impl BiosphereEcosystem {
             // Ambient resource gain for herbivores / pollinators / omnivores / mystics
             match desc.trophic {
                 TrophicClass::Herbivore | TrophicClass::Omnivore => {
-                    if self.rng.next_bounded(3) == 0 {
-                        self.creatures[i].energy = self.creatures[i].energy.saturating_add(5);
+                    let food = if self.rng.next_bounded(3) == 0 {
+                        habitat.as_mut().map_or(5, |h| h.feed(species, pos, season_temp_shift))
+                    } else { 0 };
+                    if food > 0 {
+                        self.creatures[i].energy = self.creatures[i].energy.saturating_add(food);
                         self.creatures[i].anim = CreatureAnim::Eat;
                     } else if desc.is_aquatic {
                         self.creatures[i].anim = CreatureAnim::Swim;
@@ -314,9 +337,10 @@ impl BiosphereEcosystem {
                     }
                 }
                 TrophicClass::Pollinator => {
-                    self.creatures[i].energy = self.creatures[i].energy.saturating_add(3);
+                    let food = habitat.as_mut().map_or(3, |h| h.feed(species, pos, season_temp_shift));
+                    self.creatures[i].energy = self.creatures[i].energy.saturating_add(food);
                     self.creatures[i].anim = CreatureAnim::Fly;
-                    self.pollination_events = self.pollination_events.saturating_add(1);
+                    if food > 0 { self.pollination_events = self.pollination_events.saturating_add(1); }
                 }
                 TrophicClass::Scavenger => {
                     self.creatures[i].energy = self.creatures[i].energy.saturating_add(3);
@@ -327,7 +351,8 @@ impl BiosphereEcosystem {
                     self.scavenged_events = self.scavenged_events.saturating_add(1);
                 }
                 TrophicClass::Mystic => {
-                    self.creatures[i].energy = self.creatures[i].energy.saturating_add(4);
+                    let food = habitat.as_mut().map_or(4, |h| h.feed(species, pos, season_temp_shift));
+                    self.creatures[i].energy = self.creatures[i].energy.saturating_add(food);
                     self.creatures[i].anim = CreatureAnim::Fly;
                 }
                 TrophicClass::Carnivore => {
@@ -351,12 +376,18 @@ impl BiosphereEcosystem {
 
             if self.creatures[i].age >= desc.max_age || self.creatures[i].health == 0 {
                 killed_indices.push(i);
+                if let Some(dead) = &mut dead_this_tick { dead[i] = true; }
                 continue;
             }
 
             // Reproduction with HEREDITAS trait recombination
+            let candidate_child = (pos.0 + 0.5, pos.1 + 0.5);
+            let child_pos = habitat.as_ref().map_or(candidate_child, |h| {
+                if h.breeding_ok(species, candidate_child, season_temp_shift) { candidate_child } else { pos }
+            });
             if self.creatures[i].energy >= desc.repro_energy
                 && self.creatures.len() + newborns.len() < self.max_creatures
+                && habitat.as_ref().is_none_or(|h| h.breeding_ok(species, child_pos, season_temp_shift))
                 && self.rng.next_bounded(10) == 0
             {
                 let child_traits = breed_traits(
@@ -369,8 +400,8 @@ impl BiosphereEcosystem {
                 self.creatures[i].energy /= 2;
                 newborns.push((
                     self.creatures[i].species,
-                    self.creatures[i].x + 0.5,
-                    self.creatures[i].y + 0.5,
+                    child_pos.0,
+                    child_pos.1,
                     child_traits,
                 ));
             }
@@ -389,8 +420,10 @@ impl BiosphereEcosystem {
                 continue;
             }
             let (px, py) = (self.creatures[i].x, self.creatures[i].y);
+            if habitat.as_ref().is_some_and(|h|
+                !h.locally_simulated((px,py)) || dead_this_tick.as_ref().is_some_and(|dead| dead[i])) { continue; }
             for j in 0..len {
-                if i == j {
+                if i == j || dead_this_tick.as_ref().is_some_and(|dead| dead[j]) {
                     continue;
                 }
                 if !matches!(
@@ -401,10 +434,13 @@ impl BiosphereEcosystem {
                 }
                 let dx = self.creatures[j].x - px;
                 let dy = self.creatures[j].y - py;
-                if dx * dx + dy * dy <= 4.0 {
+                if dx * dx + dy * dy <= 4.0 && habitat.as_ref().is_none_or(|h|
+                    h.can_reach_prey(self.creatures[i].species, (px,py), (self.creatures[j].x,self.creatures[j].y))
+                ) {
                     self.creatures[i].energy = self.creatures[i].energy.saturating_add(45);
                     self.creatures[i].anim = CreatureAnim::Attack;
                     killed_indices.push(j);
+                    if let Some(dead) = &mut dead_this_tick { dead[j] = true; }
                     self.predation_events = self.predation_events.saturating_add(1);
                     pred_budget -= 1;
                     break;

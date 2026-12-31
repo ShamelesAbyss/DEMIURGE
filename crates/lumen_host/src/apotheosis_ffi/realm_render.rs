@@ -64,19 +64,25 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
             town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line);
     }
-    if let Some(creature) = s.ecosystem.creatures.iter().filter(|c|
-        c.health > 0 && c.x.floor() == f32::from(x) && c.y.floor() == f32::from(y))
-        .min_by_key(|c| c.id)
-    {
-        let species = creature.species.descriptor();
-        return format!("{} #{} | {:?}\n{}\nHealth {} | Energy {} | Age {} ticks\nCondition: {}",
-            species.name, creature.id, species.trophic, species.summary,
-            creature.health, creature.energy, creature.age,
-            if creature.diseased { "ill" } else { "no disease observed" });
+    if let Some(detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {
+        return detail;
     }
     if let Some(c) = s.world.sample_or_cached(x, y) {
         format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}\n\n{}", x, y, c.biome, c.water, c.forage, c.magic, s.kingdoms.survey_site(&s.world,x,y))
     } else { "No tile at this point.".to_owned() }
+}
+
+pub(super) fn inspect_creature(s: &ApotheosisSession, point: (f32,f32), reach: f32) -> Option<String> {
+    let dist = |c: &demiurge_core::biosphere::Creature| {
+        (c.x - point.0).powi(2) + (c.y - point.1).powi(2)
+    };
+    let creature = s.ecosystem.creatures.iter().filter(|c| c.health > 0 && dist(c) <= reach * reach)
+        .min_by(|a,b| dist(a).total_cmp(&dist(b)).then_with(|| a.id.cmp(&b.id)))?;
+    let species = creature.species.descriptor();
+    Some(format!("{} #{} | {:?}\n{}\nHealth {} | Energy {} | Age {} ticks\nCondition: {}",
+        species.name, creature.id, species.trophic, species.summary,
+        creature.health, creature.energy, creature.age,
+        if creature.diseased { "ill" } else { "no disease observed" }))
 }
 
 fn atlas_actor(sprites: &mut Vec<Sprite>, x: f32, y: f32, size: f32, slot_x: u16, slot_y: u16, flip: bool, light: f32) {

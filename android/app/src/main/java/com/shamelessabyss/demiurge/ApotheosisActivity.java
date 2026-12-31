@@ -41,11 +41,13 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     // Native lifeRealm action numbers; -1 keeps the existing terrain power active.
     private static final int TAP_POWER = -1;
     private static final int TAP_INSPECT = 0;
+    private static final int TAP_WILDLIFE = 8;
     private static final String[] LIFE_ACTIONS = {
             "Inspect a settlement or survey land", "Found a human settlement",
             "Found a dwarf settlement", "Place a Wisp Lair",
             "Found an elf settlement", "Found an orc settlement",
-            "Found a goblin settlement", "Found a demon settlement"
+            "Found a goblin settlement", "Found a demon settlement",
+            "Inspect a wild creature"
     };
     private static final String[] INTENSITY_NAMES = {"Gentle", "Standard", "Cataclysmic"};
     private static final int[] BRUSHES = {1, 3, 5, 9, 15};
@@ -381,7 +383,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             status.setText("Life unavailable here. Try another tile.");
             return;
         }
-        if (action == TAP_INSPECT) {
+        if (action == TAP_INSPECT || action == TAP_WILDLIFE) {
             new AlertDialog.Builder(this).setTitle("Life inspection")
                     .setMessage(result)
                     .setPositiveButton(android.R.string.ok, null).show();

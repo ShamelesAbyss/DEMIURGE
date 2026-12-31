@@ -19,6 +19,24 @@
 - Verify each portrait/settlement/lair draws from real authoritative records through the DMR3 packet and native decoder. Check finite positions, atlas slot and UV bounds, visibility under vegetation/particle load, and renderer cap (2,048 background / 4,096 foreground). At a distant zoom, avoid tiny duplicated art or a disappearing settlement: use bounded markers if the build ships them.
 - Run python3 -m unittest discover -s android/tools -p test_verify_engine_apk.py under Linux with Info-ZIP installed. Run the repository's Android build script with DEMIURGE_ANDROID_OUT aimed at the new candidate directory. Verify production app ID, ARM64-only, no debug flag, exact embedded SPIR-V provenance, signed-to-unsigned content equivalence, and zipalign -c -P 16 4.
 
+## Wilds (build 54)
+
+- A new Tiny Archipelago with seed **4507** and roughly 24% land is a useful
+  fish-start fixture. Fresh ecology seeds animals into fitting terrain, zero
+  wildlife density stays empty, and no existing save is repopulated.
+- Use **Life → Inspect a wild creature** near a visible animal. An initial
+  stock of coastal food grows slowly on suitable wet shallow tiles. Animals
+  feed on finite forage and magic; there is no direct energy grant from those
+  terrain-bound roles. Existing scavenger behavior is not a carcass ledger.
+- Try flooding a meadow with pollinators nearby. The wet tile no longer feeds
+  them and the same scene still advances only when you press Play or Step.
+  Newly drained shallow beds turn to visible sand rather than continuing to
+  show surface current.
+- Simulate multiple remote wildlife groups and move the camera away. The
+  wildlife frontier is scheduled from occupied regions and protects the
+  civilization working set. Animals outside that bounded tick go dormant, not
+  extinct because the viewport moved.
+
 ## Frontiers (build 53)
 
 - **Life → Found a goblin settlement** on viable dry land. One founder is a

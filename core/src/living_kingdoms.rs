@@ -118,7 +118,7 @@ impl LivingKingdoms {
         self.civilization.polis.iter().map(|p| p.site)
     }
 
-    fn pinned_regions(&self, side: u16) -> BTreeSet<RegionCoord> {
+    pub fn pinned_regions(&self, side: u16) -> BTreeSet<RegionCoord> {
         let mut regions = BTreeSet::new();
         for site in self.sites() {
             insert_regions(&mut regions, site, RADIUS, side);
@@ -127,6 +127,18 @@ impl LivingKingdoms {
             insert_regions(&mut regions, (lair.x, lair.y), LAIR_RADIUS, side);
         }
         regions
+    }
+
+    /// Project real wildlife consumption onto already materialized Pantheon food stocks.
+    /// Unseen stocks will instead initialize from the changed live terrain.
+    pub fn record_ecological_food_loss(&mut self, x: u16, y: u16, amount: u16) {
+        if let Some(mut stock) = self.civilization.ledger.get(x, y).copied() {
+            let lost = stock.food_remaining().min(amount);
+            if lost != 0 {
+                stock.food_lost += lost;
+                self.civilization.ledger.insert_exact(x, y, stock);
+            }
+        }
     }
 
     /// Pin the bounded working set for this tick regardless of viewport.
