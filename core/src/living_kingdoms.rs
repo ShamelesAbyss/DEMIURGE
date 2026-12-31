@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod survey;
 mod expedition;
+mod autonomous_outposts;
 mod prowler_den;
 mod starter_kingdoms;
 pub use starter_kingdoms::seed_early_kingdoms;
@@ -115,6 +116,7 @@ pub struct LivingKingdoms {
     cultures: BTreeMap<SettlementId, Culture>,
     lairs: Vec<Lair>,
     expedition: Option<expedition::Expedition>,
+    autonomous_outposts: bool,
 }
 impl LivingKingdoms {
     pub fn new(seed: u64) -> Self {
@@ -123,6 +125,7 @@ impl LivingKingdoms {
             cultures: BTreeMap::new(),
             lairs: Vec::new(),
             expedition: None,
+            autonomous_outposts: false,
         }
     }
     pub fn civilization(&self) -> &CivilizationState {
@@ -135,7 +138,7 @@ impl LivingKingdoms {
         &self.lairs
     }
     pub fn is_pristine(&self) -> bool {
-        self.cultures.is_empty() && self.lairs.is_empty()
+        self.cultures.is_empty() && self.lairs.is_empty() && !self.autonomous_outposts
     }
 
     /// Read-only route assessment exposed to the inspector. This uses the same
@@ -466,6 +469,9 @@ impl LivingKingdoms {
         } else {
             self.civilization.refresh_territory(&surface);
         }
+        if did_advance && expedition_people.is_none() {
+            self.try_autonomous_outpost(world);
+        }
         report
     }
 
@@ -483,6 +489,9 @@ impl LivingKingdoms {
         };
         let typed = self.lairs.iter().any(|l| l.kind != LairKind::Wisp);
         let mut bytes = if typed {b"LKG3"} else if self.expedition.is_some() {b"LKG2"} else {b"LKG1"}.to_vec();
+        if self.autonomous_outposts {
+            bytes.splice(..0, *b"LKG4");
+        }
         bytes.extend_from_slice(&(civ.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&civ);
         bytes.push(self.cultures.len() as u8);
@@ -510,6 +519,8 @@ impl LivingKingdoms {
             Some(prefix)
         }
         if bytes.len() > MAX_CHECKPOINT { return None; }
+        let autonomous_outposts = bytes.starts_with(b"LKG4");
+        if autonomous_outposts { take(&mut bytes, 4)?; }
         let schema = match take(&mut bytes,4)? { b"LKG1"=>1,b"LKG2"=>2,b"LKG3"=>3,_=>return None };
         let len = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().ok()?) as usize;
         let civilization = CivilizationState::from_bytes(take(&mut bytes, len)?).ok()?;
@@ -595,7 +606,7 @@ impl LivingKingdoms {
             Some(e)
         } else {None};
         if !bytes.is_empty() { return None; }
-        let next = Self { civilization, cultures, lairs, expedition };
+        let next = Self { civilization, cultures, lairs, expedition, autonomous_outposts };
         if next.pinned_regions(side).len() > MAX_PINNED_REGIONS {
             return None;
         }

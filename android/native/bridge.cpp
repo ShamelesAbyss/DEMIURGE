@@ -77,6 +77,8 @@ std::int32_t dm_apotheosis_atlas_places(const DmApotheosisSession*, char*, std::
 std::int32_t dm_apotheosis_atlas_focus(DmApotheosisSession*, std::uint32_t);
 std::int32_t dm_apotheosis_atlas_touch(DmApotheosisSession*, float, float, std::uint32_t, std::uint32_t);
 DmApotheosisSession* dm_apotheosis_create_populated(std::uint64_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t, std::uint8_t);
+std::int32_t dm_apotheosis_autonomous_outposts(const DmApotheosisSession*);
+std::int32_t dm_apotheosis_set_autonomous_outposts(DmApotheosisSession*, std::int32_t);
 std::int32_t dm_apotheosis_chronicle(const DmApotheosisSession*, char*, std::int32_t);
 std::int32_t dm_apotheosis_focus_chronicle(DmApotheosisSession*, std::uint64_t);
 std::int32_t dm_apotheosis_zoom(DmApotheosisSession*, float, float, float, std::uint32_t, std::uint32_t);
@@ -1094,6 +1096,17 @@ REALM_JNI(jboolean, touchWorldAtlas)(JNIEnv*, jclass, jlong handle, jfloat x, jf
     auto* host = from_handle<ApotheosisHost>(handle);
     return jbool(host && host->graphics.drawable() && dm_apotheosis_atlas_touch(host->session, x, y,
         host->graphics.width, host->graphics.height) != 0);
+}
+
+REALM_JNI(jboolean, autonomousOutposts)(JNIEnv*, jclass, jlong handle) {
+    const auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && dm_apotheosis_autonomous_outposts(host->session) != 0);
+}
+
+REALM_JNI(jboolean, setAutonomousOutposts)(JNIEnv*, jclass, jlong handle, jboolean enabled) {
+    auto* host = from_handle<ApotheosisHost>(handle);
+    return jbool(host && host->graphics.drawable() &&
+        dm_apotheosis_set_autonomous_outposts(host->session, enabled == JNI_TRUE ? 1 : 0) != 0);
 }
 
 REALM_JNI(jstring, realmChronicle)(JNIEnv* env, jclass, jlong handle) {

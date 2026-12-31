@@ -94,6 +94,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static native String lifeRealm(long host, int action, float x, float y);
     private static native String realmChronicle(long host);
     private static native boolean focusChronicle(long host, long id);
+    private static native boolean autonomousOutposts(long host);
+    private static native boolean setAutonomousOutposts(long host, boolean enabled);
     static native boolean uploadRealmAtlas(long host, int slot, int w, int h, byte[] rgba);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -646,17 +648,49 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     }
 
     private void showBrushes() {
-        if (!ready()) return;
-        new AlertDialog.Builder(this).setTitle("Power controls")
+        if (!ready() || atlasOpen) return;
+        new AlertDialog.Builder(this).setTitle("Tools and kingdom settings")
                 .setItems(new String[] {"Brush size", "Intensity: " + INTENSITY_NAMES[powerIntensity],
-                        "Motion: " + (cadence.smoothRequested() ? "Smooth" : "Balanced")},
+                        "Motion: " + (cadence.smoothRequested() ? "Smooth" : "Balanced"),
+                        "Autonomous outposts: " + (autonomousOutposts(host) ? "On" : "Off")},
                         new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) chooseBrushSize();
                         else if (which == 1) choosePowerIntensity();
                         else if (which == 2) chooseMotionMode();
+                        else if (which == 3) chooseAutonomousOutposts();
                     }
                 }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void chooseAutonomousOutposts() {
+        if (!ready() || atlasOpen || host == 0L) return;
+        final long settingsHost = host;
+        final boolean shownAutonomousOutposts = autonomousOutposts(settingsHost);
+        new AlertDialog.Builder(this).setTitle("Autonomous outposts")
+                .setMessage("When on, mature towns can occasionally supply and send their own expeditions. "
+                        + "No input is required. Turning it off stops new automatic departures; "
+                        + "expeditions already traveling continue. You can still send expeditions yourself.")
+                .setPositiveButton(shownAutonomousOutposts ? "Turn off" : "Turn on",
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface dialog, int which) {
+                                if (!ready() || atlasOpen || host != settingsHost
+                                        || worldAtlasOpen(settingsHost)) return;
+                                final boolean previous = autonomousOutposts(settingsHost);
+                                final boolean desired = !shownAutonomousOutposts;
+                                if (previous == desired) return;
+                                if (setAutonomousOutposts(settingsHost, desired)
+                                        && autonomousOutposts(settingsHost) == desired) {
+                                    dirty = true;
+                                    message(desired ? "Autonomous outposts on for this world."
+                                            : "Autonomous outposts off. Active expeditions continue.");
+                                    requestDraw();
+                                } else {
+                                    message("Autonomous outposts could not be changed.");
+                                }
+                            }
+                        })
+                .setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseMotionMode() {

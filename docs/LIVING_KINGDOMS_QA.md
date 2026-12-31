@@ -314,3 +314,20 @@ creating the world, tap **World → Places**, jump to a camp and inspect its
 real residents. Compare the same settings with density zero. Save and
 reopen the populated world; the existing residents and their founding
 records should remain, without a second seeding pass.
+
+## Open Frontier (build 67)
+
+Under **Tools → Autonomous outposts**, opt into growth beyond starting
+camps. The default is off, including on old saves. An eligible Human or
+Dwarf town with at least eight residents, sustained prosperity and enough
+food/timber can occasionally survey nearby dry ground. It uses the same
+bounded, paid expedition as the manual tool: two existing adults actually
+carry the supplies and build a tent. The realm checks at most once every
+128 ticks, admits one party at a time and keeps the total camp cap.
+
+Flooded or unknown routes do not start a new expedition or take payment.
+Turning the setting off prevents new expeditions, but does not cancel one
+already traveling. The choice is saved per world, even in an empty realm.
+To test manual controls and interrupted travel without waiting for a city
+to mature, use **Founders' Road**. Paired host tests exercise the autonomous
+flood and drought outcomes, cold-reopened continuation and exact custody.

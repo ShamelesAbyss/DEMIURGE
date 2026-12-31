@@ -77,6 +77,14 @@ impl Expedition {
 }
 
 fn route(world:&OmnisphereWorld, from:Tile, to:Tile) -> Option<Tile> {
+    route_scoped(world, from, to, None)
+}
+
+fn route_scoped(world: &OmnisphereWorld, from: Tile, to: Tile,
+    surveyed: Option<&BTreeSet<RegionCoord>>,
+) -> Option<Tile> {
+    if surveyed.is_some_and(|regions| [from, to].into_iter().any(|p|
+        !regions.contains(&RegionCoord::from_tile(p.0, p.1)))) { return None; }
     if from == to { return Some(from); }
     let mut open = VecDeque::from([(from,from,0)]);
     let mut seen = BTreeSet::from([from]);
@@ -85,7 +93,8 @@ fn route(world:&OmnisphereWorld, from:Tile, to:Tile) -> Option<Tile> {
         for p in cardinal_neighbors(tile.0,tile.1) {
             if !seen.insert(p) { continue; }
             let coord = RegionCoord::from_tile(p.0,p.1);
-            if world.cache.get(coord).is_none() || !world.sample_or_cached(p.0,p.1).is_some_and(passable) {
+            if surveyed.is_some_and(|regions| !regions.contains(&coord))
+                || world.cache.get(coord).is_none() || !world.sample_or_cached(p.0,p.1).is_some_and(passable) {
                 continue;
             }
             // Stay within the bounded sponsor/corridor work area.
@@ -100,9 +109,18 @@ fn route(world:&OmnisphereWorld, from:Tile, to:Tile) -> Option<Tile> {
 
 impl LivingKingdoms {
     fn eligible_site(&self, world:&OmnisphereWorld, target:Tile) -> bool {
+        self.eligible_site_scoped(world, target, None)
+    }
+
+    fn eligible_site_scoped(&self, world: &OmnisphereWorld, target: Tile,
+        surveyed: Option<&BTreeSet<RegionCoord>>,
+    ) -> bool {
         let (x,y)=target;
-        let live = |p:Tile| world.cache.get(RegionCoord::from_tile(p.0,p.1))
-            .and_then(|_| world.sample_or_cached(p.0,p.1));
+        let live = |p:Tile| {
+            let chunk = RegionCoord::from_tile(p.0, p.1);
+            if surveyed.is_some_and(|regions| !regions.contains(&chunk)) { return None; }
+            world.cache.get(chunk).and_then(|_| world.sample_or_cached(p.0,p.1))
+        };
         x > 0 && y > 0 && x < world.side()-1 && y < world.side()-1
             && live(target).is_some_and(passable)
             && cardinal_neighbors(x,y).any(|p| live(p).is_some_and(|c| passable(c) && c.forage > 0))
@@ -111,15 +129,25 @@ impl LivingKingdoms {
     }
 
     pub fn launch_expedition(&mut self, world:&OmnisphereWorld, x:u16,y:u16) -> String {
+        self.launch_expedition_scoped(world, (x, y), None)
+    }
+
+    pub(super) fn launch_expedition_scoped(&mut self, world: &OmnisphereWorld, (x, y): Tile,
+        scope: Option<(SettlementId, &BTreeSet<RegionCoord>)>,
+    ) -> String {
         let target = (x,y);
+        let surveyed = scope.map(|(_, regions)| regions);
         if self.expedition.is_some() { return "An outpost expedition is already underway.".into(); }
         if self.cultures.len() >= MAX_SETTLEMENTS {
             return "All settlement slots are occupied.".into();
         }
-        if !self.eligible_site(world,target) {
+        if !self.eligible_site_scoped(world,target,surveyed) {
             return "Outpost needs a surveyed dry tile near forage, away from towns and lairs.".into();
         }
         let Some(parent) = self.nearest_sponsor(target) else { return "No active town can sponsor this outpost.".into(); };
+        if scope.is_some_and(|(sponsor, _)| sponsor != parent.id) {
+            return "Site belongs to a different sponsor.".into();
+        }
         if self.culture(parent.id) == Some(Culture::Demon) {
             return "Demon outposts require an arcane charter.".into();
         }
@@ -135,7 +163,7 @@ impl LivingKingdoms {
         let mut pinned = self.pinned_regions(world.side());
         insert_regions(&mut pinned,target,RADIUS,world.side());
         if pinned.len() > MAX_PINNED_REGIONS { return "Expedition exceeds the active region budget.".into(); }
-        if route(world,parent.site,target).is_none() { return "No complete dry outpost route.".into(); }
+        if route_scoped(world,parent.site,target,surveyed).is_none() { return "No complete dry outpost route.".into(); }
         let source = parent.id;
         let home = parent.site;
         let mut people: Vec<_> = self.civilization.inhabitants.iter().filter(|c|
@@ -146,7 +174,7 @@ impl LivingKingdoms {
                 && distance((c.x,c.y),home) <= 6
         ).map(|c|(c.id,(c.x,c.y))).collect();
         people.sort_unstable();
-        let mut ids = people.into_iter().take(12).filter(|&(_,p)|route(world,p,home).is_some()).map(|(id,_)| id);
+        let mut ids = people.into_iter().take(12).filter(|&(_,p)|route_scoped(world,p,home,surveyed).is_some()).map(|(id,_)| id);
         let (Some(a),Some(b)) = (ids.next(),ids.next()) else {
             return "Two available healthy residents are needed; leaders, caravans and refugees stay put.".into();
         };
@@ -301,7 +329,7 @@ impl LivingKingdoms {
     }
 }
 
-fn affordable(s:&SettlementState)->bool {
+pub(super) fn affordable(s:&SettlementState)->bool {
     s.inventory.food>=u32::from(FOOD)+u32::from(s.population_count)*2
         && s.inventory.wood>=u32::from(WOOD)
 }

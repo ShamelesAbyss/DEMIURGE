@@ -977,6 +977,19 @@ pub unsafe extern "C" fn dm_apotheosis_atlas_touch(
     unsafe { ptr_s.as_mut() }.map_or(0, |s| i32::from(world_atlas::focus_screen(s, x, y, w, h)))
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_autonomous_outposts(ptr_s: *const ApotheosisSession) -> i32 {
+    unsafe { ptr_s.as_ref() }.map_or(0, |s| i32::from(s.kingdoms.autonomous_outposts()))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_apotheosis_set_autonomous_outposts(ptr_s: *mut ApotheosisSession, enabled: i32) -> i32 {
+    let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
+    if world_atlas::is_open(s) || !matches!(enabled,0|1) { return 0; }
+    s.kingdoms.set_autonomous_outposts(enabled != 0);
+    1
+}
+
 /// Read-only chronicle. A zero-length snapshot is valid, -1 rejects an
 /// invalid pointer/capacity. No partial records are written.
 #[unsafe(no_mangle)]
@@ -1312,6 +1325,29 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn autonomous_outpost_preference_round_trips_on_empty_realms_and_atlas_is_read_only() {
+        let mut s = ApotheosisSession::new(WorldGenSettings {
+            size: WorldSizePreset::Tiny, starting_wildlife: 0, ..WorldGenSettings::default()
+        }).unwrap();
+        let original = s.snapshot().unwrap();
+        assert_eq!(unsafe { dm_apotheosis_autonomous_outposts(&s) }, 0);
+        assert_eq!(unsafe { dm_apotheosis_set_autonomous_outposts(&mut s,1) }, 1);
+        assert_eq!(unsafe { dm_apotheosis_autonomous_outposts(&s) }, 1);
+        assert_eq!(s.kingdoms.civilization().polis.len(),0);
+        let armed = s.snapshot().unwrap();
+        assert_ne!(armed, original);
+        let mut restored = ApotheosisSession::restore(&armed,false).unwrap();
+        assert_eq!(restored.snapshot().unwrap(),armed);
+        assert_eq!(unsafe { dm_apotheosis_autonomous_outposts(&restored) }, 1);
+        assert_eq!(unsafe { dm_apotheosis_atlas_toggle(&mut restored) }, 1);
+        assert_eq!(unsafe { dm_apotheosis_set_autonomous_outposts(&mut restored,0) }, 0);
+        assert_eq!(restored.snapshot().unwrap(),armed);
+        assert_eq!(unsafe { dm_apotheosis_atlas_toggle(&mut restored) }, 0);
+        assert_eq!(unsafe { dm_apotheosis_set_autonomous_outposts(&mut restored,0) }, 1);
+        assert_eq!(restored.snapshot().unwrap(),original);
     }
 
     #[test]
