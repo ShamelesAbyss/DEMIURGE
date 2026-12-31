@@ -231,3 +231,23 @@ marks appear only where people actually traveled; repeated traffic darkens
 them and only a completed road adds pavement. Flooding hides the mark
 without deleting its recorded wear, and draining reveals it again. No
 wildlife tracks or projected route lines are generated.
+
+## Founders' Road (build 63)
+
+Open **Living Kingdoms → Founders' Road · Test sandbox**. A provisioned
+sponsor town is placed at (112,112). Choose **Life → Send outpost expedition**
+and tap the prepared dry site at (120,112), eight tiles east. Step or run.
+Two existing adults, marked with teal bedrolls, assemble and walk the
+actual terrain with a small supply escrow. On arrival they build a paid
+tent and become the new camp's first residents under the same polity.
+Their real movement contributes to footpath wear.
+
+A flooded crossing stops departure; cutting a route in transit may send
+the party back on foot. It never creates a second party, conjures missing
+supplies or transfers adults across a blocked route. Four **Drain
+crossing** presses remove one standard Flood pulse in the prepared ford.
+Try a save mid-trip and cold-reopen, then inspect the destination.
+The normal realm supports one active expedition at a time, within 5–10
+tiles of a prosperous, provisioned town; demon outposts are not enabled
+in this pass. Active expedition state is added to the optional Living
+Kingdoms checkpoint without changing DME5 or the DMCV citizen schema.

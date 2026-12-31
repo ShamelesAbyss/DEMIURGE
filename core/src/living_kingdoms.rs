@@ -19,11 +19,13 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod survey;
+mod expedition;
 pub mod river_scenario;
 pub mod refuge_scenario;
 pub mod watercourse_scenario;
 pub mod accord_scenario;
 pub mod wetland_scenario;
+pub mod expedition_scenario;
 
 const MAX_SETTLEMENTS: usize = 6;
 const MAX_PINNED_REGIONS: usize = 48;
@@ -82,6 +84,7 @@ pub struct LivingKingdoms {
     civilization: CivilizationState,
     cultures: BTreeMap<SettlementId, Culture>,
     lairs: Vec<Lair>,
+    expedition: Option<expedition::Expedition>,
 }
 impl LivingKingdoms {
     pub fn new(seed: u64) -> Self {
@@ -89,6 +92,7 @@ impl LivingKingdoms {
             civilization: CivilizationState::new(seed),
             cultures: BTreeMap::new(),
             lairs: Vec::new(),
+            expedition: None,
         }
     }
     pub fn civilization(&self) -> &CivilizationState {
@@ -130,6 +134,9 @@ impl LivingKingdoms {
         for lair in &self.lairs {
             insert_regions(&mut regions, (lair.x, lair.y), LAIR_RADIUS, side);
         }
+        if let Some(expedition) = &self.expedition {
+            insert_regions(&mut regions, expedition.target(), RADIUS, side);
+        }
         regions
     }
 
@@ -165,10 +172,10 @@ impl LivingKingdoms {
         x: u16,
         y: u16,
     ) -> Result<SettlementId, FoundError> {
-        if self.cultures.len() >= MAX_SETTLEMENTS {
+        if self.cultures.len() + usize::from(self.expedition.is_some()) >= MAX_SETTLEMENTS {
             return Err(FoundError::CapacityReached);
         }
-        if self.sites().any(|site| {
+        if self.sites().chain(self.expedition.iter().map(|e|e.target())).any(|site| {
             distance(site, (x, y)) < u32::from(crate::civilization::polis::MIN_SETTLEMENT_SPACING)
         }) {
             return Err(FoundError::TooCloseToExisting);
@@ -335,6 +342,7 @@ impl LivingKingdoms {
         }
         if self
             .sites()
+            .chain(self.expedition.iter().map(|e|e.target()))
             .any(|site| distance(site, (x, y)) <= u32::from(LAIR_RADIUS))
         {
             return Err("Choose a site farther from the settlement center.");
@@ -406,12 +414,19 @@ impl LivingKingdoms {
         let surface = RealmSurface::new(world, self.sites());
         self.civilization.refresh_territory(&surface);
         let cultures = &self.cultures;
-        let report = crate::civilization::oikonomia::step_civilization_with_refuge(
+        let did_advance = world.tick > self.civilization.tick;
+        let expedition_people = self.expedition.as_ref().map(|e| e.people);
+        let report = crate::civilization::oikonomia::step_civilization_with_expedition(
             &mut self.civilization, &surface, &|from,to| {
                 cultures.get(&from).zip(cultures.get(&to)).is_some_and(|(a,b)| a == b)
-            },
+            }, expedition_people.as_slice().first().map_or(&[],|ids| ids.as_slice()),
         );
-        self.civilization.refresh_territory(&surface);
+        if did_advance && expedition_people.is_some() {
+            self.progress_expedition(world, Some(&surface));
+            self.refresh_territory(world);
+        } else {
+            self.civilization.refresh_territory(&surface);
+        }
         report
     }
 
@@ -427,7 +442,7 @@ impl LivingKingdoms {
         let Ok(civ) = self.civilization.to_bytes() else {
             return Vec::new();
         };
-        let mut bytes = b"LKG1".to_vec();
+        let mut bytes = if self.expedition.is_some() {b"LKG2"} else {b"LKG1"}.to_vec();
         bytes.extend_from_slice(&(civ.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&civ);
         bytes.push(self.cultures.len() as u8);
@@ -442,6 +457,7 @@ impl LivingKingdoms {
             bytes.push(u8::from(lair.active));
             bytes.extend_from_slice(&lair.wisp.to_le_bytes());
         }
+        if let Some(e) = &self.expedition { e.encode(&mut bytes); }
         bytes
     }
 
@@ -451,9 +467,8 @@ impl LivingKingdoms {
             *bytes = rest;
             Some(prefix)
         }
-        if bytes.len() > MAX_CHECKPOINT || take(&mut bytes, 4)? != b"LKG1" {
-            return None;
-        }
+        if bytes.len() > MAX_CHECKPOINT { return None; }
+        let new_schema = match take(&mut bytes,4)? { b"LKG1"=>false,b"LKG2"=>true,_=>return None };
         let len = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().ok()?) as usize;
         let civilization = CivilizationState::from_bytes(take(&mut bytes, len)?).ok()?;
         let count = take(&mut bytes, 1)?[0] as usize;
@@ -522,10 +537,14 @@ impl LivingKingdoms {
             }
             lairs.push(Lair { x, y, active, wisp });
         }
-        if !bytes.is_empty() {
-            return None;
-        }
-        let next = Self { civilization, cultures, lairs };
+        let expedition = if new_schema {
+            if cultures.len() >= MAX_SETTLEMENTS || side < 64 { return None; }
+            let e = expedition::Expedition::decode(take(&mut bytes,29)?,&civilization,side)?;
+            if lairs.iter().any(|l|distance((l.x,l.y),e.target())<=u32::from(LAIR_RADIUS)) {return None;}
+            Some(e)
+        } else {None};
+        if !bytes.is_empty() { return None; }
+        let next = Self { civilization, cultures, lairs, expedition };
         if next.pinned_regions(side).len() > MAX_PINNED_REGIONS {
             return None;
         }

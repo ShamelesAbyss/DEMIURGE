@@ -736,6 +736,17 @@ pub extern "C" fn dm_apotheosis_create_wetland_scenario() -> *mut ApotheosisSess
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dm_apotheosis_create_expedition_scenario() -> *mut ApotheosisSession {
+    use demiurge_core::living_kingdoms::expedition_scenario as scenario;
+    let Ok((world, kingdoms)) = scenario::build() else { return ptr::null_mut(); };
+    let Ok(mut session) = ApotheosisSession::new(world.settings.clone()) else { return ptr::null_mut(); };
+    session.world = world;
+    session.kingdoms = kingdoms;
+    session.set_camera(f32::from(scenario::FORD.0) + 0.5, f32::from(scenario::FORD.1) + 0.5, 34.0);
+    Box::into_raw(Box::new(session))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession, flood: i32, refuge: i32) -> i32 {
     unsafe { dm_apotheosis_trial_power_v2(ptr_s, flood, if refuge != 0 { 2 } else { 1 }) }
 }
@@ -743,7 +754,7 @@ pub unsafe extern "C" fn dm_apotheosis_trial_power(ptr_s: *mut ApotheosisSession
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dm_apotheosis_trial_power_v2(ptr_s: *mut ApotheosisSession, flood: i32, trial: i32) -> i32 {
     use demiurge_core::living_kingdoms::{river_scenario::CROSSING, refuge_scenario::PRESSURE, watercourse_scenario::SOURCE, accord_scenario::FORD, wetland_scenario::CENTER};
-    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, 4 => FORD, 5 => CENTER, _ => return 0 };
+    let tile = match trial { 1 => CROSSING, 2 => PRESSURE, 3 => SOURCE, 4 => FORD, 5 => CENTER, 6 => demiurge_core::living_kingdoms::expedition_scenario::FORD, _ => return 0 };
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0; };
     let old = (s.hud.selected_power, s.hud.brush, s.hud.intensity);
     s.hud.selected_power = if flood == 0 { PowerId::Drought }
@@ -902,7 +913,7 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
 ) -> i32 {
     let Some(s) = (unsafe { ptr_s.as_mut() }) else { return 0 };
     let wildlife = (32..48).contains(&action);
-    if out.is_null() || cap < 768 || (!(0..=8).contains(&action) && !wildlife) ||
+    if out.is_null() || cap < 768 || (!(0..=9).contains(&action) && !wildlife) ||
         !(1..=8192).contains(&w) || !(1..=8192).contains(&h) ||
         !(0.0..w as f32).contains(&x) || !(0.0..h as f32).contains(&y) { return 0; }
     let (wx, wy) = s.screen_to_world(x, y, w, h);
@@ -920,6 +931,8 @@ pub unsafe extern "C" fn dm_apotheosis_life_screen(
         realm_render::inspect(s, wx as u16, wy as u16)
     } else if s.view_pitch(w, h) < 5.0 {
         "Zoom in before placing life or a settlement.".to_owned()
+    } else if action == 9 {
+        s.kingdoms.launch_expedition(&s.world, wx as u16, wy as u16)
     } else if wildlife {
         let Some(species) = SpeciesId::from_u8((action - 32) as u8) else { return 0; };
         demiurge_core::realm_wildlife_tools::place_wildlife(
@@ -1199,6 +1212,54 @@ mod tests {
         let reopened = ApotheosisSession::restore(&saved, false).unwrap();
         assert_eq!(reopened.world.settings, s.world.settings);
         assert!(reopened.ecosystem.creatures.is_empty());
+    }
+
+    #[test]
+    fn founders_road_ffi_moves_real_residents_without_minting_a_polity() {
+        use demiurge_core::living_kingdoms::expedition_scenario::{HOME, SITE};
+        let raw = dm_apotheosis_create_expedition_scenario();
+        assert!(!raw.is_null());
+        let mut s = unsafe { Box::from_raw(raw) };
+        let baseline = s.snapshot().unwrap();
+        let mut diversion = ApotheosisSession::restore(&baseline, false).unwrap();
+        let tap = |realm: &mut ApotheosisSession| {
+            let mut receipt = [0 as c_char; 768];
+            let sx = 400.0 + (f32::from(SITE.0) + 0.5 - realm.camera_x) * realm.tile_pitch;
+            let sy = 300.0 + (f32::from(SITE.1) + 0.5 - realm.camera_y) * realm.tile_pitch;
+            let n = unsafe { dm_apotheosis_life_screen(realm, 9, sx, sy, 800, 600,
+                receipt.as_mut_ptr(), receipt.len() as i32) };
+            assert!(n > 0);
+            unsafe { std::ffi::CStr::from_ptr(receipt.as_ptr()) }.to_str().unwrap().to_owned()
+        };
+        assert_eq!(unsafe { dm_apotheosis_trial_power_v2(&mut diversion, 1, 6) }, 1);
+        let flood = diversion.snapshot().unwrap();
+        let refused = tap(&mut diversion);
+        assert_eq!(diversion.snapshot().unwrap(), flood, "unexpected reservation when flooded: {refused}");
+        let population = s.kingdoms.civilization().inhabitants.iter().map(|p| p.id).collect::<BTreeSet<_>>();
+        let polities = s.kingdoms.civilization().polities.len();
+        let admitted = tap(&mut s);
+        assert_eq!(s.kingdoms.civilization().polis.len(), 1);
+        let movers = s.kingdoms.civilization().inhabitants.iter().filter(|p| s.kingdoms.is_expedition_member(p.id))
+            .map(|p| p.id).collect::<BTreeSet<_>>();
+        assert_eq!(movers.len(), 2, "{admitted}");
+        for _ in 0..4 { s.step_tick(); }
+        assert_eq!(s.kingdoms.civilization().polis.len(), 1);
+        let mut reopened = ApotheosisSession::restore(&s.snapshot().unwrap(), false).unwrap();
+        for _ in 0..48 {
+            s.step_tick();
+            reopened.step_tick();
+            if s.kingdoms.civilization().polis.len() == 2 { break; }
+        }
+        assert_eq!(s.snapshot(), reopened.snapshot());
+        let civ = s.kingdoms.civilization();
+        let home = civ.polis.iter().find(|t| t.site == HOME).expect("old town still exists");
+        let new = civ.polis.iter().find(|t| t.site == SITE).expect("new outpost founded at destination");
+        assert_eq!(home.polity_id, new.polity_id);
+        assert_eq!(civ.polities.len(), polities);
+        let transferred = civ.inhabitants.iter().filter(|p| p.settlement_id == new.id).map(|p| p.id).collect::<BTreeSet<_>>();
+        assert_eq!(transferred, movers);
+        assert!(civ.ledger.get(SITE.0,SITE.1).is_some_and(|stock| stock.traffic_wear >= 2));
+        assert_eq!(civ.inhabitants.iter().map(|p| p.id).collect::<BTreeSet<_>>(), population);
     }
 
     #[test]

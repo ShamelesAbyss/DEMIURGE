@@ -124,7 +124,7 @@ pub fn step_civilization(
     civ: &mut CivilizationState,
     surface: &dyn WorldSurfaceAccess,
 ) -> CivilizationTickReport {
-    step_civilization_inner(civ, surface, None)
+    step_civilization_inner(civ, surface, None, &[])
 }
 
 /// Living Kingdoms extends the same economy with persistent safe relocation.
@@ -132,13 +132,22 @@ pub fn step_civilization_with_refuge(
     civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess,
     compatible: &dyn Fn(SettlementId, SettlementId) -> bool,
 ) -> CivilizationTickReport {
-    step_civilization_inner(civ, surface, Some(compatible))
+    step_civilization_inner(civ, surface, Some(compatible), &[])
+}
+
+/// Expeditions reserve resident behavior, not ownership or lifespan.
+pub fn step_civilization_with_expedition(
+    civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess,
+    compatible: &dyn Fn(SettlementId, SettlementId) -> bool, residents: &[InhabitantId],
+) -> CivilizationTickReport {
+    step_civilization_inner(civ,surface,Some(compatible),residents)
 }
 
 type RefugeCompatibility<'a> = &'a dyn Fn(SettlementId, SettlementId) -> bool;
 
 fn step_civilization_inner(
     civ: &mut CivilizationState, surface: &dyn WorldSurfaceAccess, refuge: Option<RefugeCompatibility<'_>>,
+    expedition_residents: &[InhabitantId],
 ) -> CivilizationTickReport {
     let enable_refuge = refuge.is_some();
     let mut refuge_budget = super::refuge::RefugeBudget::default();
@@ -274,8 +283,9 @@ fn step_civilization_inner(
             civ.inhabitants[idx].health = 0;
         }
 
+        let expedition_reserved = expedition_residents.contains(&civ.inhabitants[idx].id);
         // Eat real food from settlement store when hungry and near home or camp.
-        if civ.inhabitants[idx].health > 0 && civ.inhabitants[idx].hunger >= 35 {
+        if !expedition_reserved && civ.inhabitants[idx].health > 0 && civ.inhabitants[idx].hunger >= 35 {
             let near_store = cx.abs_diff(site.0) + cy.abs_diff(site.1) <= STORE_MEAL_RADIUS;
             if near_store {
                 if let Some(s) = civ.polis.get_mut(sid) {
@@ -304,6 +314,8 @@ fn step_civilization_inner(
             dead_indices.push(idx);
             continue;
         }
+
+        if expedition_reserved { continue; }
 
         // Gather compact sensors and invoke LOGOS (or mandatory conventional fallback).
         let (scarcity_i16, food_avail_i16, mat_avail_i16, opportunity_i16) = {

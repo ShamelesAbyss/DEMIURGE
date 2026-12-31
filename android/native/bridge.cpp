@@ -63,6 +63,7 @@ DmApotheosisSession* dm_apotheosis_create_refuge_scenario();
 DmApotheosisSession* dm_apotheosis_create_watercourse_scenario();
 DmApotheosisSession* dm_apotheosis_create_accord_scenario();
 DmApotheosisSession* dm_apotheosis_create_wetland_scenario();
+DmApotheosisSession* dm_apotheosis_create_expedition_scenario();
 std::int32_t dm_apotheosis_trial_power_v2(DmApotheosisSession*, std::int32_t, std::int32_t);
 void dm_apotheosis_destroy(DmApotheosisSession*);
 std::int32_t dm_apotheosis_step(DmApotheosisSession*);
@@ -990,6 +991,7 @@ REALM_JNI(jlong, createRealm)(JNIEnv*, jclass, jlong seed, jint size, jint arche
     else if (scenario == 3) host->session = dm_apotheosis_create_watercourse_scenario();
     else if (scenario == 4) host->session = dm_apotheosis_create_accord_scenario();
     else if (scenario == 5) host->session = dm_apotheosis_create_wetland_scenario();
+    else if (scenario == 6) host->session = dm_apotheosis_create_expedition_scenario();
     else if (scenario == 0) host->session = dm_apotheosis_create_configured(static_cast<std::uint64_t>(seed), size, archetype, land, wildlife);
     else return 0;
     return host->session ? to_handle(host.release()) : 0;

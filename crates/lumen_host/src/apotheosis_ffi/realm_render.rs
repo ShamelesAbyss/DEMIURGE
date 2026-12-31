@@ -22,6 +22,8 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
         };
     }
     let civ = s.kingdoms.civilization();
+    let expedition = s.kingdoms.expedition_status(&s.world, x, y);
+    let expedition = if expedition.is_empty() { expedition } else { format!("\n{}", expedition) };
     if let Some(town) = civ.polis.iter().filter(|t| distance(t.site) <= t.influence_radius.max(6))
         .min_by_key(|t| (distance(t.site), t.id))
     {
@@ -110,11 +112,11 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
         let hazard = if town.risk.site_flooded { "\nFlooded site: work and growth are at risk." }
             else if town.risk.site_burning || town.risk.site_lava || town.risk.adjacent_heat { "\nHeat hazard near the settlement." }
             else if town.risk.flood_cut_routes { "\nFloodwater is cutting local routes." } else { "" };
-        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}{}{}",
+        return format!("{} | {} {:?}\nPopulation {}/{} | {:?}\nFood {} | Wood {} | Stone {}\nBuildings: {} complete, {} in progress{}{}{}{}{}{}{}",
             town.name.as_str(), label(s.kingdoms.culture(town.id)), town.tier,
             town.population_count, town.housing_capacity, town.status,
             town.inventory.get(ResourceKind::Food), town.inventory.get(ResourceKind::Wood),
-            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration, relations);
+            town.inventory.get(ResourceKind::Stone), built, pending, worker, hazard, latest, caravan_line, migration, relations, expedition);
     }
     let wetlands = wetland_detail(&s.world, x, y);
     if let Some(mut detail) = inspect_creature(s, (f32::from(x) + 0.5, f32::from(y) + 0.5), 0.7) {
@@ -122,7 +124,7 @@ pub(super) fn inspect(s: &ApotheosisSession, x: u16, y: u16) -> String {
         return detail;
     }
     if let Some(c) = s.world.sample_or_cached(x, y) {
-        format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}{}\n\n{}", x, y, c.biome, c.water, c.forage, c.magic, wetlands, s.kingdoms.survey_site(&s.world,x,y))
+        format!("Tile {}, {} | {:?}\nWater {} | Wild forage {} | Magic {}{}{}\n\n{}", x, y, c.biome, c.water, c.forage, c.magic, wetlands, expedition, s.kingdoms.survey_site(&s.world,x,y))
     } else { "No tile at this point.".to_owned() }
 }
 
@@ -232,6 +234,13 @@ pub(super) fn queue_kingdoms(
                 sprites.push((y + 0.01, [
                     x-d, y-pitch*0.57, x+d, y-pitch*0.57+d, 0.0,0.0,0.0,0.0,
                     0.91,0.76,0.42,0.88, 0.91,0.76,0.42,0.88,
+                ],0));
+            }
+            if s.kingdoms.is_expedition_member(c.id) && sprites.len() - base < QUOTA {
+                let d = (pitch * 0.13).clamp(2.0,10.0);
+                sprites.push((y + 0.01, [
+                    x - d, y - pitch * 0.57, x + d, y - pitch * 0.57 + d, 0.0,0.0,0.0,0.0,
+                    0.49,0.84,0.77,0.92, 0.49,0.84,0.77,0.92,
                 ],0));
             }
             // The traveling parcel appears only when the real carrier has

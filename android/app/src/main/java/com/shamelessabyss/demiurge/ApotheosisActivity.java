@@ -44,6 +44,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private static final int TAP_POWER = -1;
     private static final int TAP_INSPECT = 0;
     private static final int TAP_WILDLIFE = 8;
+    private static final int TAP_OUTPOST = 9;
     private static final int TAP_SPAWN_BASE = 32;
     // Indices mirror the stable Rust SpeciesId wire IDs.
     private static final String[] SPECIES_NAMES = {
@@ -57,7 +58,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             "Found a dwarf settlement", "Place a Wisp Lair",
             "Found an elf settlement", "Found an orc settlement",
             "Found a goblin settlement", "Found a demon settlement",
-            "Inspect a wild creature"
+            "Inspect a wild creature", "Send outpost expedition"
     };
     private static final String[] INTENSITY_NAMES = {"Gentle", "Standard", "Cataclysmic"};
     private static final int[] BRUSHES = {1, 3, 5, 9, 15};
@@ -137,8 +138,9 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         super.onCreate(state);
         // Existing Apotheosis saves stay untouched; populated Living Kingdoms
         // checkpoints belong to this separate slot.
-        trial = Math.max(0, Math.min(5, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
-        String slot = trial == 5 ? "living-kingdoms-wetland-nursery.dme5"
+        trial = Math.max(0, Math.min(6, getIntent().getIntExtra(EXTRA_LIVING_TRIAL, 0)));
+        String slot = trial == 6 ? "living-kingdoms-founders-road.dme5"
+                : trial == 5 ? "living-kingdoms-wetland-nursery.dme5"
                 : trial == 4 ? "living-kingdoms-border-accord.dme5"
                 : trial == 3 ? "living-kingdoms-watercourse.dme5"
                 : trial == 2 ? "living-kingdoms-flood-refuge.dme5"
@@ -160,7 +162,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         status = new TextView(this);
         status.setTextSize(15f);
         status.setTextColor(0xffeed6a1);
-        status.setText(trial == 5 ? "Wetland Nursery · Test sandbox"
+        status.setText(trial == 6 ? "Founders’ Road · Test sandbox"
+                : trial == 5 ? "Wetland Nursery · Test sandbox"
                 : trial == 4 ? "Border Accord · Test sandbox"
                 : trial == 3 ? "Watercourse · Test sandbox" : trial == 2
                 ? "Flood Refuge · Test sandbox" : trial == 1 ? "River Crossing · Test sandbox" : "Living Kingdoms");
@@ -227,7 +230,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                     : trial == 3 ? "Release spring" : trial == 2 ? "Flood homes" : "Flood crossing", new Runnable() {
                 @Override public void run() { changeCrossing(true); }
             });
-            drainCrossing = button(river, trial == 5 ? "Drain basin" : trial == 4 ? "Drain ford"
+            drainCrossing = button(river, trial == 6 ? "Drain crossing" : trial == 5 ? "Drain basin" : trial == 4 ? "Drain ford"
                     : trial == 3 ? "Drain source" : trial == 2 ? "Dry homes" : "Dry crossing", new Runnable() {
                 @Override public void run() { changeCrossing(false); }
             });
@@ -240,7 +243,7 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
         try {
             byte[] payload = readWorld();
             if (payload == null && trial != 0) {
-                scenarioIntroPending = trial == 4 || trial == 5;
+                scenarioIntroPending = trial == 4 || trial == 5 || trial == 6;
                 openRealm(4507L, 0, 0, 52, 60, null);
             } else if (payload == null) {
                 SovereignMenus.showCosmogenesisDialog(this,
@@ -329,7 +332,11 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
             return;
         }
         dirty = true;
-        if (trial == 5) {
+        if (trial == 6) {
+            status.setText(flood
+                    ? "Crossing flooded. Expedition needs a dry route."
+                    : "Drain applied. Step or Play to let the expedition travel.");
+        } else if (trial == 5) {
             status.setText(flood
                     ? "Rain added. Play to watch wetland growth."
                     : "Drought applied. Two casts dry the starting basin.");
@@ -368,6 +375,8 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
     private void selectedToolStatus() {
         if (tapAction == TAP_POWER) {
             status.setText(POWER_NAMES[powerIndex] + " / " + brush + "x" + brush + " / " + INTENSITY_NAMES[powerIntensity]);
+        } else if (tapAction == TAP_OUTPOST) {
+            status.setText("Tap dry land near a supplied town. Two existing adults travel there.");
         } else {
             status.setText(lifeActionName() + ". Tap the world.");
         }
@@ -727,6 +736,18 @@ public final class ApotheosisActivity extends Activity implements SurfaceHolder.
                                         + "Play to let the wetland grow and produce food. "
                                         + "Use Life > Inspect to check the wetland and its fish. "
                                         + "Rain wets the basin; two Drain basin casts dry it at the start.")
+                                .setPositiveButton(android.R.string.ok, null).show();
+                    }
+                } else if (trial == 6) {
+                    status.setText("Founders’ Road: choose Life > Send outpost expedition.");
+                    if (scenarioIntroPending) {
+                        scenarioIntroPending = false;
+                        new AlertDialog.Builder(this).setTitle("Founders’ Road")
+                                .setMessage("This test starts with one supplied town. Choose Life > Send outpost "
+                                        + "expedition and tap the prepared site (120, 112), eight tiles east "
+                                        + "of the starter town. Two existing adults walk there; a new town "
+                                        + "does not appear instantly. Use Step or Play to advance their journey, "
+                                        + "then Life > Inspect a settlement to check the expedition.")
                                 .setPositiveButton(android.R.string.ok, null).show();
                     }
                 }
